@@ -20,8 +20,12 @@ const ADMIN_PAGES = ["dashboard", "node", "inbound", "relay", "forward", "tunnel
 const SETTLE_MS = 2500;
 
 const TYPES = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".png": "image/png", ".ico": "image/x-icon", ".json": "application/json", ".webmanifest": "application/manifest+json", ".woff2": "font/woff2" };
+const problems = [];
 const server = http.createServer((req, res) => {
   const url = decodeURIComponent(req.url.split("?")[0]);
+  if (url.startsWith("/api/") || url.startsWith(`${BASE}api/`)) {
+    problems.push(`static demo requested a backend endpoint: ${url}`);
+  }
   if (!url.startsWith(BASE)) return res.writeHead(404).end();
   let file = path.join(dir, url.slice(BASE.length));
   if (!file.startsWith(dir)) return res.writeHead(403).end();
@@ -78,7 +82,6 @@ await page("Page.enable");
 await page("Runtime.enable");
 
 let current = "";
-const problems = [];
 const notes = [];
 listeners.push((msg) => {
   if (msg.sessionId !== sessionId) return;
