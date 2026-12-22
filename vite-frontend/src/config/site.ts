@@ -1,9 +1,9 @@
 import { useSyncExternalStore } from "react";
 
+import { version } from "../../package.json";
+
 import { getConfigByName, getConfigs, getPublicConfigByName } from "@/api";
 import { isAdmin } from "@/utils/auth";
-
-import { version } from "../../package.json";
 
 export type SiteConfig = typeof siteConfig;
 
