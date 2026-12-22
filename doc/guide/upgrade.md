@@ -8,15 +8,32 @@
 | 小更新 | `0.2.0` |
 | 大更新 | `1.0.0` |
 
-面板默认部署在 `/opt/qingzhou-panel`，节点服务为 `qingzhou-agent`，数据目录为 `/etc/qingzhou-agent`。更新前保留部署目录的 `.env`、`docker-compose.yml` 和数据备份。先升级面板，再升级节点。青舟只管理自己的安装。
+开发阶段用 `0.1.1-alpha.1`，评审和测试阶段用 `0.1.1-beta.1`，通过后发布 `0.1.1`。每个阶段的后续构建递增末尾序号。预发布版需在 Releases 中手动选择，正式版更新通道和 `latest` 镜像只跟随正式版。
 
-## 面板内升级
+## 一体版和独立程序
+
+在设置中检查更新，先备份数据。单文件部署时，停止原进程，再替换 `qingzhou`，从原目录启动，保留 `data/`。分开部署时同时替换 `paneld` 和同版本前端静态文件，保留原启动参数。
+
+按[安装说明](./install.md)启动的一体版容器可用下列命令更新。自定义过端口、环境变量或数据卷时，重建容器时沿用原配置。
+
+```bash
+docker pull ghcr.io/r1172464137/qingzhou-allinone:latest
+docker stop qingzhou && docker rm qingzhou
+docker run -d --name qingzhou --restart unless-stopped -p 6365:6365 \
+  -v qingzhou-data:/app/data ghcr.io/r1172464137/qingzhou-allinone:latest
+```
+
+## 双容器部署
+
+原脚本安装的 `0.1.0` 可直接升级，前后端仍为两个服务。面板默认部署在 `/opt/qingzhou-panel`。更新前保留部署目录的 `.env`、`docker-compose.yml` 和数据备份。先升级面板，再升级节点。
+
+### 面板内升级
 
 **设置** → **系统与升级** → **面板自升级** → **检查更新** → **立即升级**。
 
 升级会拉取新镜像并重建前后端容器，约 1 分钟后刷新页面即可。页面没有变化时，通常是浏览器或 CDN 缓存，刷新或清理缓存即可。
 
-## 脚本升级
+### 脚本升级
 
 重新运行安装脚本，选 `2. 更新面板`。脚本会按运行中容器的标签找到部署目录（新安装默认为 `/opt/qingzhou-panel`）；找不到时，在部署目录（存放 `docker-compose.yml` 和 `.env` 的目录）里运行：
 

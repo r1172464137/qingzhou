@@ -181,6 +181,9 @@ build/
 *.dylib
 your_app.exe
 go-backend/paneld
+go-backend/qingzhou
+go-backend/data/
+/data/
 go-gost/gost
 # Release binaries copied in to build the node agent image
 go-gost/docker/gost-*

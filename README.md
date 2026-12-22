@@ -25,7 +25,20 @@
 - **状态页**：不用登录的公开页面，显示服务器在线情况、近 30 天可用率、负载与流量，不显示 IP、用户和协议
 - **面板内升级**：检查更新、一键升级
 
-## Docker 安装
+## 一体版
+
+一个 Go 程序提供管理面板、API 和状态页。Linux AMD64 和 ARM64 均可直接运行。
+
+```bash
+docker run -d --name qingzhou --restart unless-stopped -p 6365:6365 \
+  -v qingzhou-data:/app/data ghcr.io/r1172464137/qingzhou-allinone:latest
+```
+
+打开 `http://服务器IP:6365`。首次登录的用户名和密码均为 `admin_user`，登录后立即修改。升级时保留 `qingzhou-data` 数据卷。
+
+也可从 [Releases](https://github.com/r1172464137/qingzhou/releases/latest) 下载一体版 `qingzhou-allinone` 压缩包，解压后执行 `./qingzhou`。需要分开部署时，下载 `qingzhou-frontend` 静态包和 `qingzhou-backend` 后端包，按[安装说明](doc/guide/install.md)运行。
+
+## 双容器安装
 
 安装脚本和面板内升级均使用[青舟正式版](https://github.com/r1172464137/qingzhou/releases/latest)，包含多用户、成员策略和个人订阅。
 
@@ -40,6 +53,8 @@ curl -fL https://github.com/r1172464137/qingzhou/releases/latest/download/panel_
 更多说明见 [使用文档](https://r1172464137.github.io/qingzhou/)：[安装面板](https://r1172464137.github.io/qingzhou/guide/install) · [安装 agent](https://r1172464137.github.io/qingzhou/guide/agent) · [内核与协议](https://r1172464137.github.io/qingzhou/guide/kernels) · [新建入站](https://r1172464137.github.io/qingzhou/guide/nodes) · [对接中转](https://r1172464137.github.io/qingzhou/guide/relay) · [延迟与回程](https://r1172464137.github.io/qingzhou/guide/latency) · [订阅](https://r1172464137.github.io/qingzhou/guide/subscription) · [升级](https://r1172464137.github.io/qingzhou/guide/upgrade) · [常见问题](https://r1172464137.github.io/qingzhou/guide/faq)
 
 ## 本地开发
+
+构建一体版可在 `go-backend` 下运行 `make allinone`，生成 `./qingzhou`。分开调试时按下面的步骤启动。
 
 从仓库根目录打开两个终端。以下命令使用 Bash、Go 1.25 或更高版本、Node.js 和 pnpm。后端首次启动会在 `~/.local/share/qingzhou-dev` 中创建 SQLite 数据库和登录密钥。
 

@@ -5,5 +5,13 @@
 **/node_modules
 **/dist
 **/dist-*
+**/.env.local
+**/.env.*.local
+**/.env
+**/*.tsbuildinfo
+go-backend/data
+go-backend/logs
+go-backend/paneld
+go-backend/qingzhou
 vite-frontend/scripts/demo/__pycache__
 go-backend/internal/statustheme/builtin/dist

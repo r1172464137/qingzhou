@@ -14,6 +14,7 @@ const VERSION_CACHE_TTL_MS = 10 * 60 * 1000;
 type ReleaseItem = {
   tag_name?: string;
   draft?: boolean;
+  prerelease?: boolean;
 };
 
 type LatestVersionCacheEntry = {
@@ -35,7 +36,7 @@ const normalizeChannel = (
   return value === CHANNEL_DEV ? CHANNEL_DEV : CHANNEL_STABLE;
 };
 
-// This fork only publishes stable releases, so the channel is fixed.
+// Development and review builds are opt-in downloads.
 export const getUpdateReleaseChannel = (): UpdateReleaseChannel =>
   CHANNEL_STABLE;
 
@@ -214,7 +215,12 @@ export const getLatestVersionByChannel = async (
   }
 
   const candidateTags = releases
-    .filter((release) => !release.draft && typeof release.tag_name === "string")
+    .filter(
+      (release) =>
+        !release.draft &&
+        !(release.prerelease && normalizedChannel === CHANNEL_STABLE) &&
+        typeof release.tag_name === "string",
+    )
     .map((release) => (release.tag_name || "").trim())
     .filter((tag) => releaseChannelFromTag(tag) === normalizedChannel);
 

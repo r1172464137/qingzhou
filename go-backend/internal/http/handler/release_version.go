@@ -86,7 +86,7 @@ func latestReleaseTag(releases []githubRelease, channel string) (string, bool) {
 	latest := ""
 	for _, r := range releases {
 		tag := strings.TrimSpace(r.TagName)
-		if r.Draft || tag == "" || releaseChannelFromTag(tag) != channel {
+		if r.Draft || tag == "" || r.channel() != channel {
 			continue
 		}
 		if latest == "" || compareReleaseVersions(tag, latest) > 0 {

@@ -19,6 +19,10 @@ import (
 )
 
 func main() {
+	if len(os.Args) > 1 && (os.Args[1] == "-V" || os.Args[1] == "--version") {
+		fmt.Println("Qingzhou", config.Version)
+		return
+	}
 	cfg := config.FromEnv()
 	if len(os.Args) > 1 && os.Args[1] == "enable-password-login" {
 		enablePasswordLogin(cfg)

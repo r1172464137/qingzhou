@@ -52,6 +52,7 @@ func TestLatestReleaseTagPicksHighestVersion(t *testing.T) {
 	releases := []githubRelease{
 		{TagName: "3.3.46"}, // published last, a patch for the older line
 		{TagName: "3.5.0-beta.1"},
+		{TagName: "3.4.5", Prerelease: true},
 		{TagName: "3.4.4", Draft: true},
 		{TagName: "3.4.3"},
 		{TagName: "3.4.2"},

@@ -3,12 +3,13 @@ import { useSyncExternalStore } from "react";
 import { getConfigByName, getConfigs, getPublicConfigByName } from "@/api";
 import { isAdmin } from "@/utils/auth";
 
+import { version } from "../../package.json";
+
 export type SiteConfig = typeof siteConfig;
 
 // 缓存相关常量
 const CACHE_PREFIX = "vite_config_";
-const VERSION = import.meta.env.VITE_APP_VERSION || "0.1.0";
-const APP_VERSION = VERSION;
+const APP_VERSION = import.meta.env.VITE_APP_VERSION || version;
 
 export const DEFAULT_APP_NAME = "青舟";
 export const APP_TITLE = "青舟 · Qingzhou";
@@ -119,7 +120,7 @@ const getInitialConfig = () => {
   if (typeof window === "undefined") {
     return {
       name: DEFAULT_APP_NAME,
-      version: VERSION,
+      version: APP_VERSION,
       app_version: APP_VERSION,
       github_repo: GITHUB_REPO,
       app_logo: "",
@@ -149,7 +150,7 @@ const getInitialConfig = () => {
 
   return {
     name: cachedAppName || DEFAULT_APP_NAME,
-    version: VERSION,
+    version: APP_VERSION,
     app_version: APP_VERSION,
     github_repo: GITHUB_REPO,
     app_logo: cachedAppLogo,

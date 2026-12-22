@@ -10,6 +10,7 @@ import (
 	"go-backend/internal/config"
 	httpserver "go-backend/internal/http"
 	"go-backend/internal/http/handler"
+	"go-backend/internal/panelui"
 	"go-backend/internal/store/repo"
 )
 
@@ -48,7 +49,11 @@ func New(cfg config.Config) (*App, error) {
 
 	h := handler.New(r, cfg.JWTSecret)
 	h.SetStatusThemesDir(cfg.StatusThemesDir)
-	router := httpserver.NewRouter(h, cfg.JWTSecret)
+	router, err := panelui.New(httpserver.NewRouter(h, cfg.JWTSecret))
+	if err != nil {
+		r.Close()
+		return nil, err
+	}
 
 	s := &http.Server{
 		Addr:              cfg.Addr,

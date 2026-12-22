@@ -396,6 +396,7 @@ export interface StorageSummaryApiData {
 
 export interface SystemUpgradeCapabilityApiData {
   capable: boolean;
+  standalone?: boolean;
   reasons: string[];
   deployDir: string;
   backendContainer: string;

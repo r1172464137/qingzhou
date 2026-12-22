@@ -1,14 +1,21 @@
 GO ?= go
 PNPM ?= pnpm
 THEME_DIST := internal/statustheme/builtin/dist
+PANEL_DIST := internal/panelui/dist
 
-.PHONY: test build run status-theme
+.PHONY: test build run status-theme allinone
 
 test:
 	$(GO) test ./...
 
 build:
 	$(GO) build ./cmd/paneld
+
+allinone: status-theme
+	cd ../vite-frontend && $(PNPM) run build
+	rm -rf $(PANEL_DIST) && mkdir -p $(PANEL_DIST)
+	cp -R ../vite-frontend/dist/. $(PANEL_DIST)/
+	CGO_ENABLED=0 $(GO) build -trimpath -tags panelui -ldflags="-s -w" -o qingzhou ./cmd/paneld
 
 run:
 	SERVER_ADDR=:6365 $(GO) run ./cmd/paneld

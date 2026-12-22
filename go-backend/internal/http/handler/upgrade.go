@@ -53,6 +53,13 @@ type githubRelease struct {
 	Draft       bool   `json:"draft"`
 }
 
+func (r githubRelease) channel() string {
+	if r.Prerelease {
+		return releaseChannelDev
+	}
+	return releaseChannelFromTag(r.TagName)
+}
+
 func normalizeReleaseChannel(channel string) string {
 	switch strings.ToLower(strings.TrimSpace(channel)) {
 	case releaseChannelDev:
@@ -408,7 +415,7 @@ func (h *Handler) listReleases(w http.ResponseWriter, r *http.Request) {
 		if tag == "" {
 			continue
 		}
-		itemChannel := releaseChannelFromTag(tag)
+		itemChannel := r.channel()
 		if itemChannel != channel {
 			continue
 		}

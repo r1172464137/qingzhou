@@ -15,6 +15,7 @@ jobs:
 
       - name: Run installer regression tests
         run: |
+          bash .github/scripts/version.sh "$(node -p 'require("./vite-frontend/package.json").version')"
           bash test-install-scripts-proxy.sh
           bash test-project-identity.sh
 
@@ -98,7 +99,7 @@ jobs:
   # (amd64 only, not pushed) and check the running panel serves the theme,
   # so a broken Dockerfile or ignore file shows up before a release.
   backend-image:
-    name: Backend Docker Image
+    name: All-in-One and split Go images
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -106,16 +107,21 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
 
-      - name: Build backend image
+      - name: Build panel images
         run: |
           docker buildx build \
             --platform linux/amd64 \
             --cache-from type=gha,scope=backend-image \
             --cache-to type=gha,mode=max,scope=backend-image \
+            --target allinone \
             --load \
             -t qingzhou-backend-ci \
             -f go-backend/Dockerfile \
             .
+          for target in backend frontend; do
+            docker buildx build --platform linux/amd64 --load --target "$target" \
+              -t "qingzhou-ci-$target" -f go-backend/Dockerfile .
+          done
 
       - name: Check the panel serves the built-in status theme
         run: |
@@ -135,6 +141,21 @@ jobs:
           fi
           curl -fsS -o /dev/null "http://127.0.0.1:6365$asset"
           echo "ok: /status/ serves the built-in theme ($asset)"
+          curl -fsS http://127.0.0.1:6365/ > panel.html
+          curl -fsS http://127.0.0.1:6365/dashboard | cmp - panel.html
+          panel_asset=$(grep -oE '/assets/[^"]+\.js' panel.html | head -1)
+          test -n "$panel_asset"
+          curl -fsS -o /dev/null "http://127.0.0.1:6365$panel_asset"
+          curl -fsS http://127.0.0.1:6365/api/v1/member/list | grep -q '"code":401'
+
+      - name: Check separate Go frontend and API
+        run: |
+          docker network create qingzhou-ci
+          docker run -d --name backend --network qingzhou-ci qingzhou-ci-backend
+          docker run -d --name frontend --network qingzhou-ci -p 6366:80 qingzhou-ci-frontend
+          curl -fsS --retry-all-errors --retry 8 --retry-delay 1 http://127.0.0.1:6366/flow/test | grep -Fx test
+          curl -fsS http://127.0.0.1:6366/dashboard | cmp - panel.html
+          curl -fsS http://127.0.0.1:6366/api/v1/member/list | grep -q '"code":401'
 
       - name: Panel log
         if: always()

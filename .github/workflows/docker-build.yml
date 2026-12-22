@@ -11,7 +11,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: '版本号，如 0.1.0'
+        description: '版本号，如 0.1.1-alpha.1、0.1.1-beta.1、0.1.1'
         required: true
         type: string
       draft:
@@ -19,12 +19,15 @@ on:
         description: '仅创建草稿，核对安装包后手动发布'
         default: false
 
+concurrency: qingzhou-release
+
 jobs:
   check-version:
     name: Check Version and Decide Build
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.version.outputs.version }}
+      build: ${{ steps.version.outputs.build }}
       image_owner: ${{ steps.version.outputs.image_owner }}
     steps:
       - uses: actions/checkout@v5
@@ -34,18 +37,23 @@ jobs:
       - name: Validate release version
         id: version
         env:
+          GH_TOKEN: ${{ github.token }}
           VERSION: ${{ github.ref_type == 'tag' && github.ref_name || inputs.version }}
         run: |
-          if [[ ! "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
-            echo '版本号应为 0.1.0 这样的三段数字'
-            exit 1
-          fi
+          bash .github/scripts/version.sh "$VERSION"
           grep -Fx "## $VERSION" doc/changelog.md
+          # Publishing a reviewed draft can also emit a push for its new tag.
+          if gh release view "$VERSION" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release $VERSION already exists, skipping duplicate build"
+            exit 0
+          fi
+          echo "build=true" >> "$GITHUB_OUTPUT"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "image_owner=${GITHUB_REPOSITORY_OWNER,,}" >> "$GITHUB_OUTPUT"
 
   build-gost:
     name: Build & Compress Agent Binary
+    if: needs.check-version.outputs.build == 'true'
     needs: check-version
     runs-on: ubuntu-latest
     steps:
@@ -167,107 +175,58 @@ jobs:
             --build-arg VERSION=${VERSION} \
             --label org.opencontainers.image.source=https://github.com/${{ github.repository }} \
             --push \
-            -t ${{ env.REGISTRY }}/${OWNER}/qingzhou-agent:latest \
             -t ${{ env.REGISTRY }}/${OWNER}/qingzhou-agent:${VERSION} \
             ./go-gost/docker
 
-  build-vite:
-    name: Build & Push Vite Frontend
+  build-panel:
+    name: Build panel archives and images
     needs: check-version
+    if: needs.check-version.outputs.build == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
       packages: write
+    env:
+      VERSION: ${{ needs.check-version.outputs.version }}
+      OWNER: ${{ needs.check-version.outputs.image_owner }}
     steps:
       - uses: actions/checkout@v5
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v4
-
-      - name: Log in to GitHub Container Registry
-        uses: docker/login-action@v4
+      - uses: docker/setup-qemu-action@v4
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Prepare build args
+      - name: Package and verify binaries and web files
         run: |
-          VERSION="${{ needs.check-version.outputs.version }}"
-          {
-            echo "VITE_GITHUB_REPO=https://github.com/${{ github.repository }}"
-            echo "VITE_APP_VERSION=$VERSION"
-          } > ./vite-frontend/.env.production
+          bash .github/scripts/package-panel.sh "$VERSION"
+          bash .github/scripts/check-panel.sh "$VERSION"
+      - uses: actions/upload-artifact@v6
+        with:
+          name: panel-packages
+          path: dist/
+          if-no-files-found: error
+          retention-days: 1
 
-      - name: Build and push Vite Docker images
+      - name: Push versioned images
         run: |
-          VERSION="${{ needs.check-version.outputs.version }}"
-          OWNER="${{ needs.check-version.outputs.image_owner }}"
-
-          docker buildx build \
-            --platform linux/amd64,linux/arm64 \
-            --label org.opencontainers.image.source=https://github.com/${{ github.repository }} \
-            --push \
-            -t ${{ env.REGISTRY }}/${OWNER}/qingzhou-panel-frontend:latest \
-            -t ${{ env.REGISTRY }}/${OWNER}/qingzhou-panel-frontend:${VERSION} \
-            ./vite-frontend
-
-  build-go-backend:
-    name: Build & Push Go Backend
-    needs: check-version
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      packages: write
-    steps:
-      - uses: actions/checkout@v5
-
-      - name: Set up Go
-        uses: actions/setup-go@v6
-        with:
-          go-version: '1.25'
-
-      - name: Cache Go dependencies
-        uses: actions/cache@v5
-        with:
-          path: |
-            ~/.cache/go-build
-            ~/go/pkg/mod
-          key: ${{ runner.os }}-go-backend-${{ hashFiles('go-backend/go.sum') }}
-          restore-keys: ${{ runner.os }}-go-backend-
-
-      - name: Download dependencies
-        working-directory: ./go-backend
-        run: go mod download
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v4
-
-      - name: Log in to GitHub Container Registry
-        uses: docker/login-action@v4
-        with:
-          registry: ${{ env.REGISTRY }}
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Build and push Go backend Docker images
-        run: |
-          VERSION="${{ needs.check-version.outputs.version }}"
-          OWNER="${{ needs.check-version.outputs.image_owner }}"
-
-          docker buildx build \
-            --platform linux/amd64,linux/arm64 \
-            --build-arg GITHUB_REPO=${{ github.repository }} \
-            --label org.opencontainers.image.source=https://github.com/${{ github.repository }} \
-            --push \
-            -t ${{ env.REGISTRY }}/${OWNER}/qingzhou-panel-backend:latest \
-            -t ${{ env.REGISTRY }}/${OWNER}/qingzhou-panel-backend:${VERSION} \
-            -f go-backend/Dockerfile \
-            .
+          for target in backend frontend allinone; do
+            image=qingzhou-panel-$target
+            if [[ "$target" == allinone ]]; then image=qingzhou-allinone; fi
+            docker buildx build --platform linux/amd64,linux/arm64 \
+              --target "$target" --build-arg GITHUB_REPO="$GITHUB_REPOSITORY" \
+              --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+              --label "org.opencontainers.image.version=$VERSION" \
+              --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+              --push --tag "$REGISTRY/$OWNER/$image:$VERSION" \
+              -f go-backend/Dockerfile .
+          done
 
   create-release:
     name: Prepare release
-    needs: [check-version, build-gost, build-agent-image, build-vite, build-go-backend]
+    needs: [check-version, build-gost, build-agent-image, build-panel]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -278,40 +237,23 @@ jobs:
           # previous release when the changelog has no entry).
           fetch-depth: 0
 
-      - name: Download Agent AMD64 binary
-        uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@v7
         with:
-          name: agent-binary-amd64
-          path: ./artifacts/amd64
-
-      - name: Download Agent ARM64 binary
-        uses: actions/download-artifact@v7
-        with:
-          name: agent-binary-arm64
-          path: ./artifacts/arm64
-
-      - name: Download Agent AMD64 checksum
-        uses: actions/download-artifact@v7
-        with:
-          name: agent-checksum-amd64
+          name: panel-packages
           path: ./artifacts/
 
-      - name: Download Agent ARM64 checksum
+      - name: Download Agent binaries and checksums
         uses: actions/download-artifact@v7
         with:
-          name: agent-checksum-arm64
+          pattern: agent-*
           path: ./artifacts/
+          merge-multiple: true
 
       - name: Prepare release files
-
         run: |
           VERSION="${{ needs.check-version.outputs.version }}"
           OWNER="${{ needs.check-version.outputs.image_owner }}"
           REPO="${{ github.repository }}"
-
-          # 移动二进制文件
-          mv ./artifacts/amd64/qingzhou-agent-amd64 ./artifacts/qingzhou-agent-amd64
-          mv ./artifacts/arm64/qingzhou-agent-arm64 ./artifacts/qingzhou-agent-arm64
 
           # 复制并修改 docker-compose 文件
           cp docker-compose-v4.yml ./artifacts/docker-compose-v4.yml
@@ -352,13 +294,42 @@ jobs:
             "${{ env.REGISTRY }}/${OWNER}" "${{ github.sha }}" > release-notes.md
           cat release-notes.md
 
-          (cd artifacts && sha256sum -c qingzhou-agent-*.sha256 && sha256sum *.sh *.yml qingzhou-agent-amd64 qingzhou-agent-arm64 > SHA256SUMS)
-          gh release create "${VERSION}" \
-            --target "${{ github.sha }}" \
-            --title "青舟 · Qingzhou ${VERSION}" \
-            --draft --notes-file release-notes.md \
-            --repo "${{ github.repository }}" \
-            ./artifacts/qingzhou-agent-* ./artifacts/*.sh ./artifacts/*.yml ./artifacts/SHA256SUMS
-          if [[ "$DRAFT" != true ]]; then
-            gh release edit "$VERSION" --draft=false --latest
+          (cd artifacts && sha256sum -c qingzhou-agent-*.sha256 && \
+            sha256sum *.sh *.yml *.zip *.tar.gz qingzhou-agent-amd64 qingzhou-agent-arm64 > SHA256SUMS)
+          options=()
+          if [[ "$VERSION" == *-* ]]; then options+=(--prerelease); fi
+          gh release create "$VERSION" --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" --title "青舟 · Qingzhou $VERSION" \
+            --draft "${options[@]}" --notes-file release-notes.md \
+            ./artifacts/*.zip ./artifacts/*.tar.gz ./artifacts/qingzhou-agent-* \
+            ./artifacts/*.sh ./artifacts/*.yml ./artifacts/SHA256SUMS
+          if [[ "$DRAFT" == true ]]; then exit 0; fi
+          if [[ "$VERSION" == *-* ]]; then
+            gh release edit "$VERSION" --draft=false --prerelease --latest=false
+            exit 0
           fi
+          gh release edit "$VERSION" --draft=false --latest
+
+  promote:
+    name: Promote published stable images
+    needs: [check-version, create-release]
+    if: ${{ !inputs.draft && !contains(needs.check-version.outputs.version, '-') }}
+    runs-on: ubuntu-latest
+    permissions:
+      packages: write
+    steps:
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Point latest at the verified manifests
+        env:
+          VERSION: ${{ needs.check-version.outputs.version }}
+          OWNER: ${{ needs.check-version.outputs.image_owner }}
+        run: |
+          for image in qingzhou-panel-backend qingzhou-panel-frontend qingzhou-allinone qingzhou-agent; do
+            ref="$REGISTRY/$OWNER/$image"
+            docker buildx imagetools create -t "$ref:latest" "$ref:$VERSION"
+          done

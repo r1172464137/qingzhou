@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"go-backend/internal/config"
 	"go-backend/internal/http/response"
 )
 
@@ -96,6 +97,7 @@ func (e *systemUpgradeExecutor) detectComposeProject(ctx context.Context) string
 
 type systemUpgradeCapabilityData struct {
 	Capable          bool     `json:"capable"`
+	Standalone       bool     `json:"standalone,omitempty"`
 	Reasons          []string `json:"reasons"`
 	DeployDir        string   `json:"deployDir"`
 	BackendContainer string   `json:"backendContainer"`
@@ -156,7 +158,7 @@ func newSystemUpgradeExecutor() *systemUpgradeExecutor {
 func currentPanelVersion() string {
 	version := strings.TrimSpace(os.Getenv("QINGZHOU_VERSION"))
 	if version == "" {
-		return "0.1.0"
+		return config.Version
 	}
 	return version
 }
@@ -189,6 +191,12 @@ func (e *systemUpgradeExecutor) composePath() string {
 func (e *systemUpgradeExecutor) envPath() string { return filepath.Join(e.deployDir, ".env") }
 
 func (e *systemUpgradeExecutor) capability(ctx context.Context) systemUpgradeCapabilityData {
+	if os.Getenv(panelDeployDirEnv) == "" && os.Getenv(panelBackendContainerEnv) == "" {
+		return systemUpgradeCapabilityData{
+			Standalone: true,
+			Reasons:    []string{"请下载新版程序或拉取新版镜像，保留数据目录后重启。"},
+		}
+	}
 	reasons := make([]string, 0)
 	if !filepath.IsAbs(e.deployDir) {
 		reasons = append(reasons, "部署目录必须是绝对路径")
@@ -553,7 +561,7 @@ func releasesForChannel(releases []githubRelease, channel string) []systemUpgrad
 		if tag == "" {
 			continue
 		}
-		itemChannel := releaseChannelFromTag(tag)
+		itemChannel := r.channel()
 		if itemChannel != channel {
 			continue
 		}

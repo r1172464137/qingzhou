@@ -59,6 +59,7 @@ import {
   DEFAULT_FAVICON,
   getCachedConfigs,
   configCache,
+  siteConfig,
   updateSiteConfig,
 } from "@/config/site";
 import { githubCallbackUrl } from "@/utils/github-login";
@@ -608,7 +609,7 @@ export default function ConfigPage() {
         setSystemUpgradeCheckedChannel(channel);
         setSystemUpgradeSelectedVersion("");
         if (data.latestVersion && !data.hasUpdate) {
-          toast.success("当前已是最新版本");
+          toast.success("暂无更新的正式版");
 
           return false;
         }
@@ -1496,6 +1497,7 @@ export default function ConfigPage() {
         } 秒检测`
       : "隧道质量检测关";
 
+  const standalone = systemUpgradeInfo?.capability.standalone;
   const systemSummary = [
     systemUpgradeInfo?.currentVersion
       ? `当前 ${formatVersion(systemUpgradeInfo.currentVersion)}`
@@ -1707,7 +1709,7 @@ export default function ConfigPage() {
               <span className="text-sm font-medium">{storageSummary}</span>
             </Field>
 
-            <SubHeading>面板自升级</SubHeading>
+            <SubHeading>{standalone ? "版本与更新" : "面板自升级"}</SubHeading>
             {systemUpgradeLoading ? (
               <div className="flex items-center gap-2 text-sm text-default-500">
                 <Spinner size="sm" />
@@ -1722,7 +1724,7 @@ export default function ConfigPage() {
                       ? formatVersion(systemUpgradeInfo.currentVersion)
                       : "未获取到版本信息"}
                   </dd>
-                  <dt className="text-default-500">最新版本</dt>
+                  <dt className="text-default-500">最新正式版</dt>
                   <dd>
                     {systemUpgradeInfo?.latestVersion || "未获取到可用版本"}
                     {!systemUpgradeInfo?.latestVersion &&
@@ -1732,25 +1734,34 @@ export default function ConfigPage() {
                         </p>
                       )}
                   </dd>
-                  <dt className="text-default-500">升级能力</dt>
-                  <dd>
-                    {systemUpgradeInfo?.capability.capable
-                      ? "可升级"
-                      : "当前不可升级"}
-                  </dd>
-                  <dt className="text-default-500">部署目录</dt>
-                  <dd className="break-all">
-                    {systemUpgradeInfo?.capability.deployDir ||
-                      "未获取到部署目录"}
-                  </dd>
-                  <dt className="text-default-500">后端容器</dt>
-                  <dd className="break-all">
-                    {systemUpgradeInfo?.capability.backendContainer ||
-                      "未获取到容器信息"}
-                  </dd>
+                  {!standalone && (
+                    <>
+                      <dt className="text-default-500">升级能力</dt>
+                      <dd>
+                        {systemUpgradeInfo?.capability.capable
+                          ? "可升级"
+                          : "当前不可升级"}
+                      </dd>
+                      <dt className="text-default-500">部署目录</dt>
+                      <dd className="break-all">
+                        {systemUpgradeInfo?.capability.deployDir ||
+                          "未获取到部署目录"}
+                      </dd>
+                      <dt className="text-default-500">后端容器</dt>
+                      <dd className="break-all">
+                        {systemUpgradeInfo?.capability.backendContainer ||
+                          "未获取到容器信息"}
+                      </dd>
+                    </>
+                  )}
                 </dl>
 
-                {!systemUpgradeInfo?.capability.capable && (
+                {standalone && (
+                  <p className="text-sm text-default-500">
+                    {systemUpgradeInfo.capability.reasons[0]}
+                  </p>
+                )}
+                {!standalone && !systemUpgradeInfo?.capability.capable && (
                   <div className="rounded-lg border border-warning-200 bg-warning-50 px-3 py-2 text-warning-800 dark:border-warning-900/40 dark:bg-warning-950/30 dark:text-warning-200">
                     <p className="text-xs font-medium">当前无法升级</p>
                     <ul className="mt-1 list-disc space-y-1 pl-4 text-xs">
@@ -1764,48 +1775,50 @@ export default function ConfigPage() {
                   </div>
                 )}
 
-                <Field help="留空则升级到当前通道的最新版本" label="目标版本">
-                  <Select
-                    aria-label="目标版本"
-                    isDisabled={
-                      !systemUpgradeReleasesMatchChannel ||
-                      systemUpgradeReleases.length === 0 ||
-                      systemUpgradeExecuting
-                    }
-                    placeholder={
-                      systemUpgradeReleasesMatchChannel &&
-                      systemUpgradeReleases.length > 0
-                        ? "留空时自动选择最新版本"
-                        : "请先检查当前通道更新"
-                    }
-                    selectedKeys={
-                      systemUpgradeSelectedVersion
-                        ? [systemUpgradeSelectedVersion]
-                        : []
-                    }
-                    size="sm"
-                    variant="bordered"
-                    onSelectionChange={(keys) => {
-                      const selected = Array.from(keys)[0] as
-                        | string
-                        | undefined;
+                {!standalone && (
+                  <Field help="留空则升级到当前通道的最新版本" label="目标版本">
+                    <Select
+                      aria-label="目标版本"
+                      isDisabled={
+                        !systemUpgradeReleasesMatchChannel ||
+                        systemUpgradeReleases.length === 0 ||
+                        systemUpgradeExecuting
+                      }
+                      placeholder={
+                        systemUpgradeReleasesMatchChannel &&
+                        systemUpgradeReleases.length > 0
+                          ? "留空时自动选择最新版本"
+                          : "请先检查当前通道更新"
+                      }
+                      selectedKeys={
+                        systemUpgradeSelectedVersion
+                          ? [systemUpgradeSelectedVersion]
+                          : []
+                      }
+                      size="sm"
+                      variant="bordered"
+                      onSelectionChange={(keys) => {
+                        const selected = Array.from(keys)[0] as
+                          | string
+                          | undefined;
 
-                      setSystemUpgradeSelectedVersion(selected || "");
-                    }}
-                  >
-                    {(systemUpgradeReleasesMatchChannel
-                      ? systemUpgradeReleases
-                      : []
-                    ).map((release) => (
-                      <SelectItem
-                        key={release.version}
-                        description={release.publishedAt || "暂无发布时间"}
-                      >
-                        {release.name || release.version}
-                      </SelectItem>
-                    ))}
-                  </Select>
-                </Field>
+                        setSystemUpgradeSelectedVersion(selected || "");
+                      }}
+                    >
+                      {(systemUpgradeReleasesMatchChannel
+                        ? systemUpgradeReleases
+                        : []
+                      ).map((release) => (
+                        <SelectItem
+                          key={release.version}
+                          description={release.publishedAt || "暂无发布时间"}
+                        >
+                          {release.name || release.version}
+                        </SelectItem>
+                      ))}
+                    </Select>
+                  </Field>
+                )}
               </>
             )}
 
@@ -1818,15 +1831,26 @@ export default function ConfigPage() {
               >
                 检查更新
               </Button>
-              <Button
-                color="primary"
-                isDisabled={!canTriggerSystemUpgrade}
-                isLoading={systemUpgradeExecuting}
-                size="sm"
-                onPress={handleOpenSystemUpgradeModal}
-              >
-                立即升级
-              </Button>
+              {standalone ? (
+                <a
+                  className="px-2 py-1.5 text-sm font-medium text-primary"
+                  href={`${siteConfig.github_repo}/releases/latest`}
+                  rel="noreferrer"
+                  target="_blank"
+                >
+                  下载正式版
+                </a>
+              ) : (
+                <Button
+                  color="primary"
+                  isDisabled={!canTriggerSystemUpgrade}
+                  isLoading={systemUpgradeExecuting}
+                  size="sm"
+                  onPress={handleOpenSystemUpgradeModal}
+                >
+                  立即升级
+                </Button>
+              )}
             </div>
           </ConfigSection>
         </div>

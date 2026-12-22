@@ -17,7 +17,7 @@ services:
       GITHUB_TOKEN: ${GITHUB_TOKEN:-}
       SERVER_ADDR: :6365
       TZ: Asia/Shanghai
-      QINGZHOU_VERSION: ${QINGZHOU_VERSION:-0.1.0}
+      QINGZHOU_VERSION: ${QINGZHOU_VERSION:-}
       PANEL_DEPLOY_DIR: /opt/qingzhou-panel
       PANEL_BACKEND_CONTAINER: ${PANEL_BACKEND_CONTAINER:-qingzhou-panel-backend}
     ports:

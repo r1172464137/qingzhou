@@ -31,7 +31,7 @@ if [ -f "$CHANGELOG" ]; then
     -e "s#\]\(\./([^)#]+)\.md#](https://${REPO%%/*}.github.io/${REPO#*/}/\1#g")
 fi
 
-prev=$(git describe --tags --abbrev=0 --exclude "$VERSION" "$SHA" 2>/dev/null || true)
+prev=$(git describe --tags --abbrev=0 --exclude "$VERSION" --exclude '*-*' "$SHA" 2>/dev/null || true)
 
 if [ -z "$(printf '%s' "$changes" | tr -d '[:space:]')" ]; then
   range="$SHA"
@@ -52,7 +52,25 @@ fi
 cat <<EOF
 ## 安装青舟 $VERSION
 
-在 Linux 服务器上运行以下命令，选择安装面板。已有青舟面板可在菜单中选择更新。
+### 一体版
+
+同一个端口提供管理面板、API 和状态页。首次启动后访问 \`http://服务器IP:6365\`，初始账号和密码均为 \`admin_user\`，登录后立即修改。
+
+\`\`\`bash
+docker run -d --name qingzhou --restart unless-stopped -p 6365:6365 -v qingzhou-data:/app/data $IMAGE_PREFIX/qingzhou-allinone:$VERSION
+\`\`\`
+
+也可以下载 [Linux AMD64](https://github.com/$REPO/releases/download/$VERSION/qingzhou-allinone-$VERSION-linux-amd64.tar.gz) 或 [Linux ARM64](https://github.com/$REPO/releases/download/$VERSION/qingzhou-allinone-$VERSION-linux-arm64.tar.gz)，解压后运行 \`./qingzhou\`。请在固定目录启动，升级时保留 \`data/\`。
+
+### 独立部署
+
+- [前端静态包](https://github.com/$REPO/releases/download/$VERSION/qingzhou-frontend-$VERSION.zip) · 后端二进制 [AMD64](https://github.com/$REPO/releases/download/$VERSION/qingzhou-backend-$VERSION-linux-amd64.tar.gz) / [ARM64](https://github.com/$REPO/releases/download/$VERSION/qingzhou-backend-$VERSION-linux-arm64.tar.gz)
+- 如需同时运行，解压前端至 \`web/\`，运行 \`QINGZHOU_WEB_DIR=./web ./paneld\`。单独运行 \`./paneld\` 仅提供后台接口和状态页。
+- 以上压缩包均可用 \`SHA256SUMS\` 校验。
+
+### 双容器安装与升级
+
+使用原有安装脚本部署的面板可以继续在设置中升级正式版。首次安装运行以下命令。
 
 \`\`\`bash
 curl -fL https://github.com/$REPO/releases/download/$VERSION/panel_install.sh -o panel_install.sh && bash panel_install.sh
