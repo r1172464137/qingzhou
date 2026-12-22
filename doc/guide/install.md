@@ -11,7 +11,7 @@ docker run -d --name qingzhou --restart unless-stopped -p 6365:6365 \
   -v qingzhou-data:/app/data ghcr.io/r1172464137/qingzhou-allinone:latest
 ```
 
-不用 Docker 时，从 [Releases](https://github.com/r1172464137/qingzhou/releases/latest) 下载对应架构的 `qingzhou-allinone-版本-linux-架构.tar.gz`，解压到固定目录，进入该目录执行 `./qingzhou`。数据默认保存在当前目录的 `data/`，日志在 `logs/`。可以设置 `SERVER_ADDR` 修改监听地址和端口。
+不用 Docker 时，从 [Releases](https://github.com/r1172464137/qingzhou/releases/latest) 下载对应架构的 `qingzhou-allinone-版本-linux-架构.tar.gz`，解压到固定目录，进入该目录执行 `./qingzhou`。数据默认保存在当前目录的 `data/`，日志输出到终端。可以设置 `SERVER_ADDR` 修改监听地址和端口。
 
 打开 `http://服务器IP:6365`，用户名和密码均为 `admin_user`，首次登录后立即修改。公开状态页的地址为 `/status/`，在设置中启用。
 

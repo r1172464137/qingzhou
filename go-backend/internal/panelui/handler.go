@@ -3,8 +3,10 @@ package panelui
 
 import (
 	"bytes"
+	"compress/gzip"
 	"fmt"
 	"io/fs"
+	"mime"
 	"net/http"
 	"path"
 	"strings"
@@ -24,6 +26,27 @@ func New(api http.Handler) (http.Handler, error) {
 		return nil, fmt.Errorf("read panel UI index.html: %w", err)
 	}
 
+	// Compress the versioned Vite bundles once. API streams and range requests stay untouched.
+	compressed := make(map[string][]byte)
+	assets, _ := fs.Glob(web, "assets/*")
+	writer := gzip.NewWriter(nil)
+	for _, name := range assets {
+		if ext := path.Ext(name); ext != ".js" && ext != ".css" {
+			continue
+		}
+		data, err := fs.ReadFile(web, name)
+		if err != nil {
+			return nil, fmt.Errorf("read panel UI asset: %w", err)
+		}
+		if len(data) < 1024 {
+			continue
+		}
+		var buf bytes.Buffer
+		writer.Reset(&buf)
+		writer.Write(data)
+		writer.Close()
+		compressed[name] = buf.Bytes()
+	}
 	static := http.FileServerFS(web)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		name := strings.TrimPrefix(r.URL.Path, "/")
@@ -63,10 +86,28 @@ func New(api http.Handler) (http.Handler, error) {
 		}
 		if prefix == "assets" {
 			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+			if data, ok := compressed[name]; ok {
+				w.Header().Add("Vary", "Accept-Encoding")
+				if r.Header.Get("Range") == "" && acceptsGzip(r.Header.Get("Accept-Encoding")) {
+					w.Header().Set("Content-Type", mime.TypeByExtension(path.Ext(name)))
+					w.Header().Set("Content-Encoding", "gzip")
+					http.ServeContent(w, r, name, info.ModTime(), bytes.NewReader(data))
+					return
+				}
+			}
 		}
 		if name == "manifest.webmanifest" {
 			w.Header().Set("Content-Type", "application/manifest+json")
 		}
 		static.ServeHTTP(w, r)
 	}), nil
+}
+
+func acceptsGzip(header string) bool {
+	for coding := range strings.SplitSeq(header, ",") {
+		if strings.EqualFold(strings.TrimSpace(coding), "gzip") {
+			return true
+		}
+	}
+	return false
 }

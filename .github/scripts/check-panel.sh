@@ -39,6 +39,8 @@ check_panel() (
   curl -fsS "$url/sw.js" | cmp - "$tmp/web/sw.js"
   asset=$(grep -oE '/assets/[^"]+\.js' "$tmp/web/index.html" | head -1)
   curl -fsS "$url$asset" | cmp - "$tmp/web$asset"
+  curl -fsS -H 'Accept-Encoding: gzip' "$url$asset" | gzip -dc | cmp - "$tmp/web$asset"
+  curl -fsS -H 'Accept-Encoding: gzip;q=0' "$url$asset" | cmp - "$tmp/web$asset"
   for path in /assets/missing.js /data/qingzhou.db /flow/unknown; do
     [[ $(curl -sS -o /dev/null -w '%{http_code}' "$url$path") == 404 ]]
   done

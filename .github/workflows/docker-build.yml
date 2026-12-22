@@ -4,6 +4,8 @@ env:
   REGISTRY: ghcr.io
 
 on:
+  release:
+    types: [published]
   push:
     tags:
       - '[0-9]*'
@@ -38,18 +40,19 @@ jobs:
         id: version
         env:
           GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ github.ref_type == 'tag' && github.ref_name || inputs.version }}
+          VERSION: ${{ github.event.release.tag_name || github.ref_type == 'tag' && github.ref_name || inputs.version }}
         run: |
           bash .github/scripts/version.sh "$VERSION"
           grep -Fx "## $VERSION" doc/changelog.md
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "image_owner=${GITHUB_REPOSITORY_OWNER,,}" >> "$GITHUB_OUTPUT"
           # Publishing a reviewed draft can also emit a push for its new tag.
-          if gh release view "$VERSION" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+          if [[ "$GITHUB_EVENT_NAME" == release ]] || gh release view "$VERSION" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo "Release $VERSION already exists, skipping duplicate build"
+            echo "build=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           echo "build=true" >> "$GITHUB_OUTPUT"
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          echo "image_owner=${GITHUB_REPOSITORY_OWNER,,}" >> "$GITHUB_OUTPUT"
 
   build-gost:
     name: Build & Compress Agent Binary
@@ -305,17 +308,22 @@ jobs:
             ./artifacts/*.sh ./artifacts/*.yml ./artifacts/SHA256SUMS
           if [[ "$DRAFT" == true ]]; then exit 0; fi
           if [[ "$VERSION" == *-* ]]; then
-            gh release edit "$VERSION" --draft=false --prerelease --latest=false
+            gh release edit "$VERSION" --repo "$GITHUB_REPOSITORY" --draft=false --prerelease --latest=false
             exit 0
           fi
-          gh release edit "$VERSION" --draft=false --latest
+          gh release edit "$VERSION" --repo "$GITHUB_REPOSITORY" --draft=false --latest
 
   promote:
     name: Promote published stable images
     needs: [check-version, create-release]
-    if: ${{ !inputs.draft && !contains(needs.check-version.outputs.version, '-') }}
+    if: >-
+      ${{ !cancelled() && needs.check-version.result == 'success' && !inputs.draft &&
+          !contains(needs.check-version.outputs.version, '-') &&
+          (needs.create-release.result == 'success' ||
+           (needs.create-release.result == 'skipped' && needs.check-version.outputs.build == 'false')) }}
     runs-on: ubuntu-latest
     permissions:
+      contents: read
       packages: write
     steps:
       - uses: docker/setup-buildx-action@v4
@@ -326,9 +334,15 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Point latest at the verified manifests
         env:
+          GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.check-version.outputs.version }}
           OWNER: ${{ needs.check-version.outputs.image_owner }}
         run: |
+          latest=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
+          if [[ "$latest" != "$VERSION" ]]; then
+            echo "GitHub Latest is $latest, leaving image tags unchanged"
+            exit 0
+          fi
           for image in qingzhou-panel-backend qingzhou-panel-frontend qingzhou-allinone qingzhou-agent; do
             ref="$REGISTRY/$OWNER/$image"
             docker buildx imagetools create -t "$ref:latest" "$ref:$VERSION"
