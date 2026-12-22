@@ -1,0 +1,9 @@
+{
+  "name": "青舟默认",
+  "short": "default",
+  "description": "青舟内置状态页：服务器卡片 / 列表、资源与连接数、延迟与回程、30 天可用率和历史图表",
+  "version": "2.0.0",
+  "author": "r1172464137",
+  "url": "https://github.com/r1172464137/qingzhou",
+  "qingzhouApi": 1
+}

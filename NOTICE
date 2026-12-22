@@ -1,0 +1,32 @@
+青舟 · Qingzhou
+Copyright 2026 r1172464137
+https://github.com/r1172464137/qingzhou
+
+Derived from https://github.com/km-hl/flyx (revision 1bad2fc).
+Changes include team accounts, per-member subscriptions and routing,
+traffic statistics, user interface, branding, installation and releases.
+The original notices follow.
+
+FLYX (kure29/flyx)
+Copyright 2026 kure29
+Node kernel / inbound management and later changes.
+
+Based on FLVX (https://github.com/Sagit-chu/flvx)
+Copyright 2026 Sagit-chu
+
+This product includes software developed at
+flux-panel (https://github.com/bqlpfy/flux-panel)
+Copyright 2024-2026 bqlpfy
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+-------------------------------------------------------------------------
+This project is a derivative work based on flux-panel.
+Modifications and new components (backend, agents, frontend updates) 
+are licensed under the GNU General Public License v3.0 (GPLv3).
+See the LICENSE file for the full GPLv3 text.
+-------------------------------------------------------------------------

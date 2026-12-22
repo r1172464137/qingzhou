@@ -1,0 +1,101 @@
+services:
+  backend:
+    image: ghcr.io/r1172464137/qingzhou-panel-backend:${QINGZHOU_VERSION:-latest}
+    container_name: ${PANEL_BACKEND_CONTAINER:-qingzhou-panel-backend}
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "3"
+    environment:
+      DB_TYPE: ${DB_TYPE:-sqlite}
+      DB_PATH: /app/data/qingzhou.db
+      DATABASE_URL: ${DATABASE_URL:-}
+      JWT_SECRET: ${JWT_SECRET}
+      QINGZHOU_WEBAUTHN_ORIGIN: ${QINGZHOU_WEBAUTHN_ORIGIN:-}
+      GITHUB_TOKEN: ${GITHUB_TOKEN:-}
+      SERVER_ADDR: :6365
+      TZ: Asia/Shanghai
+      QINGZHOU_VERSION: ${QINGZHOU_VERSION:-0.1.0}
+      PANEL_DEPLOY_DIR: /opt/qingzhou-panel
+      PANEL_BACKEND_CONTAINER: ${PANEL_BACKEND_CONTAINER:-qingzhou-panel-backend}
+    ports:
+      - "${BACKEND_PORT}:6365"
+    volumes:
+      - sqlite_data:/app/data
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ./:/opt/qingzhou-panel
+    networks:
+      - qingzhou-network
+    stop_grace_period: 30s
+    stop_signal: SIGTERM
+    healthcheck:
+      test: ["CMD", "sh", "-c", "wget --no-verbose --tries=1 --spider http://localhost:6365/flow/test || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+
+  postgres:
+    image: postgres:16-alpine
+    container_name: ${PANEL_POSTGRES_CONTAINER:-qingzhou-panel-postgres}
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-qingzhou_panel}
+      POSTGRES_USER: ${POSTGRES_USER:-qingzhou_panel}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-qingzhou_panel_change_me}
+      TZ: Asia/Shanghai
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    networks:
+      - qingzhou-network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-qingzhou_panel} -d ${POSTGRES_DB:-qingzhou_panel}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+
+  frontend:
+    image: ghcr.io/r1172464137/qingzhou-panel-frontend:${QINGZHOU_VERSION:-latest}
+    container_name: ${PANEL_FRONTEND_CONTAINER:-qingzhou-panel-frontend}
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "3"
+    ports:
+      - "${FRONTEND_PORT}:80"
+    depends_on:
+      backend:
+        condition: service_healthy
+    networks:
+      - qingzhou-network
+
+
+volumes:
+  sqlite_data:
+    name: ${QINGZHOU_SQLITE_VOLUME:-qingzhou-sqlite-data}
+    driver: local
+  postgres_data:
+    name: ${QINGZHOU_POSTGRES_VOLUME:-qingzhou-postgres-data}
+    driver: local
+
+
+networks:
+  # Keep this key: Compose stores it in the network's
+  # com.docker.compose.network label and refuses to reuse an existing
+  # network whose label differs, which breaks every upgrade.
+  qingzhou-network:
+    name: ${QINGZHOU_NETWORK:-qingzhou-network}
+    driver: bridge
+    enable_ipv6: true
+    ipam:
+      config:
+        - subnet: fd00:dead:beef::/48

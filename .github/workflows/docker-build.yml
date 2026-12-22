@@ -1,0 +1,364 @@
+name: Build and Push Images
+
+env:
+  REGISTRY: ghcr.io
+
+on:
+  push:
+    tags:
+      - '[0-9]*'
+  # 手动发版：在 Actions 页面填写版本号，release 时会在当前提交上创建同名 tag
+  workflow_dispatch:
+    inputs:
+      version:
+        description: '版本号，如 0.1.0'
+        required: true
+        type: string
+      draft:
+        type: boolean
+        description: '仅创建草稿，核对安装包后手动发布'
+        default: false
+
+jobs:
+  check-version:
+    name: Check Version and Decide Build
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      image_owner: ${{ steps.version.outputs.image_owner }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: Validate release version
+        id: version
+        env:
+          VERSION: ${{ github.ref_type == 'tag' && github.ref_name || inputs.version }}
+        run: |
+          if [[ ! "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo '版本号应为 0.1.0 这样的三段数字'
+            exit 1
+          fi
+          grep -Fx "## $VERSION" doc/changelog.md
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "image_owner=${GITHUB_REPOSITORY_OWNER,,}" >> "$GITHUB_OUTPUT"
+
+  build-gost:
+    name: Build & Compress Agent Binary
+    needs: check-version
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version: '1.25'
+
+      - name: Cache Go modules
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: ${{ runner.os }}-go-${{ hashFiles('go-gost/go.sum') }}
+          restore-keys: |
+            ${{ runner.os }}-go-
+
+      - name: Install UPX
+        run: |
+          wget -q https://github.com/upx/upx/releases/download/v4.2.1/upx-4.2.1-amd64_linux.tar.xz
+          tar -xf upx-4.2.1-amd64_linux.tar.xz
+          sudo mv upx-4.2.1-amd64_linux/upx /usr/local/bin/
+          rm -rf upx-4.2.1-amd64_linux*
+
+      - name: Build Agent binary (AMD64)
+        working-directory: ./go-gost
+        run: CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="-s -w -X main.version=${{ needs.check-version.outputs.version }}" -o qingzhou-agent-amd64
+
+      - name: Build Agent binary (ARM64)
+        working-directory: ./go-gost
+        run: CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -ldflags="-s -w -X main.version=${{ needs.check-version.outputs.version }}" -o qingzhou-agent-arm64
+
+      - name: Compress with UPX
+        working-directory: ./go-gost
+        run: |
+          upx --best --lzma qingzhou-agent-amd64
+          upx --best --lzma qingzhou-agent-arm64
+
+      - name: Generate SHA256 checksums
+        working-directory: ./go-gost
+        run: |
+          sha256sum qingzhou-agent-amd64 > qingzhou-agent-amd64.sha256
+          sha256sum qingzhou-agent-arm64 > qingzhou-agent-arm64.sha256
+
+      - name: Upload Agent AMD64 artifact
+        uses: actions/upload-artifact@v6
+        with:
+          name: agent-binary-amd64
+          path: ./go-gost/qingzhou-agent-amd64
+          # Only passed to the later jobs of this run; the release keeps the binaries.
+          retention-days: 1
+
+      - name: Upload Agent ARM64 artifact
+        uses: actions/upload-artifact@v6
+        with:
+          name: agent-binary-arm64
+          path: ./go-gost/qingzhou-agent-arm64
+          # Only passed to the later jobs of this run; the release keeps the binaries.
+          retention-days: 1
+
+      - name: Upload Agent AMD64 checksum artifact
+        uses: actions/upload-artifact@v6
+        with:
+          name: agent-checksum-amd64
+          path: ./go-gost/qingzhou-agent-amd64.sha256
+          # Only passed to the later jobs of this run; the release keeps the binaries.
+          retention-days: 1
+
+      - name: Upload Agent ARM64 checksum artifact
+        uses: actions/upload-artifact@v6
+        with:
+          name: agent-checksum-arm64
+          path: ./go-gost/qingzhou-agent-arm64.sha256
+          # Only passed to the later jobs of this run; the release keeps the binaries.
+          retention-days: 1
+
+  build-agent-image:
+    name: Build & Push Node Agent Image
+    needs: [check-version, build-gost]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v5
+
+      # The image ships the same binaries as the release assets, so the
+      # checksums the panel verifies upgrades against still match.
+      - name: Download Agent binaries
+        uses: actions/download-artifact@v7
+        with:
+          pattern: agent-binary-*
+          path: ./go-gost/docker
+          merge-multiple: true
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v4
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push node agent images
+        run: |
+          VERSION="${{ needs.check-version.outputs.version }}"
+          OWNER="${{ needs.check-version.outputs.image_owner }}"
+
+          docker buildx build \
+            --platform linux/amd64,linux/arm64 \
+            --build-arg VERSION=${VERSION} \
+            --label org.opencontainers.image.source=https://github.com/${{ github.repository }} \
+            --push \
+            -t ${{ env.REGISTRY }}/${OWNER}/qingzhou-agent:latest \
+            -t ${{ env.REGISTRY }}/${OWNER}/qingzhou-agent:${VERSION} \
+            ./go-gost/docker
+
+  build-vite:
+    name: Build & Push Vite Frontend
+    needs: check-version
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v4
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Prepare build args
+        run: |
+          VERSION="${{ needs.check-version.outputs.version }}"
+          {
+            echo "VITE_GITHUB_REPO=https://github.com/${{ github.repository }}"
+            echo "VITE_APP_VERSION=$VERSION"
+          } > ./vite-frontend/.env.production
+
+      - name: Build and push Vite Docker images
+        run: |
+          VERSION="${{ needs.check-version.outputs.version }}"
+          OWNER="${{ needs.check-version.outputs.image_owner }}"
+
+          docker buildx build \
+            --platform linux/amd64,linux/arm64 \
+            --label org.opencontainers.image.source=https://github.com/${{ github.repository }} \
+            --push \
+            -t ${{ env.REGISTRY }}/${OWNER}/qingzhou-panel-frontend:latest \
+            -t ${{ env.REGISTRY }}/${OWNER}/qingzhou-panel-frontend:${VERSION} \
+            ./vite-frontend
+
+  build-go-backend:
+    name: Build & Push Go Backend
+    needs: check-version
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version: '1.25'
+
+      - name: Cache Go dependencies
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: ${{ runner.os }}-go-backend-${{ hashFiles('go-backend/go.sum') }}
+          restore-keys: ${{ runner.os }}-go-backend-
+
+      - name: Download dependencies
+        working-directory: ./go-backend
+        run: go mod download
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v4
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push Go backend Docker images
+        run: |
+          VERSION="${{ needs.check-version.outputs.version }}"
+          OWNER="${{ needs.check-version.outputs.image_owner }}"
+
+          docker buildx build \
+            --platform linux/amd64,linux/arm64 \
+            --build-arg GITHUB_REPO=${{ github.repository }} \
+            --label org.opencontainers.image.source=https://github.com/${{ github.repository }} \
+            --push \
+            -t ${{ env.REGISTRY }}/${OWNER}/qingzhou-panel-backend:latest \
+            -t ${{ env.REGISTRY }}/${OWNER}/qingzhou-panel-backend:${VERSION} \
+            -f go-backend/Dockerfile \
+            .
+
+  create-release:
+    name: Prepare release
+    needs: [check-version, build-gost, build-agent-image, build-vite, build-go-backend]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          # Tags and history for the release notes (commits since the
+          # previous release when the changelog has no entry).
+          fetch-depth: 0
+
+      - name: Download Agent AMD64 binary
+        uses: actions/download-artifact@v7
+        with:
+          name: agent-binary-amd64
+          path: ./artifacts/amd64
+
+      - name: Download Agent ARM64 binary
+        uses: actions/download-artifact@v7
+        with:
+          name: agent-binary-arm64
+          path: ./artifacts/arm64
+
+      - name: Download Agent AMD64 checksum
+        uses: actions/download-artifact@v7
+        with:
+          name: agent-checksum-amd64
+          path: ./artifacts/
+
+      - name: Download Agent ARM64 checksum
+        uses: actions/download-artifact@v7
+        with:
+          name: agent-checksum-arm64
+          path: ./artifacts/
+
+      - name: Prepare release files
+
+        run: |
+          VERSION="${{ needs.check-version.outputs.version }}"
+          OWNER="${{ needs.check-version.outputs.image_owner }}"
+          REPO="${{ github.repository }}"
+
+          # 移动二进制文件
+          mv ./artifacts/amd64/qingzhou-agent-amd64 ./artifacts/qingzhou-agent-amd64
+          mv ./artifacts/arm64/qingzhou-agent-arm64 ./artifacts/qingzhou-agent-arm64
+
+          # 复制并修改 docker-compose 文件
+          cp docker-compose-v4.yml ./artifacts/docker-compose-v4.yml
+          cp docker-compose-v6.yml ./artifacts/docker-compose-v6.yml
+
+          # 替换镜像地址为 GHCR
+          sed -i "s|image: .*qingzhou-panel-backend:[^[:space:]]*|image: ${{ env.REGISTRY }}/${OWNER}/qingzhou-panel-backend:${VERSION}|g" ./artifacts/docker-compose-v4.yml
+          sed -i "s|image: .*qingzhou-panel-frontend:[^[:space:]]*|image: ${{ env.REGISTRY }}/${OWNER}/qingzhou-panel-frontend:${VERSION}|g" ./artifacts/docker-compose-v4.yml
+          sed -i "s|image: .*qingzhou-panel-backend:[^[:space:]]*|image: ${{ env.REGISTRY }}/${OWNER}/qingzhou-panel-backend:${VERSION}|g" ./artifacts/docker-compose-v6.yml
+          sed -i "s|image: .*qingzhou-panel-frontend:[^[:space:]]*|image: ${{ env.REGISTRY }}/${OWNER}/qingzhou-panel-frontend:${VERSION}|g" ./artifacts/docker-compose-v6.yml
+
+          # 复制并修改安装脚本
+          cp install.sh ./artifacts/install.sh
+          cp panel_install.sh ./artifacts/panel_install.sh
+
+          # 替换仓库地址和版本号
+          sed -i -E "s|^REPO=\"[^\"]*\"|REPO=\"${REPO}\"|" ./artifacts/install.sh ./artifacts/panel_install.sh
+          grep -q "^REPO=\"${REPO}\"" ./artifacts/install.sh && grep -q "^REPO=\"${REPO}\"" ./artifacts/panel_install.sh
+          sed -i -E "s|^      QINGZHOU_VERSION: .*|      QINGZHOU_VERSION: \"${VERSION}\"|" ./artifacts/docker-compose-v*.yml
+
+          # 注入固定版本号，使从 Release 页下载的脚本只安装该版本
+          sed -i "s|^PINNED_VERSION=\"\"|PINNED_VERSION=\"${VERSION}\"|" ./artifacts/install.sh
+          sed -i "s|^PINNED_VERSION=\"\"|PINNED_VERSION=\"${VERSION}\"|" ./artifacts/panel_install.sh
+
+      - name: Verify release installer on Alpine OpenRC
+        run: docker run --rm -v "$PWD:/workspace:ro" alpine:3.22 sh /workspace/test-install-scripts-alpine.sh /workspace/artifacts/install.sh
+
+      - name: Create Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DRAFT: ${{ inputs.draft || false }}
+        run: |
+          VERSION="${{ needs.check-version.outputs.version }}"
+          OWNER="${{ needs.check-version.outputs.image_owner }}"
+
+          # 更新内容取自 doc/changelog.md 里这个版本的一节，没有时列出上个版本以来的提交
+          .github/scripts/release-notes.sh "${VERSION}" "${{ github.repository }}" \
+            "${{ env.REGISTRY }}/${OWNER}" "${{ github.sha }}" > release-notes.md
+          cat release-notes.md
+
+          (cd artifacts && sha256sum -c qingzhou-agent-*.sha256 && sha256sum *.sh *.yml qingzhou-agent-amd64 qingzhou-agent-arm64 > SHA256SUMS)
+          gh release create "${VERSION}" \
+            --target "${{ github.sha }}" \
+            --title "青舟 · Qingzhou ${VERSION}" \
+            --draft --notes-file release-notes.md \
+            --repo "${{ github.repository }}" \
+            ./artifacts/qingzhou-agent-* ./artifacts/*.sh ./artifacts/*.yml ./artifacts/SHA256SUMS
+          if [[ "$DRAFT" != true ]]; then
+            gh release edit "$VERSION" --draft=false --latest
+          fi
