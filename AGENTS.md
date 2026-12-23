@@ -57,7 +57,7 @@ Qingzhou — traffic forwarding panel: Go admin API + Vite/React UI + Go agent.
 
 ## Releases
 
-Increment the patch for fixes (0.1.1, 0.1.2), the minor for small updates (0.2.0) and the major for major updates (1.0.0). Use the intended release version throughout development. Run `bash .github/scripts/version.sh 0.1.1-alpha.1 --set` at kickoff, `0.1.1-beta.1` for review and testing, and `0.1.1` after tests and review pass. Increment the stage number for each new build. Tags have no v prefix. Alpha and beta are prereleases and never update latest.
+Increment the patch for fixes (0.1.1, 0.1.2), the minor for small updates (0.2.0) and the major for major updates (1.0.0). Use the intended release version throughout development. Run `bash .github/scripts/version.sh 0.2.1-alpha.1 --set` at kickoff, `0.2.1-beta.1` for review and testing, and `0.2.1` after tests and review pass. For each target version, start alpha and beta independently at 1. Increment a stage number only after publishing its previous number on GitHub Releases. Internal builds, reviews, retries and drafts keep the same number. Tags have no v prefix. Alpha and beta are prereleases and never update latest.
 
 - From the repository root, `bash .github/scripts/package-panel.sh VERSION` produces the frontend zip and Linux amd64/arm64 backend (`qingzhou-backend-<version>-linux-<arch>.tar.gz`) and panel (`qingzhou-<version>-linux-<arch>.tar.gz`) archives. Run `bash .github/scripts/check-panel.sh VERSION` with QEMU registered. The Go frontend image keeps the two-service upgrade path. The `qingzhou` image serves the same UI in-process.
 

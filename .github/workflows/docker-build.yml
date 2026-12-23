@@ -52,6 +52,19 @@ jobs:
             echo "build=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
+          if [[ "$VERSION" == *-* ]]; then
+            stage=${VERSION%.*}
+            published=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+              --jq '.[] | select(.draft == false and .published_at != null) | .tag_name')
+            next=1
+            while grep -Fxq "$stage.$next" <<< "$published"; do
+              ((next += 1))
+            done
+            if [[ "$VERSION" != "$stage.$next" ]]; then
+              echo "::error::预发布版本跳号。请使用 $stage.$next，内部构建和草稿不占号。"
+              exit 1
+            fi
+          fi
           echo "build=true" >> "$GITHUB_OUTPUT"
 
   build-gost:
