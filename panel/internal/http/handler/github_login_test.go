@@ -8,7 +8,9 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
+	"go-backend/internal/auth"
 	"go-backend/internal/http/response"
 	"go-backend/internal/security"
 	"go-backend/internal/store/repo"
@@ -150,11 +152,27 @@ func TestGithubLoginBindAndLogin(t *testing.T) {
 		t.Fatalf("info: %+v", info)
 	}
 
+	changedAt := time.Now().Add(time.Second).UnixMilli()
+	if err := r.DB().Exec("UPDATE user SET password_changed_at = ? WHERE id = 1", changedAt).Error; err != nil {
+		t.Fatal(err)
+	}
 	state = stateOf(t, githubPost(t, router, "", "/api/v1/user/github/login/begin", begin))
 	out := githubPost(t, router, "", "/api/v1/user/github/login/finish", `{"code":"octo","state":"`+state+`"}`)
 	if d, _ := out.Data.(map[string]interface{}); out.Code != 0 || d["name"] != "admin_user" || d["token"] == "" {
 		t.Fatalf("login: %+v", out)
 	}
+	var login struct {
+		Token string `json:"token"`
+	}
+	data, _ := json.Marshal(out.Data)
+	if err := json.Unmarshal(data, &login); err != nil {
+		t.Fatal(err)
+	}
+	claims, err := auth.ParseClaims(login.Token, "unit-test-secret")
+	if err != nil || claims.IatMs != changedAt+1 {
+		t.Fatalf("login timestamp %d, error %v", claims.IatMs, err)
+	}
+	admin = login.Token
 	if again := githubPost(t, router, "", "/api/v1/user/github/login/finish", `{"code":"octo","state":"`+state+`"}`); again.Code == 0 {
 		t.Fatal("state must be single use")
 	}
@@ -165,6 +183,20 @@ func TestGithubLoginBindAndLogin(t *testing.T) {
 	state = stateOf(t, githubPost(t, router, "", "/api/v1/user/github/login/begin", begin))
 	if out := githubPost(t, router, "", "/api/v1/user/github/login/finish", `{"code":"octo","state":"`+state+`"}`); out.Code == 0 {
 		t.Fatal("unbound account must not log in")
+	}
+}
+
+func TestAccountPasswordLimits(t *testing.T) {
+	router, _ := setupConfigAccessTestRouter(t)
+	admin := mustGenerateConfigAccessToken(t, 1, "admin_user", 0)
+	for _, password := range []string{"12345", "      ", strings.Repeat("青", 21), strings.Repeat("🚢", 20)} {
+		body, _ := json.Marshal(changePasswordRequest{NewUsername: "captain", CurrentPassword: "admin_user", NewPassword: password, ConfirmPassword: password})
+		if out := githubPost(t, router, admin, "/api/v1/user/updatePassword", string(body)); out.Code == 0 {
+			t.Fatal("invalid password accepted")
+		}
+	}
+	if out := githubPost(t, router, admin, "/api/v1/user/updatePassword", `{"newUsername":"captain","currentPassword":"admin_user","newPassword":"青舟轻轻过江","confirmPassword":"青舟轻轻过江"}`); out.Code != 0 {
+		t.Fatalf("valid password refused: %+v", out)
 	}
 }
 
@@ -234,10 +266,34 @@ func TestAdminPasswordLoginCanBeDisabledOnlyWithGithub(t *testing.T) {
 		t.Fatal("an admin must not unbind while admin password login is off")
 	}
 
+	if err := r.DB().Exec(`INSERT INTO user(id, user, pwd, role_id, exp_time, flow, flow_reset_time, num, created_time, status) VALUES(3,'second_admin',?,0,0,0,0,0,0,0)`, pwd).Error; err != nil {
+		t.Fatal(err)
+	}
+	const enable = `{"id":3,"enabled":true,"subscriptionIds":[]}`
+	if out := githubPost(t, router, admin, "/api/v1/member/update", enable); out.Code == 0 || !strings.Contains(out.Msg, "绑定 GitHub") {
+		t.Fatalf("re-enabled unbound admin: %+v", out)
+	}
+	second, err := r.GetUserByID(3)
+	if err != nil || second.Status != 0 {
+		t.Fatalf("failed activation did not roll back: %v", err)
+	}
+	if out := githubPost(t, router, "", "/api/v1/open_api/sub_store", `{"user":"alice","pwd":"user_pass"}`); out.Code == 0 || !strings.Contains(out.Msg, "鉴权失败") {
+		t.Fatalf("legacy role accepted: %+v", out)
+	}
+
 	// Turning GitHub login off brings admin password login back.
 	seedConfigValue(t, r, "github_login_enabled", "false")
 	if out := adminLogin(); out.Code != 0 {
 		t.Fatalf("admin password login must return with GitHub login off: %+v", out)
+	}
+	if out := githubPost(t, router, admin, "/api/v1/member/update", enable); out.Code != 0 {
+		t.Fatalf("enable after password fallback: %+v", out)
+	}
+	if out := githubPost(t, router, admin, "/api/v1/config/update", `{"github_login_enabled":"true","app_name":"do not commit"}`); out.Code == 0 {
+		t.Fatal("restoring GitHub re-disabled password login with an unbound admin")
+	}
+	if cfg, err := r.GetConfigByName("app_name"); err != nil || cfg != nil && cfg.Value == "do not commit" {
+		t.Fatal("failed settings batch was committed")
 	}
 	if m := methods(); !m["password"] || m["github"] {
 		t.Fatalf("with GitHub login off the page must offer the password form: %v", m)

@@ -26,6 +26,7 @@ import (
 	runtimenft "go-backend/internal/runtime/nftables"
 	"go-backend/internal/security"
 	"go-backend/internal/statustheme"
+	"go-backend/internal/store/model"
 	"go-backend/internal/store/repo"
 	"go-backend/internal/ws"
 )
@@ -496,7 +497,7 @@ func (h *Handler) login(w http.ResponseWriter, r *http.Request) {
 	}
 	// Bind issuance to the version read before bcrypt. A concurrent password
 	// reset must still invalidate this login.
-	issueAt := time.UnixMilli(max(time.Now().UnixMilli(), user.PasswordChangedAt+1))
+	issueAt := loginTime(user.PasswordChangedAt)
 	passwordMatched, passwordWasLegacy := security.VerifyPassword(user.Pwd, req.Password)
 	if !passwordMatched {
 		response.WriteJSON(w, response.ErrDefault("账号或密码错误"))
@@ -527,7 +528,7 @@ func (h *Handler) login(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	token, err := auth.GenerateTokenAt(user.ID, user.User, user.RoleID, h.jwtSecret, issueAt)
+	token, err := h.issueLoginToken(user, issueAt)
 	if err != nil {
 		response.WriteJSON(w, response.Err(-2, err.Error()))
 		return
@@ -540,6 +541,14 @@ func (h *Handler) login(w http.ResponseWriter, r *http.Request) {
 		"role_id":               user.RoleID,
 		"requirePasswordChange": requirePasswordChange,
 	}))
+}
+
+func loginTime(passwordChangedAt int64) time.Time {
+	return time.UnixMilli(max(time.Now().UnixMilli(), passwordChangedAt+1))
+}
+
+func (h *Handler) issueLoginToken(user *model.User, at time.Time) (string, error) {
+	return auth.GenerateTokenAt(user.ID, user.User, user.RoleID, h.jwtSecret, at)
 }
 
 func (h *Handler) getConfigByName(w http.ResponseWriter, r *http.Request) {
@@ -711,7 +720,7 @@ func (h *Handler) openAPISubStore(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	username := strings.TrimSpace(req.User)
-	password := strings.TrimSpace(req.Password)
+	password := req.Password
 	tunnel := strings.TrimSpace(req.Tunnel)
 	if tunnel == "" {
 		tunnel = "-1"
@@ -721,7 +730,7 @@ func (h *Handler) openAPISubStore(w http.ResponseWriter, r *http.Request) {
 		response.WriteJSON(w, response.ErrDefault("用户不能为空"))
 		return
 	}
-	if password == "" {
+	if strings.TrimSpace(password) == "" {
 		response.WriteJSON(w, response.ErrDefault("密码不能为空"))
 		return
 	}
@@ -731,7 +740,7 @@ func (h *Handler) openAPISubStore(w http.ResponseWriter, r *http.Request) {
 		response.WriteJSON(w, response.Err(-2, err.Error()))
 		return
 	}
-	if user == nil || user.RoleID == 0 && h.adminPasswordLoginDisabled() {
+	if user == nil || user.RoleID != 0 && user.RoleID != auth.RoleMember || user.RoleID == 0 && h.adminPasswordLoginDisabled() {
 		response.WriteJSON(w, response.ErrDefault("鉴权失败"))
 		return
 	}
@@ -922,12 +931,7 @@ func (h *Handler) updateConfigs(w http.ResponseWriter, r *http.Request) {
 		response.WriteJSON(w, response.ErrDefault("配置数据不能为空"))
 		return
 	}
-	if err := h.checkPasswordLoginSwitch(payload); err != nil {
-		response.WriteJSON(w, response.ErrDefault(err.Error()))
-		return
-	}
-
-	now := time.Now().UnixMilli()
+	values := make(map[string]string, len(payload))
 	for k, v := range payload {
 		key := strings.TrimSpace(k)
 		if key == "" {
@@ -948,17 +952,9 @@ func (h *Handler) updateConfigs(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		prevPool := h.latencyPoolBefore(key)
-		if err := h.repo.UpsertConfig(key, value, now); err != nil {
-			response.WriteJSON(w, response.Err(-2, err.Error()))
-			return
-		}
-		h.onStatusConfigChanged(key)
-		h.notifyTunnelQualityConfigChanged(key)
-		h.onLatencyConfigChanged(key, prevPool)
+		values[key] = value
 	}
-
-	response.WriteJSON(w, response.OKEmpty())
+	h.savePanelSettings(w, values)
 }
 
 func (h *Handler) updateSingleConfig(w http.ResponseWriter, r *http.Request) {
@@ -991,25 +987,28 @@ func (h *Handler) updateSingleConfig(w http.ResponseWriter, r *http.Request) {
 		response.WriteJSON(w, response.ErrDefault(err.Error()))
 		return
 	}
-	if err := h.checkPasswordLoginSwitch(map[string]string{name: value}); err != nil {
-		response.WriteJSON(w, response.ErrDefault(err.Error()))
-		return
-	}
-
 	if value == "" && name != "app_logo" && name != "app_favicon" {
 		response.WriteJSON(w, response.ErrDefault("配置值不能为空"))
 		return
 	}
 
-	prevPool := h.latencyPoolBefore(name)
-	if err := h.repo.UpsertConfig(name, value, time.Now().UnixMilli()); err != nil {
-		response.WriteJSON(w, response.Err(-2, err.Error()))
+	h.savePanelSettings(w, map[string]string{name: value})
+}
+
+func (h *Handler) savePanelSettings(w http.ResponseWriter, values map[string]string) {
+	var prevPool []latencyTarget
+	if _, ok := values[latencyTargetsConfigKey]; ok {
+		prevPool = h.latencyPoolBefore(latencyTargetsConfigKey)
+	}
+	if err := h.repo.SavePanelSettings(values, time.Now().UnixMilli()); err != nil {
+		response.WriteJSON(w, response.ErrDefault(err.Error()))
 		return
 	}
-	h.onStatusConfigChanged(name)
-	h.notifyTunnelQualityConfigChanged(name)
-	h.onLatencyConfigChanged(name, prevPool)
-
+	for name := range values {
+		h.onStatusConfigChanged(name)
+		h.notifyTunnelQualityConfigChanged(name)
+		h.onLatencyConfigChanged(name, prevPool)
+	}
 	response.WriteJSON(w, response.OKEmpty())
 }
 
@@ -1089,6 +1088,16 @@ func (h *Handler) isTunnelQualityMonitoringEnabled() bool {
 	return strings.TrimSpace(strings.ToLower(cfg.Value)) != "false"
 }
 
+func validateNewPassword(password string) error {
+	if n := utf8.RuneCountInString(password); n < 6 || n > 20 || strings.TrimSpace(password) == "" {
+		return fmt.Errorf("密码长度应为 6–20 个字符，不能全为空格")
+	}
+	if len(password) > 72 {
+		return fmt.Errorf("密码过长，请缩短后重试")
+	}
+	return nil
+}
+
 func (h *Handler) updatePassword(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		response.WriteJSON(w, response.ErrDefault("请求失败"))
@@ -1122,8 +1131,8 @@ func (h *Handler) updatePassword(w http.ResponseWriter, r *http.Request) {
 		response.WriteJSON(w, response.ErrDefault("当前密码不能为空"))
 		return
 	}
-	if strings.TrimSpace(req.NewPassword) == "" {
-		response.WriteJSON(w, response.ErrDefault("新密码不能为空"))
+	if err := validateNewPassword(req.NewPassword); err != nil {
+		response.WriteJSON(w, response.ErrDefault(err.Error()))
 		return
 	}
 	if strings.TrimSpace(req.ConfirmPassword) == "" {

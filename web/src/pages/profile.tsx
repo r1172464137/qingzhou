@@ -236,8 +236,10 @@ export default function ProfilePage() {
 
       return false;
     }
-    if (passwordForm.newPassword.length < 6) {
-      toast.error("新密码长度不能少于6位");
+    const length = [...passwordForm.newPassword].length;
+
+    if (length < 6 || length > 20 || !passwordForm.newPassword.trim()) {
+      toast.error("密码应为 6–20 个字符，不能全为空格");
 
       return false;
     }
@@ -443,7 +445,7 @@ export default function ProfilePage() {
                   />
                   <Input
                     label="新密码"
-                    placeholder="请输入新密码（至少6位）"
+                    placeholder="6–20 个字符"
                     type="password"
                     value={passwordForm.newPassword}
                     variant="bordered"

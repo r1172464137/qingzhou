@@ -11,7 +11,6 @@ import (
 	"strings"
 	"time"
 
-	"go-backend/internal/auth"
 	"go-backend/internal/http/response"
 	"go-backend/internal/security"
 	"go-backend/internal/store/model"
@@ -47,18 +46,8 @@ type githubAccount struct {
 // githubOAuthConfig returns the OAuth App credentials when GitHub login is
 // switched on and fully configured.
 func (h *Handler) githubOAuthConfig() (clientID, secret string, ok bool) {
-	get := func(name string) string {
-		cfg, err := h.repo.GetConfigByName(name)
-		if err != nil || cfg == nil {
-			return ""
-		}
-		return strings.TrimSpace(cfg.Value)
-	}
-	if get("github_login_enabled") != "true" {
-		return "", "", false
-	}
-	clientID, secret = get("github_oauth_client_id"), get("github_oauth_secret")
-	return clientID, secret, clientID != "" && secret != ""
+	cfg, err := h.repo.AdminLoginSettings()
+	return cfg.ClientID, cfg.Secret, err == nil && cfg.GithubEnabled
 }
 
 func validGithubRedirectURI(raw string) bool {
@@ -188,18 +177,21 @@ func (h *Handler) loginMethods(w http.ResponseWriter, r *http.Request) {
 		response.WriteJSON(w, response.ErrDefault("请求失败"))
 		return
 	}
-	_, _, github := h.githubOAuthConfig()
+	cfg, err := h.repo.AdminLoginSettings()
+	if err != nil {
+		response.WriteJSON(w, response.ErrDefault("读取登录方式失败"))
+		return
+	}
 	wa, _ := passkeyConfig()
-	password := !h.adminPasswordLoginDisabled()
+	password := !cfg.PasswordDisabled
 	if !password {
-		var err error
 		password, err = h.repo.HasEnabledMembers()
 		if err != nil {
 			response.WriteJSON(w, response.ErrDefault("读取登录方式失败"))
 			return
 		}
 	}
-	methods := map[string]bool{"password": password, "github": github, "passkey": wa != nil}
+	methods := map[string]bool{"password": password, "github": cfg.GithubEnabled, "passkey": wa != nil}
 	w.Header().Set("Cache-Control", "no-store")
 	if r.URL.Path == "/api/v1/user/login/methods" {
 		response.WriteJSON(w, response.OK(methods))
@@ -225,41 +217,8 @@ func (h *Handler) loginMethods(w http.ResponseWriter, r *http.Request) {
 // off (or breaking its config) brings admin password login back instead of
 // locking admins out. `paneld enable-password-login` clears it.
 func (h *Handler) adminPasswordLoginDisabled() bool {
-	cfg, err := h.repo.GetConfigByName("admin_password_login_disabled")
-	if err != nil || cfg == nil || strings.TrimSpace(cfg.Value) != "true" {
-		return false
-	}
-	_, _, ok := h.githubOAuthConfig()
-	return ok
-}
-
-// checkPasswordLoginSwitch refuses to turn admin password login off unless
-// the result has GitHub login configured and every enabled admin has a
-// GitHub account bound, so no admin loses the only way they can get in.
-func (h *Handler) checkPasswordLoginSwitch(payload map[string]string) error {
-	if strings.TrimSpace(payload["admin_password_login_disabled"]) != "true" {
-		return nil
-	}
-	value := func(name string) string {
-		if v, ok := payload[name]; ok {
-			return strings.TrimSpace(v)
-		}
-		if cfg, err := h.repo.GetConfigByName(name); err == nil && cfg != nil {
-			return strings.TrimSpace(cfg.Value)
-		}
-		return ""
-	}
-	if value("github_login_enabled") != "true" || value("github_oauth_client_id") == "" || value("github_oauth_secret") == "" {
-		return errors.New("请先启用并配置 GitHub 登录，再禁止密码登录")
-	}
-	unbound, err := h.repo.ListAdminsWithoutGithub()
-	if err != nil {
-		return err
-	}
-	if len(unbound) > 0 {
-		return fmt.Errorf("管理员 %s 还没有绑定 GitHub，请先在个人资料页绑定并确认能用它登录", strings.Join(unbound, "、"))
-	}
-	return nil
+	cfg, err := h.repo.AdminLoginSettings()
+	return err != nil || cfg.PasswordDisabled
 }
 
 func (h *Handler) githubLoginBegin(w http.ResponseWriter, r *http.Request) {
@@ -328,7 +287,7 @@ func (h *Handler) githubLoginFinish(w http.ResponseWriter, r *http.Request) {
 		response.WriteJSON(w, response.ErrDefault("只有管理员可以登录"))
 		return
 	}
-	token, err := auth.GenerateTokenAt(user.ID, user.User, user.RoleID, h.jwtSecret, time.Now())
+	token, err := h.issueLoginToken(user, loginTime(user.PasswordChangedAt))
 	if err != nil {
 		response.WriteJSON(w, response.ErrDefault("登录失败"))
 		return
@@ -474,13 +433,8 @@ func (h *Handler) githubUnbind(w http.ResponseWriter, r *http.Request) {
 	if !h.checkGithubPassword(w, userID, req.Password) {
 		return
 	}
-	if user, err := h.repo.GetUserByID(userID); err == nil && user != nil && user.RoleID == 0 && h.adminPasswordLoginDisabled() {
-		response.WriteJSON(w, response.ErrDefault("已禁止密码登录，解绑后将无法登录；请先在设置中关闭该开关"))
-		return
-	}
-	deleted, err := h.repo.DeleteUserGithub(userID)
-	if err != nil || !deleted {
-		response.WriteJSON(w, response.ErrDefault("未绑定 GitHub 账号"))
+	if err := h.repo.DeleteUserGithub(userID); err != nil {
+		response.WriteJSON(w, response.ErrDefault(err.Error()))
 		return
 	}
 	response.WriteJSON(w, response.OK(nil))

@@ -71,6 +71,11 @@ func (r *Repository) SaveMember(member *Member, passwordHash string, original *M
 				return err
 			}
 			member.ID = id
+			if member.RoleID == 0 {
+				if err := tx.checkAdminLogin(false); err != nil {
+					return err
+				}
+			}
 		default:
 			if err := tx.updateMember(member, passwordHash, original); err != nil {
 				return err
@@ -153,7 +158,14 @@ func (r *Repository) updateMember(member *Member, passwordHash string, original 
 	if passwordHash != "" {
 		fields["pwd"] = passwordHash
 	}
-	return r.db.Model(&user).Updates(fields).Error
+	reenablingAdmin := user.RoleID == 0 && member.Enabled && user.Status != 1
+	if err := r.db.Model(&user).Updates(fields).Error; err != nil {
+		return err
+	}
+	if reenablingAdmin {
+		return r.checkAdminLogin(false)
+	}
+	return nil
 }
 
 func (r *Repository) setMemberSubscriptions(userID int64, ids []int64) ([]model.Subscription, error) {

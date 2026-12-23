@@ -53,10 +53,6 @@ func (h *Handler) memberCreate(w http.ResponseWriter, r *http.Request) {
 		response.WriteJSON(w, response.ErrDefault("账号角色错误"))
 		return
 	}
-	if req.RoleID == 0 && h.adminPasswordLoginDisabled() {
-		response.WriteJSON(w, response.ErrDefault("请先开启管理员密码登录，再创建管理员"))
-		return
-	}
 	h.saveMember(w, repo.Member{
 		Username: req.Username, RoleID: req.RoleID, Enabled: true, SubscriptionIDs: req.SubscriptionIDs,
 	}, &req.Password, nil)
@@ -89,8 +85,8 @@ func (h *Handler) memberUpdate(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) saveMember(w http.ResponseWriter, member repo.Member, password *string, original *repo.MemberState) {
 	var hash string
 	if password != nil {
-		if n := utf8.RuneCountInString(*password); n < 6 || n > 20 || strings.TrimSpace(*password) == "" {
-			response.WriteJSON(w, response.ErrDefault("密码长度应为 6–20 个字符，不能全为空格"))
+		if err := validateNewPassword(*password); err != nil {
+			response.WriteJSON(w, response.ErrDefault(err.Error()))
 			return
 		}
 		var err error

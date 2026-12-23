@@ -12,7 +12,6 @@ import (
 	"strings"
 	"time"
 
-	"go-backend/internal/auth"
 	"go-backend/internal/config"
 	"go-backend/internal/http/response"
 	"go-backend/internal/security"
@@ -375,7 +374,7 @@ func (h *Handler) passkeyLoginFinish(w http.ResponseWriter, r *http.Request) {
 		response.WriteJSON(w, response.ErrDefault("账号不可用"))
 		return
 	}
-	token, err := auth.GenerateTokenAt(user.ID, user.User, user.RoleID, h.jwtSecret, time.Now())
+	token, err := h.issueLoginToken(user, loginTime(user.PasswordChangedAt))
 	if err != nil {
 		response.WriteJSON(w, response.ErrDefault("登录失败"))
 		return

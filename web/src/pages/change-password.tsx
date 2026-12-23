@@ -47,12 +47,12 @@ export default function ChangePasswordPage({
 
     if (!form.newPassword.trim()) {
       newErrors.newPassword = "请输入新密码";
-    } else if (form.newPassword.length < 6) {
-      newErrors.newPassword = "新密码长度不能少于6位";
-    } else if (form.newPassword.length > 20) {
-      newErrors.newPassword = "新密码长度不能超过20位";
     }
+    const length = [...form.newPassword].length;
 
+    if (form.newPassword.trim() && (length < 6 || length > 20)) {
+      newErrors.newPassword = "新密码应为 6–20 个字符";
+    }
     if (!form.confirmPassword.trim()) {
       newErrors.confirmPassword = "请再次输入新密码";
     } else if (form.confirmPassword !== form.newPassword) {
