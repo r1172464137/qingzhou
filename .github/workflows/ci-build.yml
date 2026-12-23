@@ -16,14 +16,14 @@ jobs:
       - name: Run installer regression tests
         run: |
           bash .github/scripts/version.sh "$(node -p 'require("./web/package.json").version')"
-          bash test-install-scripts-proxy.sh
-          bash test-project-identity.sh
+          bash tests/install/test-install-scripts-proxy.sh
+          bash tests/install/test-project-identity.sh
 
       - name: Test agent container naming and persistent state
-        run: bash test-agent-container-identity.sh
+        run: bash tests/install/test-agent-container-identity.sh
 
       - name: Test Alpine bootstrap and OpenRC lifecycle
-        run: docker run --rm -v "$PWD:/workspace:ro" alpine:3.22 sh /workspace/test-install-scripts-alpine.sh
+        run: docker run --rm -v "$PWD:/workspace:ro" alpine:3.22 sh /workspace/tests/install/test-install-scripts-alpine.sh
 
   frontend:
     name: Build Frontend

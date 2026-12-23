@@ -12,6 +12,8 @@ Qingzhou — traffic forwarding panel: Go admin API + Vite/React UI + Go agent.
 | `web/` | React dashboard (shadcn bridge + Tailwind v4) | `src/App.tsx` |
 | `web/src/status-theme/` | Built-in status page theme (separate Vite build, served by the backend at `/status/`) | `main.tsx` |
 | `panel/internal/statustheme/` | Status page theme host: embedded default theme, install/serve `theme.tar.gz` | `theme.go` |
+| `deploy/` | Release scripts and Compose templates | `panel/`, `agent/` |
+| `tests/` | Installer and end-to-end checks | `install/`, `e2e/` |
 | `design/` | Project specifications and implementation plans | `specs/`, `plans/` |
 | `doc/` | User docs (VitePress, deployed to GitHub Pages) | `.vitepress/config.mts` |
 
@@ -62,7 +64,7 @@ Increment the patch for fixes (0.1.1, 0.1.2), the minor for small updates (0.2.0
 
 ## Anti-patterns
 
-- `install.sh` / `panel_install.sh`: `REPO` must stay `r1172464137/qingzhou` (this repo is independent of upstream; don't sync it back). The release job rewrites `REPO`, the version and `PINNED_VERSION` in the release copies, so don't hand-edit those for a release.
+- `deploy/agent/install.sh` / `deploy/panel/panel_install.sh`: `REPO` must stay `r1172464137/qingzhou` (this repo is independent of upstream; don't sync it back). The release job rewrites `REPO`, the version and `PINNED_VERSION` in the release copies, so don't hand-edit those for a release.
 - Don't edit `agent/x/internal/util/grpc/proto/*.pb.go` (generated).
 - Don't add frontend tests (no Vitest/Jest configured).
 - Don't reintroduce `@heroui/*` or `@nextui-org/*` packages.

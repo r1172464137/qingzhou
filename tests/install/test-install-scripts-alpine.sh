@@ -2,14 +2,14 @@
 set -eu
 
 # Run only in a disposable Alpine container: this exercises real OpenRC services.
-# docker run --rm -v "$PWD:/workspace:ro" alpine:3.22 sh /workspace/test-install-scripts-alpine.sh
+# docker run --rm -v "$PWD:/workspace:ro" alpine:3.22 sh /workspace/tests/install/test-install-scripts-alpine.sh
 [ -f /etc/alpine-release ] && [ "$(id -u)" = 0 ] || {
   echo "Run this test as root in a disposable Alpine container." >&2
   exit 1
 }
 
-ROOT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-INSTALL_SCRIPT=${1:-"$ROOT_DIR/install.sh"}
+ROOT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")"/../.. && pwd)
+INSTALL_SCRIPT=${1:-"$ROOT_DIR/deploy/agent/install.sh"}
 TEST_DIR=$(mktemp -d)
 export TEST_DIR
 

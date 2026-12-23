@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 
-ROOT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+ROOT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")"/../.. && pwd)
 
 fail() {
   echo "FAIL: $1" >&2
@@ -31,7 +31,7 @@ load_script_without_main() {
 
 test_install_script_respects_disabled_proxy() (
   set -euo pipefail
-  load_script_without_main "$ROOT_DIR/install.sh"
+  load_script_without_main "$ROOT_DIR/deploy/agent/install.sh"
 
   PROXY_ENABLED="false"
   PROXY_URL=""
@@ -47,7 +47,7 @@ test_install_script_respects_disabled_proxy() (
 
 test_install_script_asks_for_proxy_config() (
   set -euo pipefail
-  load_script_without_main "$ROOT_DIR/install.sh"
+  load_script_without_main "$ROOT_DIR/deploy/agent/install.sh"
 
   PROXY_ENABLED=""
   PROXY_URL=""
@@ -68,7 +68,7 @@ test_install_script_asks_for_proxy_config() (
 
 test_install_script_recomputes_download_url_after_prompt() (
   set -euo pipefail
-  load_script_without_main "$ROOT_DIR/install.sh"
+  load_script_without_main "$ROOT_DIR/deploy/agent/install.sh"
 
   PROXY_ENABLED=""
   PROXY_URL=""
@@ -88,7 +88,7 @@ test_install_script_recomputes_download_url_after_prompt() (
 
 test_update_agent_asks_for_proxy_config() (
   set -euo pipefail
-  load_script_without_main "$ROOT_DIR/install.sh"
+  load_script_without_main "$ROOT_DIR/deploy/agent/install.sh"
 
   SERVICE_MANAGER="systemd"
   INSTALL_DIR=$(mktemp -d)
@@ -140,7 +140,7 @@ EOF
 
 test_update_agent_skips_proxy_prompt_when_not_installed() (
   set -euo pipefail
-  load_script_without_main "$ROOT_DIR/install.sh"
+  load_script_without_main "$ROOT_DIR/deploy/agent/install.sh"
 
   INSTALL_DIR=$(mktemp -u)
 
@@ -159,7 +159,7 @@ test_update_agent_skips_proxy_prompt_when_not_installed() (
 
 test_install_agent_keeps_binary_when_download_fails() (
   set -euo pipefail
-  load_script_without_main "$ROOT_DIR/install.sh"
+  load_script_without_main "$ROOT_DIR/deploy/agent/install.sh"
 
   SERVICE_MANAGER="systemd"
   INSTALL_DIR=$(mktemp -d)
@@ -189,7 +189,7 @@ EOF
 
 test_update_agent_cleans_stale_download_when_download_fails() (
   set -euo pipefail
-  load_script_without_main "$ROOT_DIR/install.sh"
+  load_script_without_main "$ROOT_DIR/deploy/agent/install.sh"
 
   SERVICE_MANAGER="systemd"
   INSTALL_DIR=$(mktemp -d)
@@ -222,7 +222,7 @@ EOF
 
 test_install_agent_writes_json_safe_config() (
   set -euo pipefail
-  load_script_without_main "$ROOT_DIR/install.sh"
+  load_script_without_main "$ROOT_DIR/deploy/agent/install.sh"
 
   SERVICE_MANAGER="systemd"
   INSTALL_DIR=$(mktemp -d)
@@ -269,16 +269,16 @@ test_install_script_bootstraps_bash_for_alpine() (
   set -euo pipefail
 
   local shebang
-  shebang=$(head -n 1 "$ROOT_DIR/install.sh")
+  shebang=$(head -n 1 "$ROOT_DIR/deploy/agent/install.sh")
   assert_equals "#!/bin/sh" "$shebang" "install.sh should start with Alpine's default shell"
 
-  grep -Fq 'apk add --no-cache bash' "$ROOT_DIR/install.sh" || \
+  grep -Fq 'apk add --no-cache bash' "$ROOT_DIR/deploy/agent/install.sh" || \
     fail "install.sh should bootstrap Bash through apk on Alpine"
 )
 
 test_install_agent_uses_openrc() (
   set -euo pipefail
-  load_script_without_main "$ROOT_DIR/install.sh"
+  load_script_without_main "$ROOT_DIR/deploy/agent/install.sh"
 
   local temp_root
   temp_root=$(mktemp -d)
@@ -345,7 +345,7 @@ EOF
 
 test_remove_agent_service_uses_openrc() (
   set -euo pipefail
-  load_script_without_main "$ROOT_DIR/install.sh"
+  load_script_without_main "$ROOT_DIR/deploy/agent/install.sh"
 
   local temp_root
   temp_root=$(mktemp -d)
@@ -377,7 +377,7 @@ test_remove_agent_service_uses_openrc() (
 
 test_install_script_accepts_proxy_url_env_without_prompt() (
   set -euo pipefail
-  load_script_without_main "$ROOT_DIR/install.sh"
+  load_script_without_main "$ROOT_DIR/deploy/agent/install.sh"
 
   PROXY_ENABLED=""
   PROXY_URL="mirror.example.com"
@@ -390,7 +390,7 @@ test_install_script_accepts_proxy_url_env_without_prompt() (
 
 test_panel_install_script_can_disable_proxy() (
   set -euo pipefail
-  load_script_without_main "$ROOT_DIR/panel_install.sh"
+  load_script_without_main "$ROOT_DIR/deploy/panel/panel_install.sh"
 
   PROXY_ENABLED=""
   PROXY_URL=""
@@ -410,7 +410,7 @@ test_panel_install_script_can_disable_proxy() (
 
 test_panel_install_script_recomputes_compose_urls_after_prompt() (
   set -euo pipefail
-  load_script_without_main "$ROOT_DIR/panel_install.sh"
+  load_script_without_main "$ROOT_DIR/deploy/panel/panel_install.sh"
 
   PROXY_ENABLED=""
   PROXY_URL=""
@@ -428,7 +428,7 @@ test_panel_install_script_recomputes_compose_urls_after_prompt() (
 
 test_update_panel_asks_for_proxy_config() (
   set -euo pipefail
-  load_script_without_main "$ROOT_DIR/panel_install.sh"
+  load_script_without_main "$ROOT_DIR/deploy/panel/panel_install.sh"
 
   local ask_called="0"
   local calls=""
@@ -504,7 +504,7 @@ test_update_panel_asks_for_proxy_config() (
 
 test_resolve_panel_deployment_uses_container_labels() (
   set -euo pipefail
-  load_script_without_main "$ROOT_DIR/panel_install.sh"
+  load_script_without_main "$ROOT_DIR/deploy/panel/panel_install.sh"
 
   local expected_dir
   expected_dir=$(mktemp -d)
@@ -532,7 +532,7 @@ test_resolve_panel_deployment_uses_container_labels() (
 
 test_validate_panel_update_environment_rejects_empty_required_values() (
   set -euo pipefail
-  load_script_without_main "$ROOT_DIR/panel_install.sh"
+  load_script_without_main "$ROOT_DIR/deploy/panel/panel_install.sh"
 
   local deploy_dir rc="0"
   deploy_dir=$(mktemp -d)
@@ -548,7 +548,7 @@ test_validate_panel_update_environment_rejects_empty_required_values() (
 
 test_backup_sqlite_for_update_pauses_copies_and_unpauses() (
   set -euo pipefail
-  load_script_without_main "$ROOT_DIR/panel_install.sh"
+  load_script_without_main "$ROOT_DIR/deploy/panel/panel_install.sh"
 
   local destination calls log_path
   destination=$(mktemp -d)/sqlite
@@ -570,7 +570,7 @@ test_backup_sqlite_for_update_pauses_copies_and_unpauses() (
 
 test_panel_install_script_accepts_proxy_url_env_without_prompt() (
   set -euo pipefail
-  load_script_without_main "$ROOT_DIR/panel_install.sh"
+  load_script_without_main "$ROOT_DIR/deploy/panel/panel_install.sh"
 
   PROXY_ENABLED=""
   PROXY_URL="mirror.example.com"
@@ -587,7 +587,7 @@ test_panel_install_script_defaults_proxy_on_eof() {
   local temp_script
 
   temp_script=$(mktemp)
-  sed '/^# 执行主函数$/,$d' "$ROOT_DIR/panel_install.sh" > "$temp_script"
+  sed '/^# 执行主函数$/,$d' "$ROOT_DIR/deploy/panel/panel_install.sh" > "$temp_script"
   cat >> "$temp_script" <<'EOF'
 PROXY_ENABLED=""
 PROXY_URL=""
@@ -604,7 +604,7 @@ EOF
 
 test_panel_install_script_uses_default_proxy() (
   set -euo pipefail
-  load_script_without_main "$ROOT_DIR/panel_install.sh"
+  load_script_without_main "$ROOT_DIR/deploy/panel/panel_install.sh"
 
   PROXY_ENABLED="true"
   PROXY_URL=""

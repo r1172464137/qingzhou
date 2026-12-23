@@ -259,8 +259,8 @@ jobs:
           REPO="${{ github.repository }}"
 
           # 复制并修改 docker-compose 文件
-          cp docker-compose-v4.yml ./artifacts/docker-compose-v4.yml
-          cp docker-compose-v6.yml ./artifacts/docker-compose-v6.yml
+          cp deploy/panel/docker-compose-v4.yml ./artifacts/docker-compose-v4.yml
+          cp deploy/panel/docker-compose-v6.yml ./artifacts/docker-compose-v6.yml
 
           # 替换镜像地址为 GHCR
           sed -i "s|image: .*qingzhou-panel-backend:[^[:space:]]*|image: ${{ env.REGISTRY }}/${OWNER}/qingzhou-panel-backend:${VERSION}|g" ./artifacts/docker-compose-v4.yml
@@ -269,8 +269,8 @@ jobs:
           sed -i "s|image: .*qingzhou-panel-frontend:[^[:space:]]*|image: ${{ env.REGISTRY }}/${OWNER}/qingzhou-panel-frontend:${VERSION}|g" ./artifacts/docker-compose-v6.yml
 
           # 复制并修改安装脚本
-          cp install.sh ./artifacts/install.sh
-          cp panel_install.sh ./artifacts/panel_install.sh
+          cp deploy/agent/install.sh ./artifacts/install.sh
+          cp deploy/panel/panel_install.sh ./artifacts/panel_install.sh
 
           # 替换仓库地址和版本号
           sed -i -E "s|^REPO=\"[^\"]*\"|REPO=\"${REPO}\"|" ./artifacts/install.sh ./artifacts/panel_install.sh
@@ -282,7 +282,7 @@ jobs:
           sed -i "s|^PINNED_VERSION=\"\"|PINNED_VERSION=\"${VERSION}\"|" ./artifacts/panel_install.sh
 
       - name: Verify release installer on Alpine OpenRC
-        run: docker run --rm -v "$PWD:/workspace:ro" alpine:3.22 sh /workspace/test-install-scripts-alpine.sh /workspace/artifacts/install.sh
+        run: docker run --rm -v "$PWD:/workspace:ro" alpine:3.22 sh /workspace/tests/install/test-install-scripts-alpine.sh /workspace/artifacts/install.sh
 
       - name: Create Release
         env:

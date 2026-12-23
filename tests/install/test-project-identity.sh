@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
-ROOT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+ROOT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")"/../.. && pwd)
 
 load_script() {
   source <(sed '/^# 执行主函数$/,$d' "$ROOT_DIR/$1")
 }
 
 test_agent_installation_identity() (
-  load_script install.sh
+  load_script deploy/agent/install.sh
   root=$(mktemp -d)
   trap 'rm -rf "$root"' EXIT
   AGENT_ETC_ROOT="$root"
@@ -19,7 +19,7 @@ test_agent_installation_identity() (
 )
 
 test_version_precedence() (
-  for script in install.sh panel_install.sh; do
+  for script in deploy/agent/install.sh deploy/panel/panel_install.sh; do
     load_script "$script"
     VERSION= QINGZHOU_VERSION=0.1.0 PINNED_VERSION=0.0.1
     [[ $(resolve_version) == 0.1.0 ]]
@@ -29,7 +29,7 @@ test_version_precedence() (
 )
 
 test_panel_new_install_defaults() (
-  load_script panel_install.sh
+  load_script deploy/panel/panel_install.sh
   root=$(mktemp -d)
   trap 'rm -rf "$root"' EXIT
   cd "$root"
@@ -43,7 +43,7 @@ test_panel_new_install_defaults() (
 )
 
 test_panel_detection() (
-  load_script panel_install.sh
+  load_script deploy/panel/panel_install.sh
   root=$(mktemp -d)
   trap 'rm -rf "$root"' EXIT
   cd "$root"
@@ -57,7 +57,7 @@ test_panel_detection() (
 )
 
 test_panel_install_dir_and_ports() (
-  load_script panel_install.sh
+  load_script deploy/panel/panel_install.sh
   root=$(mktemp -d)
   trap 'rm -rf "$root"' EXIT
   # A new install never writes into another panel's directory.
@@ -82,7 +82,7 @@ test_panel_detection
 test_panel_install_dir_and_ports
 # Compose config renders locally; it does not contact Docker or start containers.
 if command -v docker >/dev/null && docker compose version >/dev/null 2>&1; then
-  python3 - "$ROOT_DIR" <<'PYCOMPOSE'
+  python3 - "$ROOT_DIR/deploy/panel" <<'PYCOMPOSE'
 import json, os, pathlib, subprocess, sys, tempfile
 root=pathlib.Path(sys.argv[1])
 env={k:v for k,v in os.environ.items() if not k.startswith(('QINGZHOU_','PANEL_','POSTGRES_','COMPOSE_'))}
