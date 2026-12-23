@@ -49,6 +49,19 @@ func TestSubscriptionContract(t *testing.T) {
 		t.Fatalf("legacy info must point at the default subscription: %v vs %v", info, def)
 	}
 
+	t.Run("dashboard omits management credentials", func(t *testing.T) {
+		out := kernelContractPost(t, router, admin, "/api/v1/dashboard", "{}")
+		raw, err := json.Marshal(out.Data)
+		if err != nil || out.Code != 0 || !strings.Contains(string(raw), "东京 VLESS") || !strings.Contains(string(raw), def["name"].(string)) {
+			t.Fatalf("dashboard is missing its summary: %v", err)
+		}
+		for _, field := range []string{def["token"].(string), ownerSettings.UUID, `"remoteToken"`, `"settings"`, `"security"`, `"path"`, `"lastError"`} {
+			if field != "" && strings.Contains(string(raw), field) {
+				t.Fatal("dashboard returned management fields or credentials")
+			}
+		}
+	})
+
 	t.Run("node group processing", func(t *testing.T) {
 		hk := saveNodeGroup(t, router, admin, `{"name":"香港","sourceAll":true,"options":{"regions":["🇭🇰 香港"],"addFlag":true,"prefix":"[x] "}}`)
 		out := kernelContractPost(t, router, admin, "/api/v1/subscription/save", `{"name":"只要香港","groupIds":[`+jsonInt64(hk)+`]}`)

@@ -147,6 +147,43 @@ async function answer(config: InternalAxiosRequestConfig) {
   const write = isWrite(last);
   const delta = Math.max(0, Date.now() - fixtures.recordedAt);
 
+  if (bare === "public/bootstrap") {
+    const methods = { password: true, github: false, passkey: false };
+
+    return { code: 0, data: { brand: {}, methods } };
+  }
+  if (bare === "dashboard") {
+    const inbounds = book["inbound/list"][0].res.data as {
+      probe?: { ok: boolean; skipped?: boolean };
+    }[];
+    const relays = book["inbound/relay/list"].find(
+      (entry) => JSON.parse(entry.key).inboundId === 0,
+    )!.res.data as { forwardExists: boolean; forwardStatus: number }[];
+    const subs = book["subscription/list"][0].res.data as {
+      items: SubscriptionItem[];
+    };
+
+    return {
+      code: 0,
+      data: shiftTimes(
+        {
+          nodes: book["node/list"][0].res.data,
+          kernels: book["kernel/list"][0].res.data,
+          inbounds: inbounds.map((item) => ({
+            ...item,
+            probeDown: item.probe && !item.probe.skipped && !item.probe.ok,
+          })),
+          relays: relays.length,
+          activeRelays: relays.filter(
+            (r) => r.forwardExists && r.forwardStatus === 1,
+          ).length,
+          subscriptions: subs.items,
+        },
+        fixtures.recordedAt,
+        delta,
+      ),
+    };
+  }
   if (
     bare === "subscription/traffic" ||
     bare === "subscription/traffic/summary"

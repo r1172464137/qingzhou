@@ -1,10 +1,4 @@
-import type { SubscriptionItem, SubTrafficRange } from "@/api";
-import type {
-  InboundApiItem,
-  InboundRelayApiItem,
-  KernelApiItem,
-  NodeApiItem,
-} from "@/api/types";
+import type { DashboardData, DashboardInbound, SubTrafficRange } from "@/api";
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
@@ -19,13 +13,7 @@ import {
   Server,
 } from "lucide-react";
 
-import {
-  getInboundList,
-  getInboundRelays,
-  getKernelList,
-  getNodeList,
-  getSubscriptions,
-} from "@/api";
+import { getDashboard } from "@/api";
 import { AnimatedPage } from "@/components/animated-page";
 import { useBrandValue } from "@/config/site";
 import { useTrafficSummary } from "@/hooks/use-traffic-summary";
@@ -260,23 +248,20 @@ const TRAFFIC_RANGES: Array<{ key: SubTrafficRange; label: string }> = [
 export function AdminOverview() {
   const navigate = useNavigate();
   const [loading, setLoading] = useState(() => !pageCached(PAGE));
-  const [nodes, setNodes] = useCachedState<NodeApiItem[]>(PAGE, "nodes", []);
-  const [kernels, setKernels] = useCachedState<KernelApiItem[]>(
+  const [overview, setOverview] = useCachedState<DashboardData>(
     PAGE,
-    "kernels",
-    [],
+    "summary",
+    {
+      nodes: [],
+      kernels: [],
+      inbounds: [],
+      relays: 0,
+      activeRelays: 0,
+      subscriptions: [],
+    },
   );
-  const [inbounds, setInbounds] = useCachedState<InboundApiItem[]>(
-    PAGE,
-    "inbounds",
-    [],
-  );
-  const [relays, setRelays] = useCachedState<InboundRelayApiItem[]>(
-    PAGE,
-    "relays",
-    [],
-  );
-  const [subs, setSubs] = useCachedState<SubscriptionItem[]>(PAGE, "subs", []);
+  const { nodes, kernels, inbounds, relays, activeRelays, subscriptions: subs } =
+    overview;
   const [trafficRange, setTrafficRange] = useState<SubTrafficRange>("day");
   const {
     result: trafficSummary,
@@ -297,22 +282,12 @@ export function AdminOverview() {
     if (silent && loadPending.current > 0) return;
     loadPending.current += 1;
     try {
-      const [n, k, i, r, s] = await Promise.all([
-        getNodeList().catch(() => null),
-        getKernelList().catch(() => null),
-        getInboundList().catch(() => null),
-        getInboundRelays(0).catch(() => null),
-        getSubscriptions().catch(() => null),
-      ]);
-      const unavailable = [n, k, i, r, s].some((res) => res?.code !== 0);
+      const result = await getDashboard();
 
-      setFailed(unavailable);
-      if (n?.code === 0) setNodes(n.data ?? []);
-      if (k?.code === 0) setKernels(k.data ?? []);
-      if (i?.code === 0) setInbounds(i.data ?? []);
-      if (r?.code === 0) setRelays(r.data ?? []);
-      if (s?.code === 0) setSubs(s.data?.items ?? []);
-      if (!unavailable) markPageCached(PAGE);
+      setFailed(result.code !== 0);
+      if (result.code !== 0) return;
+      setOverview(result.data);
+      markPageCached(PAGE);
     } finally {
       loadPending.current -= 1;
       setLoading(false);
@@ -332,18 +307,13 @@ export function AdminOverview() {
 
   const now = Date.now();
   const online = nodes.filter((n) => n.status === 1).length;
-  const kernelDown = (i: InboundApiItem) =>
+  const kernelDown = (i: DashboardInbound) =>
     i.enabled && !i.external && i.kernelStatus !== "running";
-  const probeDown = (i: InboundApiItem) =>
-    i.enabled &&
-    !kernelDown(i) &&
-    Boolean(i.probe && !i.probe.skipped && !i.probe.ok);
-  const badInbound = (i: InboundApiItem) => kernelDown(i) || probeDown(i);
+  const probeDown = (i: DashboardInbound) =>
+    i.enabled && !kernelDown(i) && i.probeDown;
+  const badInbound = (i: DashboardInbound) => kernelDown(i) || probeDown(i);
   const enabledInbounds = inbounds.filter((i) => i.enabled);
   const runningInbounds = enabledInbounds.filter((i) => !badInbound(i));
-  const relaysUp = relays.filter(
-    (r) => r.forwardExists && r.forwardStatus === 1,
-  );
   const shares = subs.filter((s) => s.kind === "share");
   const activeSubs = subs.filter((s) => s.active);
 
@@ -382,9 +352,7 @@ export function AdminOverview() {
         id: k.id,
         level: k.status === "error" ? "danger" : "warning",
         name: `${k.nodeName} · ${k.kernelType}`,
-        detail:
-          k.lastError ||
-          (!k.synced || k.status === "pending" ? "待同步" : "查看内核日志"),
+        detail: k.status === "error" ? "查看内核日志" : "待同步",
       });
     }
   }
@@ -404,7 +372,7 @@ export function AdminOverview() {
         id: i.id,
         level: "warning",
         name: i.name,
-        detail: i.probe?.error || "连不上",
+        detail: "连不上",
       });
     }
   }
@@ -637,24 +605,24 @@ export function AdminOverview() {
         />
         <KpiCard
           foot={
-            relays.length === 0
+            relays === 0
               ? "还没有中转"
-              : relaysUp.length === relays.length
+              : activeRelays === relays
                 ? "全部转发正常"
-                : `${relays.length - relaysUp.length} 条未启用`
+                : `${relays - activeRelays} 条未启用`
           }
           footTone={
-            relays.length > relaysUp.length
+            relays > activeRelays
               ? "warning"
-              : relays.length
+              : relays
                 ? "info"
                 : undefined
           }
           icon={<Network size={16} />}
           label="中转线路"
-          total={relays.length || undefined}
+          total={relays || undefined}
           unit="条"
-          value={relaysUp.length}
+          value={activeRelays}
           onPress={() => navigate("/relay")}
         />
         <KpiCard

@@ -275,6 +275,7 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	mux.HandleFunc("/api/v1/user/subscription/list", h.userSubscriptionList)
 	mux.HandleFunc("/api/v1/user/subscription/reset", h.userSubscriptionReset)
 	mux.HandleFunc("/api/v1/user/subscription/traffic", h.userSubscriptionTraffic)
+	mux.HandleFunc("/api/v1/dashboard", h.dashboard)
 	mux.HandleFunc("/api/v1/node/list", h.nodeList)
 	mux.HandleFunc("/api/v1/node/create", h.nodeCreate)
 	mux.HandleFunc("/api/v1/node/update", h.nodeUpdate)

@@ -146,6 +146,54 @@ export const unbindGithub = (password: string) =>
 // 节点CRUD操作 - 全部使用POST请求
 export const createNode = (data: NodeMutationPayload) =>
   Network.post("/node/create", data);
+export type DashboardInbound = Pick<
+  InboundApiItem,
+  | "id"
+  | "name"
+  | "nodeName"
+  | "kernelStatus"
+  | "enabled"
+  | "external"
+  | "uploadBytes"
+  | "downloadBytes"
+> & { probeDown: boolean };
+
+export interface DashboardData {
+  nodes: Pick<
+    NodeApiItem,
+    | "id"
+    | "name"
+    | "status"
+    | "serverIp"
+    | "serverIpV4"
+    | "expiryTime"
+    | "expiryReminderDismissed"
+  >[];
+  kernels: Pick<
+    KernelApiItem,
+    "id" | "nodeName" | "kernelType" | "status" | "synced"
+  >[];
+  inbounds: DashboardInbound[];
+  relays: number;
+  activeRelays: number;
+  subscriptions: Pick<
+    SubscriptionItem,
+    | "id"
+    | "name"
+    | "userName"
+    | "kind"
+    | "enabled"
+    | "active"
+    | "overQuota"
+    | "trafficLimit"
+    | "uploadBytes"
+    | "downloadBytes"
+    | "expireTime"
+  >[];
+}
+
+export const getDashboard = () => Network.post<DashboardData>("/dashboard");
+
 export const getNodeList = () => Network.post<NodeApiItem[]>("/node/list");
 /** Each node's traffic since the 1st of this month (viewer's time zone): id → [in, out]. */
 export const getNodeMonthTraffic = () =>
