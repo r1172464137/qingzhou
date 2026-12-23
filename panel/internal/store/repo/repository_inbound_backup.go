@@ -455,7 +455,7 @@ func importInbounds(tx *gorm.DB, backup *model.BackupData, now int64, result *mo
 		if err := tx.Where("subscription_id = ?", item.ID).Delete(&model.SubscriptionCounter{}).Error; err != nil {
 			return 0, err
 		}
-		if sb.Counters == nil {
+		if sb.Counters == nil && len(legacyCounters) > 0 {
 			sb.Counters = legacyCounters
 			result.SubscriptionsRebased++
 		}

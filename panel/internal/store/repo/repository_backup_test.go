@@ -201,6 +201,14 @@ func TestPostgresSubscriptionCounterRecovery(t *testing.T) {
 
 func testSubscriptionCounterRecovery(t *testing.T, open func(*testing.T) *Repository) {
 	source, dest := open(t), open(t)
+	noNodes, err := source.ExportPartial([]string{"inbounds"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	noNodes.Inbounds.Subscriptions[0].Counters = nil
+	if imported, err := source.Import(noNodes, []string{"inbounds"}); err != nil || imported.SubscriptionsRebased != 0 {
+		t.Fatalf("no server to rebase: %+v, %v", imported, err)
+	}
 	if err := source.DB().Create(&model.Node{ID: 10, Name: "meter", Secret: "secret"}).Error; err != nil {
 		t.Fatal(err)
 	}
