@@ -185,17 +185,18 @@ func TestRestoreRejectsRotatedUnassignedLink(t *testing.T) {
 }
 
 func TestSubscriptionCounterRecovery(t *testing.T) {
-	t.Run("sqlite", func(t *testing.T) {
-		testSubscriptionCounterRecovery(t, func(t *testing.T) *Repository {
-			r, err := Open(filepath.Join(t.TempDir(), "meter.db"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() { _ = r.Close() })
-			return r
-		})
+	testSubscriptionCounterRecovery(t, func(t *testing.T) *Repository {
+		r, err := Open(filepath.Join(t.TempDir(), "meter.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = r.Close() })
+		return r
 	})
-	t.Run("postgres", func(t *testing.T) { testSubscriptionCounterRecovery(t, openTrafficPostgresTest) })
+}
+
+func TestPostgresSubscriptionCounterRecovery(t *testing.T) {
+	testSubscriptionCounterRecovery(t, openTrafficPostgresTest)
 }
 
 func testSubscriptionCounterRecovery(t *testing.T, open func(*testing.T) *Repository) {
