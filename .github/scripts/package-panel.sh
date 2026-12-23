@@ -17,10 +17,8 @@ cmp "$tmp/linux_amd64/web/index.html" "$tmp/linux_arm64/web/index.html"
 zip -q "$tmp/qingzhou-frontend-$version.zip" LICENSE LICENSE-APACHE NOTICE
 mv "$tmp/qingzhou-frontend-$version.zip" "$out/"
 for arch in amd64 arm64; do
-  for type in backend allinone; do
-    binary=paneld
-    if [[ "$type" == allinone ]]; then binary=qingzhou; fi
-    tar -czf "$out/qingzhou-$type-$version-linux-$arch.tar.gz" LICENSE LICENSE-APACHE NOTICE \
-      -C "$tmp/linux_$arch" "$binary"
-  done
+  tar -czf "$out/qingzhou-$version-linux-$arch.tar.gz" LICENSE LICENSE-APACHE NOTICE \
+    -C "$tmp/linux_$arch" qingzhou
+  tar -czf "$out/qingzhou-backend-$version-linux-$arch.tar.gz" LICENSE LICENSE-APACHE NOTICE \
+    -C "$tmp/linux_$arch" paneld
 done

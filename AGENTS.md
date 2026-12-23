@@ -24,7 +24,8 @@ Qingzhou — traffic forwarding panel: Go admin API + Vite/React UI + Go agent.
 ```bash
 # Backend
 (cd panel && go run ./cmd/paneld)        # SERVER_ADDR defaults to :6365
-(cd panel && make build)
+(cd panel && make build)                # standalone backend: ./paneld
+(cd panel && make panel)                # complete panel: ./qingzhou
 (cd panel && go test ./...)
 
 # Frontend
@@ -58,7 +59,7 @@ Qingzhou — traffic forwarding panel: Go admin API + Vite/React UI + Go agent.
 
 Increment the patch for fixes (0.1.1, 0.1.2), the minor for small updates (0.2.0) and the major for major updates (1.0.0). Use the intended release version throughout development. Run `bash .github/scripts/version.sh 0.1.1-alpha.1 --set` at kickoff, `0.1.1-beta.1` for review and testing, and `0.1.1` after tests and review pass. Increment the stage number for each new build. Tags have no v prefix. Alpha and beta are prereleases and never update latest.
 
-- From the repository root, `bash .github/scripts/package-panel.sh VERSION` produces the frontend zip and Linux amd64/arm64 backend and All-in-One archives. Run `bash .github/scripts/check-panel.sh VERSION` with QEMU registered. The Go frontend image keeps the two-service upgrade path. The All-in-One image serves the same UI in-process.
+- From the repository root, `bash .github/scripts/package-panel.sh VERSION` produces the frontend zip and Linux amd64/arm64 backend (`qingzhou-backend-<version>-linux-<arch>.tar.gz`) and panel (`qingzhou-<version>-linux-<arch>.tar.gz`) archives. Run `bash .github/scripts/check-panel.sh VERSION` with QEMU registered. The Go frontend image keeps the two-service upgrade path. The `qingzhou` image serves the same UI in-process.
 
 - Before triggering a release (`docker-build.yml`, input `version`), add a `## <version>` section to `doc/changelog.md` (Chinese, user-facing, date line under the heading, a **升级** line when node agents must be upgraded) and merge it: the release notes take that section, falling back to the commit list since the previous tag (`.github/scripts/release-notes.sh`).
 

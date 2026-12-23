@@ -3,7 +3,7 @@ PNPM ?= pnpm
 THEME_DIST := internal/statustheme/builtin/dist
 PANEL_DIST := internal/panelui/dist
 
-.PHONY: test build run status-theme allinone
+.PHONY: test build run status-theme panel
 
 test:
 	$(GO) test ./...
@@ -11,7 +11,7 @@ test:
 build:
 	$(GO) build ./cmd/paneld
 
-allinone: status-theme
+panel: status-theme
 	cd ../web && $(PNPM) run build
 	rm -rf $(PANEL_DIST) && mkdir -p $(PANEL_DIST)
 	cp -R ../web/dist/. $(PANEL_DIST)/

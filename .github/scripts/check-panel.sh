@@ -11,9 +11,8 @@ test -s web/index.html
 test -s web/sw.js
 for arch in amd64 arm64; do
   mkdir "$arch"
-  for type in backend allinone; do
-    tar -xzf "$dist/qingzhou-$type-$version-linux-$arch.tar.gz" -C "$arch"
-  done
+  tar -xzf "$dist/qingzhou-$version-linux-$arch.tar.gz" -C "$arch"
+  tar -xzf "$dist/qingzhou-backend-$version-linux-$arch.tar.gz" -C "$arch"
   for binary in paneld qingzhou; do
     "$arch/$binary" -V | grep -Fx "Qingzhou $version"
   done
