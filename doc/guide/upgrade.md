@@ -17,6 +17,8 @@
 
 已有订阅无需换发。使用旧用量查询的工具请[迁移到 POST](./faq.md#usage-query)。
 
+双容器用户可在部署目录的 `.env` 设置 `QINGZHOU_LEGACY_AGENT_QUERY` 和 `QINGZHOU_LEGACY_USAGE_GET`。使用 0.3.0 的 Compose 文件，运行 `docker compose up -d backend` 使更改生效。单容器用户在重建容器时用 `-e` 传入对应的环境变量。
+
 ## 单容器和独立程序 {#一体版和独立程序}
 
 在 **系统设置 → 系统与升级 → 版本与更新** 检查版本，实际更新在面板主机上完成。

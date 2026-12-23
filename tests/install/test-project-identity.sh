@@ -101,7 +101,14 @@ with tempfile.TemporaryDirectory(prefix='qingzhou-compose-') as tmp:
   assert list(after['networks'])==['qingzhou-network']
   assert after['services']['backend']['environment']['QINGZHOU_WEBAUTHN_ORIGIN']=='https://panel.example.com'
   assert after['services']['backend']['image']=='ghcr.io/r1172464137/qingzhou-panel-backend:0.1.0'
-  custom=render(root/name,base+'QINGZHOU_SQLITE_VOLUME=custom-volume\nPANEL_BACKEND_CONTAINER=personal\n')
+  settings=after['services']['backend']['environment']
+  assert settings['QINGZHOU_LEGACY_AGENT_QUERY']=='1'
+  assert settings['QINGZHOU_LEGACY_USAGE_GET']=='0'
+  custom=render(root/name,base+'QINGZHOU_SQLITE_VOLUME=custom-volume\nPANEL_BACKEND_CONTAINER=personal\n'
+                'QINGZHOU_LEGACY_AGENT_QUERY=0\nQINGZHOU_LEGACY_USAGE_GET=1\n')
+  settings=custom['services']['backend']['environment']
+  assert settings['QINGZHOU_LEGACY_AGENT_QUERY']=='0'
+  assert settings['QINGZHOU_LEGACY_USAGE_GET']=='1'
   assert custom['services']['backend']['container_name']=='personal'
   assert custom['volumes']['sqlite_data']['name']=='custom-volume'
 print('IPv4/IPv6 Compose defaults and user overrides passed')
