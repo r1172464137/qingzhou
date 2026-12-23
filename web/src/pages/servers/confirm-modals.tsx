@@ -47,8 +47,8 @@ export function RollbackNodeModal({
             <ModalBody>
               <p>
                 确定要将服务器{" "}
-                <strong>&quot;{nodeToRollback?.name}&quot;</strong>{" "}
-                上的 Agent 回退到上一个版本吗？
+                <strong>&quot;{nodeToRollback?.name}&quot;</strong> 上的 Agent
+                回退到上一个版本吗？
               </p>
               <p className="text-small text-default-500">
                 Agent 会自动重启，期间面板将短暂显示服务器离线。

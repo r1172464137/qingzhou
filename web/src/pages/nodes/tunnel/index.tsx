@@ -61,7 +61,10 @@ import {
   type DiagnosisResult,
 } from "@/pages/nodes/tunnel/diagnosis";
 import { diagnoseTunnelStream } from "@/api/diagnosis-stream";
-import { getTunnelTypeDisplay, validateTunnelForm } from "@/pages/nodes/tunnel/form";
+import {
+  getTunnelTypeDisplay,
+  validateTunnelForm,
+} from "@/pages/nodes/tunnel/form";
 import { useLocalStorageState } from "@/hooks/use-local-storage-state";
 import { loadStoredOrder, saveOrder } from "@/utils/order-storage";
 import {

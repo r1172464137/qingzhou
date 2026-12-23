@@ -55,12 +55,16 @@ export const MonitorView = lazyNamed(
 
 export const TunnelMonitorView = lazyNamed(
   () =>
-    import("@/pages/servers/tunnel-monitor-view").then((m) => m.TunnelMonitorView),
+    import("@/pages/servers/tunnel-monitor-view").then(
+      (m) => m.TunnelMonitorView,
+    ),
   loading,
 );
 
 export const SubTrafficStats = lazyNamed(
   () =>
-    import("@/pages/subscriptions/traffic-stats").then((m) => m.SubTrafficStats),
+    import("@/pages/subscriptions/traffic-stats").then(
+      (m) => m.SubTrafficStats,
+    ),
   loading,
 );

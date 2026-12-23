@@ -78,7 +78,10 @@ import {
   convertNyItemToForwardInput,
   parseNyFormatData,
 } from "@/pages/nodes/forward/import-format";
-import { buildForwardOrder, FORWARD_ORDER_KEY } from "@/pages/nodes/forward/order";
+import {
+  buildForwardOrder,
+  FORWARD_ORDER_KEY,
+} from "@/pages/nodes/forward/order";
 import { PageLoadingState } from "@/components/page-state";
 import {
   markPageCached,
