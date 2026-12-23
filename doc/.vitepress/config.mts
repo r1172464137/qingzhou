@@ -1,5 +1,8 @@
 import { defineConfigWithTheme, type DefaultTheme } from "vitepress";
-import panel from "../../web/package.json";
+import { readFileSync } from "node:fs";
+
+const changelog = readFileSync(new URL("../changelog.md", import.meta.url), "utf8");
+const release = changelog.match(/^## (\d+\.\d+\.\d+)\r?$/m)![1];
 
 export default defineConfigWithTheme<DefaultTheme.Config & { release: string }>({
   lang: "zh-CN",
@@ -10,7 +13,7 @@ export default defineConfigWithTheme<DefaultTheme.Config & { release: string }>(
   lastUpdated: true,
   head: [["link", { rel: "icon", type: "image/png", href: "/qingzhou/logo.png" }]],
   themeConfig: {
-    release: panel.version,
+    release,
     logo: "/logo.png",
     siteTitle: "青舟",
     nav: [

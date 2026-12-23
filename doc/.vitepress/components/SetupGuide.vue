@@ -7,7 +7,8 @@ const { theme } = useData<{ release: string }>();
 const version = theme.value.release;
 const release = "https://github.com/r1172464137/qingzhou/releases";
 const download = `${release}/download/${version}/`;
-const image = "ghcr.io/r1172464137/qingzhou:latest";
+const panelName = version === "0.1.1" ? "qingzhou-allinone" : "qingzhou";
+const image = `ghcr.io/r1172464137/${panelName}:latest`;
 const run = `docker run -d --name qingzhou --restart unless-stopped \\
   -p 6365:6365 -v qingzhou-data:/app/data \\
   ${image}`;
@@ -30,7 +31,7 @@ type Step = Method | "upgrade" | `upgrade-${Method}` | "connect" | "host" | "mem
 const step = ref<Step>("docker");
 const guide = ref<HTMLElement>();
 const arch = ref("amd64");
-const single = computed(() => `qingzhou-${version}-linux-${arch.value}.tar.gz`);
+const single = computed(() => `${panelName}-${version}-linux-${arch.value}.tar.gz`);
 const packages = computed(() => [
   `qingzhou-frontend-${version}.zip`,
   `qingzhou-backend-${version}-linux-${arch.value}.tar.gz`,
