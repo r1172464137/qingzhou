@@ -484,6 +484,7 @@ test_update_panel_asks_for_proxy_config() (
   }
 
   start_panel_after_update() {
+    assert_equals "$LATEST_VERSION" "$(printenv QINGZHOU_VERSION)" "Compose should start the downloaded version"
     calls+=" start"
   }
 

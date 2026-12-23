@@ -864,8 +864,7 @@ update_panel() {
   echo "🗄️ 当前数据库类型：$CURRENT_DB_TYPE"
 
   # QINGZHOU_VERSION 是当前部署的版本。更新时由 VERSION、发布脚本或最新正式版决定目标。
-  local QINGZHOU_VERSION
-  LATEST_VERSION=$(resolve_version) || return 1
+  LATEST_VERSION=$(QINGZHOU_VERSION="" resolve_version) || return 1
   echo "🆕 目标版本：$LATEST_VERSION"
   set_compose_urls_by_version "$LATEST_VERSION"
 
@@ -900,7 +899,7 @@ update_panel() {
   fi
 
   echo "🚀 原地重建更新后的服务..."
-  if ! start_panel_after_update "$CURRENT_DB_TYPE"; then
+  if ! QINGZHOU_VERSION="$LATEST_VERSION" start_panel_after_update "$CURRENT_DB_TYPE"; then
     echo "🛑 新版本启动失败"
     if rollback_panel_update "$CURRENT_DB_TYPE"; then
       echo "✅ 已恢复更新前版本"
