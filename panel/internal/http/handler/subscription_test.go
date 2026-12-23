@@ -10,6 +10,18 @@ import (
 	"go-backend/internal/store/repo"
 )
 
+func (h *Handler) applyUserCounters(t *testing.T, nodeID int64, epoch string, counters []agentUserCounter, now int64) {
+	t.Helper()
+	samples, err := h.subscriptionSamples(counters, time.UnixMilli(now))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.repo.ApplySubscriptionCounterSamples(nodeID, epoch, samples, now); err != nil {
+		t.Fatal(err)
+	}
+	h.syncSubscriptions(time.UnixMilli(now))
+}
+
 func TestKernelPayloadCarriesActiveShareSubscriptions(t *testing.T) {
 	r, err := repo.Open(t.TempDir() + "/subscription.db")
 	if err != nil {
@@ -66,9 +78,9 @@ func TestKernelPayloadCarriesActiveShareSubscriptions(t *testing.T) {
 	// Per-user counters: deltas within an epoch, the whole value after one.
 	s.TrafficLimit = 1000
 	_ = r.SaveSubscription(s)
-	h.applyUserCounters(nodeID, "e1", []agentUserCounter{{ID: s.ID, Dir: "up", Bytes: 100}, {ID: s.ID, Dir: "down", Bytes: 300}}, now)
-	h.applyUserCounters(nodeID, "e1", []agentUserCounter{{ID: s.ID, Dir: "up", Bytes: 150}, {ID: s.ID, Dir: "down", Bytes: 300}}, now)
-	h.applyUserCounters(nodeID, "e2", []agentUserCounter{{ID: s.ID, Dir: "down", Bytes: 50}}, now)
+	h.applyUserCounters(t, nodeID, "e1", []agentUserCounter{{ID: s.ID, Dir: "up", Bytes: 100}, {ID: s.ID, Dir: "down", Bytes: 300}}, now)
+	h.applyUserCounters(t, nodeID, "e1", []agentUserCounter{{ID: s.ID, Dir: "up", Bytes: 150}, {ID: s.ID, Dir: "down", Bytes: 300}}, now)
+	h.applyUserCounters(t, nodeID, "e2", []agentUserCounter{{ID: s.ID, Dir: "down", Bytes: 50}}, now)
 	got, _ := r.GetSubscription(s.ID)
 	if got.UploadBytes != 150 || got.DownloadBytes != 350 || subOverQuota(got) {
 		t.Fatalf("traffic: up=%d down=%d", got.UploadBytes, got.DownloadBytes)
@@ -77,7 +89,7 @@ func TestKernelPayloadCarriesActiveShareSubscriptions(t *testing.T) {
 	stale := *s
 	stale.Name = "renamed"
 	_ = r.SaveSubscription(&stale)
-	h.applyUserCounters(nodeID, "e2", []agentUserCounter{{ID: s.ID, Dir: "down", Bytes: 600}}, now)
+	h.applyUserCounters(t, nodeID, "e2", []agentUserCounter{{ID: s.ID, Dir: "down", Bytes: 600}}, now)
 	got, _ = r.GetSubscription(s.ID)
 	if got.Name != "renamed" || subUsed(got) != 1050 || !subOverQuota(got) || subActive(got, time.Now()) {
 		t.Fatalf("over the limit must cut off: %+v", got)
@@ -85,7 +97,9 @@ func TestKernelPayloadCarriesActiveShareSubscriptions(t *testing.T) {
 	if c := config(); strings.Contains(c, "user-pw") {
 		t.Fatalf("over-quota share must be removed: %s", c)
 	}
-	_ = r.ResetSubscriptionTraffic(s.ID, now)
+	if err := r.ResetSubscriptionTraffic(got, now); err != nil {
+		t.Fatal(err)
+	}
 	if c := config(); !strings.Contains(c, "user-pw") {
 		t.Fatalf("reset traffic restores the user: %s", c)
 	}
@@ -97,6 +111,45 @@ func TestKernelPayloadCarriesActiveShareSubscriptions(t *testing.T) {
 	_ = r.SaveSubscription(s)
 	if c := config(); strings.Contains(c, "user-pw") || !strings.Contains(c, "owner-pw") {
 		t.Fatalf("expired share must be removed, owner kept: %s", c)
+	}
+}
+
+func TestFirstReportAfterMonthlyReset(t *testing.T) {
+	r, err := repo.Open(t.TempDir() + "/subscription.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = r.Close() })
+	h := New(r, "unit-test-secret")
+	start := time.Date(2026, 3, 1, 0, 0, 0, 0, time.Local)
+	before := start.Add(-time.Minute).UnixMilli()
+	s := &model.Subscription{Name: "monthly", Kind: model.SubscriptionShare, Token: "monthly", ResetDay: 1, TrafficResetTime: before, Enabled: 1}
+	if err := r.SaveSubscription(s); err != nil {
+		t.Fatal(err)
+	}
+	report := func(node, used, now int64) {
+		h.applyUserCounters(t, node, "epoch", []agentUserCounter{{ID: s.ID, Dir: "up", Bytes: used}}, now)
+	}
+	report(1, 100, before)
+	report(2, 200, before)
+	stale, err := r.GetSubscription(s.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	report(1, 110, start.UnixMilli())
+	if err := r.ResetSubscriptionTraffic(stale, start.UnixMilli()); err != repo.ErrSubscriptionChanged {
+		t.Fatalf("stale reset: %v", err)
+	}
+	h.syncSubscriptions(start.Add(time.Second))
+	report(2, 205, start.Add(time.Minute).UnixMilli())
+	report(1, 110, start.Add(time.Minute).UnixMilli())
+	got, err := r.GetSubscription(s.ID)
+	if err != nil || got.UploadBytes != 15 || got.TrafficSince != start.UnixMilli() {
+		t.Fatalf("month: %+v, err %v", got, err)
+	}
+	rows, err := r.ListSubscriptionTraffic(s.ID, start.UnixMilli())
+	if err != nil || len(rows) != 1 || rows[0].UploadBytes != 15 {
+		t.Fatalf("history: %+v, err %v", rows, err)
 	}
 }
 

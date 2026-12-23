@@ -1972,12 +1972,13 @@ func (h *Handler) pollNodeKernels(nodeID int64, evenIfNone bool) {
 			Bytes:     c.Bytes,
 		})
 	}
+	users, err := h.subscriptionSamples(status.Users, time.UnixMilli(now))
+	if err != nil {
+		log.Printf("kernel subscription lookup failed node_id=%d err=%v", nodeID, err)
+		return
+	}
 	var batch flowUploadBatch
 	applied, err := h.repo.ApplyCounterSnapshot(nodeID, "kernel", sequence, status.Epoch, func(tx *repo.Repository) error {
-		users := make([]repo.SubscriptionCounterSample, 0, len(status.Users))
-		for _, c := range status.Users {
-			users = append(users, repo.SubscriptionCounterSample{SubscriptionID: c.ID, Direction: c.Dir, Bytes: c.Bytes})
-		}
 		if err := tx.ApplySubscriptionCounterSamples(nodeID, status.Epoch, users, now); err != nil {
 			return err
 		}

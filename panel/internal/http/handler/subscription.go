@@ -311,18 +311,64 @@ func subDueReset(s *model.Subscription, now time.Time) bool {
 	return s.TrafficResetTime < lastResetAt(s.ResetDay, now).UnixMilli()
 }
 
-// applyUserCounters adds a node's per-user traffic to the subscriptions
-// and cuts off the ones that reached their limit right away.
-func (h *Handler) applyUserCounters(nodeID int64, epoch string, counters []agentUserCounter, now int64) {
+// Check any route that would be reactivated before opening the snapshot
+// transaction. A blocked reset leaves the cumulative reading for next time.
+func (h *Handler) subscriptionSamples(counters []agentUserCounter, now time.Time) ([]repo.SubscriptionCounterSample, error) {
+	if len(counters) == 0 {
+		return nil, nil
+	}
+	ids := make([]int64, 0, len(counters))
+	for _, c := range counters {
+		ids = append(ids, c.ID)
+	}
+	midnight := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
+	blocked := map[int64]bool{}
+	h.routePolicyMu.Lock()
+	subs, err := h.repo.ResetCandidates(ids, midnight.UnixMilli())
+	if err != nil {
+		h.routePolicyMu.Unlock()
+		return nil, err
+	}
+	for i := range subs {
+		s := &subs[i]
+		if err := h.resetIfDue(s, now); err != nil {
+			log.Printf("subscription %d reset before report: %v", s.ID, err)
+			blocked[s.ID] = true
+		}
+	}
+	h.routePolicyMu.Unlock()
 	samples := make([]repo.SubscriptionCounterSample, 0, len(counters))
 	for _, c := range counters {
-		samples = append(samples, repo.SubscriptionCounterSample{SubscriptionID: c.ID, Direction: c.Dir, Bytes: c.Bytes})
+		if !blocked[c.ID] {
+			samples = append(samples, repo.SubscriptionCounterSample{SubscriptionID: c.ID, Direction: c.Dir, Bytes: c.Bytes})
+		}
 	}
-	if err := h.repo.ApplySubscriptionCounterSamples(nodeID, epoch, samples, now); err != nil {
-		log.Printf("subscription traffic apply failed node_id=%d err=%v", nodeID, err)
-		return
+	return samples, nil
+}
+
+func (h *Handler) resetIfDue(s *model.Subscription, now time.Time) error {
+	if !subDueReset(s, now) {
+		return nil
 	}
-	h.syncSubscriptions(time.UnixMilli(now))
+	candidate := *s
+	candidate.UploadBytes, candidate.DownloadBytes = 0, 0
+	if s.UserID != 0 && !subActive(s, now) && subActive(&candidate, now) {
+		c, err := h.loadSubContext()
+		if err != nil {
+			return err
+		}
+		if _, err := h.subscriptionRouteTargets(c, []model.Subscription{candidate}, s.UserID); err != nil {
+			return err
+		}
+	}
+	if err := h.repo.ResetSubscriptionTraffic(s, now.UnixMilli()); err != nil {
+		return err
+	}
+	h.routeRevision++
+	if h.notifier != nil {
+		h.notifier.clearAlerts(fmt.Sprintf("subflow:%d:", s.ID))
+	}
+	return nil
 }
 
 func isShare(s *model.Subscription) bool { return s.Kind == model.SubscriptionShare }
@@ -426,29 +472,9 @@ func (h *Handler) subscriptionChanges(now time.Time) []subscriptionChange {
 	var c *subContext
 	for i := range subs {
 		s := &subs[i]
-		if subDueReset(s, now) {
-			candidate := *s
-			candidate.UploadBytes, candidate.DownloadBytes = 0, 0
-			if s.UserID != 0 && !subActive(s, now) && subActive(&candidate, now) {
-				if c == nil {
-					c, err = h.loadSubContext()
-					if err != nil {
-						return changes
-					}
-				}
-				if _, err := h.subscriptionRouteTargets(c, []model.Subscription{candidate}, s.UserID); err != nil {
-					log.Printf("subscription %d reset requires route check: %v", s.ID, err)
-					continue
-				}
-			}
-			s.UpdatedTime = max(s.UpdatedTime+1, now.UnixMilli())
-			if err := h.repo.ResetSubscriptionTraffic(s.ID, s.UpdatedTime); err == nil {
-				h.routeRevision++
-				s.UploadBytes, s.DownloadBytes = 0, 0
-				if h.notifier != nil {
-					h.notifier.clearAlerts(fmt.Sprintf("subflow:%d:", s.ID))
-				}
-			}
+		if err := h.resetIfDue(s, now); err != nil {
+			log.Printf("subscription %d monthly reset: %v", s.ID, err)
+			continue
 		}
 		active := boolToInt(isShare(s) && subActive(s, now))
 		if active == s.AppliedActive {

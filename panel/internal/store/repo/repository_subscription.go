@@ -479,14 +479,28 @@ func (r *Repository) PurgeSubscriptionTraffic(beforeMs int64) error {
 	return r.db.Where("hour < ?", beforeMs).Delete(&model.SubscriptionTraffic{}).Error
 }
 
-// ResetSubscriptionTraffic zeroes a subscription's traffic.
-func (r *Repository) ResetSubscriptionTraffic(id int64, now int64) error {
-	if r == nil || r.db == nil {
-		return errors.New("repository not initialized")
+// ResetCandidates returns only subscriptions that could need a reset before
+// this counter report. The handler checks their individual day and routes.
+func (r *Repository) ResetCandidates(ids []int64, midnight int64) ([]model.Subscription, error) {
+	var subs []model.Subscription
+	err := r.db.Where("id IN ? AND reset_day > 0 AND traffic_reset_time < ?", ids, midnight).Find(&subs).Error
+	return subs, err
+}
+
+// The periodic check and several servers can observe the same due date.
+func (r *Repository) ResetSubscriptionTraffic(s *model.Subscription, now int64) error {
+	next := max(s.UpdatedTime+1, now)
+	result := r.db.Model(s).Where("updated_time = ? AND traffic_reset_time = ?", s.UpdatedTime, s.TrafficResetTime).
+		Updates(map[string]interface{}{
+			"upload_bytes": 0, "download_bytes": 0, "traffic_reset_time": now, "traffic_since": now, "updated_time": next,
+		})
+	if result.Error != nil {
+		return result.Error
 	}
-	return r.db.Model(&model.Subscription{}).Where("id = ?", id).Updates(map[string]interface{}{
-		"upload_bytes": 0, "download_bytes": 0, "traffic_reset_time": now, "traffic_since": now, "updated_time": now,
-	}).Error
+	if result.RowsAffected == 0 {
+		return ErrSubscriptionChanged
+	}
+	return nil
 }
 
 // MarkSubscriptionResetTime records when the traffic was last reset.
