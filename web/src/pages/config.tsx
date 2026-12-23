@@ -212,7 +212,7 @@ const CONFIG_ITEMS: ConfigItem[] = [
     key: "github_login_enabled",
     label: "启用 GitHub 登录",
     description:
-      "在个人资料页绑定 GitHub 账号后，可在登录页用 GitHub 登录；没绑定过的 GitHub 账号无法登录",
+      "管理员在「账号与登录」绑定 GitHub 账号后，可用该账号登录面板。",
     type: "switch",
   },
   {
@@ -237,7 +237,7 @@ const CONFIG_ITEMS: ConfigItem[] = [
     key: "admin_password_login_disabled",
     label: "禁止管理员使用密码登录",
     description:
-      "管理员须先绑定 GitHub，开启后只能通过 GitHub 或通行证密钥登录。成员仍可使用密码。管理员无法登录时，在面板服务器执行 docker compose exec backend /app/paneld enable-password-login 重新开启密码登录。",
+      "所有管理员须先绑定 GitHub。开启后管理员只能用 GitHub 或通行证密钥登录，成员仍可使用密码。恢复密码登录时，单容器执行 docker exec qingzhou /app/qingzhou enable-password-login，双容器执行 docker compose exec backend /app/paneld enable-password-login，单文件执行 ./qingzhou enable-password-login。",
     type: "switch",
     dependsOn: "github_login_enabled",
     dependsValue: "true",

@@ -359,7 +359,7 @@ export default function ProfilePage() {
     <div className="flex min-h-full flex-col px-4 py-5 lg:px-7 lg:py-6">
       <div className="mx-auto w-full max-w-2xl flex-1">
         <PageHeader
-          description="管理管理员登录凭据、通行证密钥（Passkey）与第三方 GitHub 账号绑定"
+          description="修改用户名和密码，管理通行证密钥和 GitHub 绑定"
           title="账号与登录"
         />
         <div className="space-y-5">
