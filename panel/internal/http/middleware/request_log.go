@@ -6,6 +6,8 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"path"
+	"strings"
 	"time"
 )
 
@@ -58,6 +60,10 @@ func RequestLog(next http.Handler) http.Handler {
 		sw := &statusWriter{ResponseWriter: w, status: http.StatusOK}
 		start := time.Now()
 		next.ServeHTTP(sw, r)
-		log.Printf("%s %s -> %d (%s)", r.Method, r.URL.Path, sw.status, time.Since(start).String())
+		route := path.Clean(r.URL.Path)
+		if strings.HasPrefix(route, "/api/v1/open_api/sub/") {
+			route = "/api/v1/open_api/sub/{token}"
+		}
+		log.Printf("%s %s -> %d (%s)", r.Method, route, sw.status, time.Since(start).String())
 	})
 }

@@ -47,6 +47,9 @@ type Handler struct {
 	peerResourceMu    sync.Mutex
 	captchaMu         sync.Mutex
 	captchaTokens     map[string]int64
+	subStoreMu        sync.Mutex
+	subStoreWindow    time.Time
+	subStoreAttempts  map[int64]int
 	passkeyMu         sync.Mutex
 	passkeyPending    map[string]passkeyCeremony
 	githubMu          sync.Mutex
@@ -668,6 +671,7 @@ func (h *Handler) forwardList(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) openAPISubStore(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	if r.Method != http.MethodGet {
 		response.WriteJSON(w, response.ErrDefault("请求失败"))
 		return
@@ -698,8 +702,23 @@ func (h *Handler) openAPISubStore(w http.ResponseWriter, r *http.Request) {
 		response.WriteJSON(w, response.Err(-2, err.Error()))
 		return
 	}
-	if user == nil {
+	if user == nil || user.RoleID == 0 && h.adminPasswordLoginDisabled() {
 		response.WriteJSON(w, response.ErrDefault("鉴权失败"))
+		return
+	}
+	// Count in-flight checks before hashing. Only existing account IDs occupy a slot.
+	h.subStoreMu.Lock()
+	if time.Since(h.subStoreWindow) >= time.Minute {
+		h.subStoreWindow = time.Now()
+		h.subStoreAttempts = make(map[int64]int)
+	}
+	limited := h.subStoreAttempts[user.ID] >= 10
+	if !limited {
+		h.subStoreAttempts[user.ID]++
+	}
+	h.subStoreMu.Unlock()
+	if limited {
+		response.WriteJSON(w, response.Err(429, "查询过于频繁，请稍后再试"))
 		return
 	}
 	passwordMatched, passwordWasLegacy := security.VerifyPassword(user.Pwd, password)
@@ -707,6 +726,9 @@ func (h *Handler) openAPISubStore(w http.ResponseWriter, r *http.Request) {
 		response.WriteJSON(w, response.ErrDefault("鉴权失败"))
 		return
 	}
+	h.subStoreMu.Lock()
+	delete(h.subStoreAttempts, user.ID)
+	h.subStoreMu.Unlock()
 	if user.Status == 0 {
 		response.WriteJSON(w, response.ErrDefault("账号被停用"))
 		return

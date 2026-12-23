@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"io"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -258,6 +259,38 @@ func TestOpenAPISubStoreContracts(t *testing.T) {
 
 		assertCodeMsg(t, resp, -1, "隧道不存在")
 	})
+}
+
+func TestSubscriptionLogsAndLegacyPasswordPolicy(t *testing.T) {
+	router, r := setupContractRouter(t, "contract-jwt-secret")
+	seedLegacyUser(t, r, 9102, "legacy-user", "legacy-password")
+	var logs bytes.Buffer
+	defer log.SetOutput(log.Writer())
+	log.SetOutput(&logs)
+	get := func(path string) *httptest.ResponseRecorder {
+		resp := httptest.NewRecorder()
+		router.ServeHTTP(resp, httptest.NewRequest(http.MethodGet, path, nil))
+		return resp
+	}
+	get("/api/v1/open_api/sub/token-sentinel?type=clash")
+	get("/api/v1/open_api//sub%2Ftoken-sentinel")
+	for i := 0; i < 10; i++ {
+		assertCodeMsg(t, get("/api/v1/open_api/sub_store?user=legacy-user&pwd=wrong"), -1, "鉴权失败")
+	}
+	assertCodeMsg(t, get("/api/v1/open_api/sub_store?user=legacy-user&pwd=legacy-password"), 429, "查询过于频繁，请稍后再试")
+	if err := r.UpsertConfigs(map[string]string{
+		"github_login_enabled": "true", "github_oauth_client_id": "id", "github_oauth_secret": "secret", "admin_password_login_disabled": "true",
+	}, time.Now().UnixMilli()); err != nil {
+		t.Fatal(err)
+	}
+	resp := get("/api/v1/open_api/sub_store?user=admin_user&pwd=admin_user")
+	assertCodeMsg(t, resp, -1, "鉴权失败")
+	if resp.Header().Get("Cache-Control") != "no-store" || resp.Header().Get("subscription-userinfo") != "" {
+		t.Fatal("disabled admin password returned a cacheable response or usage data")
+	}
+	if !strings.Contains(logs.String(), "sub/{token}") || strings.Contains(logs.String(), "token-sentinel") || strings.Contains(logs.String(), "pwd=") {
+		t.Fatal("request log did not redact subscription credentials")
+	}
 }
 
 func TestLegacyPasswordMigratesOnSubStore(t *testing.T) {
