@@ -260,8 +260,14 @@ export function AdminOverview() {
       subscriptions: [],
     },
   );
-  const { nodes, kernels, inbounds, relays, activeRelays, subscriptions: subs } =
-    overview;
+  const {
+    nodes,
+    kernels,
+    inbounds,
+    relays,
+    activeRelays,
+    subscriptions: subs,
+  } = overview;
   const [trafficRange, setTrafficRange] = useState<SubTrafficRange>("day");
   const {
     result: trafficSummary,
@@ -612,11 +618,7 @@ export function AdminOverview() {
                 : `${relays - activeRelays} 条未启用`
           }
           footTone={
-            relays > activeRelays
-              ? "warning"
-              : relays
-                ? "info"
-                : undefined
+            relays > activeRelays ? "warning" : relays ? "info" : undefined
           }
           icon={<Network size={16} />}
           label="中转线路"

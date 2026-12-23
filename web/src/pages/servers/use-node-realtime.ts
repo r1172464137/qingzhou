@@ -49,8 +49,7 @@ const getRealtimeWsUrl = (): string => {
       : "/api/v1/");
 
   return (
-    baseUrl.replace(/^http/, "ws").replace(/\/api\/v1\/$/, "") +
-    "/system-info"
+    baseUrl.replace(/^http/, "ws").replace(/\/api\/v1\/$/, "") + "/system-info"
   );
 };
 

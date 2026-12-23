@@ -222,8 +222,9 @@ export default function NodePage({
   const [targetNodes, setTargetNodes] = useState<Node[]>([]);
   const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set());
   const [batchDeleteModalOpen, setBatchDeleteModalOpen] = useState(false);
-  const [deleteFailures, setDeleteFailures] =
-    useState<NodeBatchDeleteResult["failures"]>([]);
+  const [deleteFailures, setDeleteFailures] = useState<
+    NodeBatchDeleteResult["failures"]
+  >([]);
   const [batchLoading, setBatchLoading] = useState(false);
 
   // 安装命令相关状态

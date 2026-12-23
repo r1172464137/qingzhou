@@ -249,7 +249,8 @@ const CONFIG_ITEMS: ConfigItem[] = [
   {
     key: "github_proxy_enabled",
     label: "开启 GitHub 加速",
-    description: "默认直连 GitHub。开启后，服务器安装、升级和内核下载会经过指定的代理。",
+    description:
+      "默认直连 GitHub。开启后，服务器安装、升级和内核下载会经过指定的代理。",
     type: "switch",
   },
   {
