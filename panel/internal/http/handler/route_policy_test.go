@@ -84,7 +84,11 @@ func TestMemberRoutePolicy(t *testing.T) {
 		t.Fatal("must protect active exit")
 	}
 	applies := len(agent.commandsOfType("KernelApply"))
-	custom := post("route-policy/save", fmt.Sprintf(`{"id":%d,"name":"尝试高级分类","memberIds":[%d],"splitRules":[{"geosite":["qingzhou-sample"],"action":"block"}]}`, id, before.UserID))
+	negated := post("route-policy/save", fmt.Sprintf(`{"id":%d,"name":"否定属性","memberIds":[%d],"splitRules":[{"geosite":["google@!cn"],"action":"block"}]}`, id, before.UserID))
+	if negated.Code == 0 || !strings.Contains(negated.Msg, "无法排除 cn") || len(agent.commandsOfType("KernelCheck")) != 0 {
+		t.Fatal("Xray has no attribute negation", negated)
+	}
+	custom := post("route-policy/save", fmt.Sprintf(`{"id":%d,"name":"尝试高级分类","memberIds":[%d],"splitRules":[{"geosite":["geolocation-!cn","google@cn"],"action":"block"}]}`, id, before.UserID))
 	if custom.Code == 0 || !strings.Contains(custom.Msg, "升级 Agent") || len(agent.commandsOfType("KernelCheck")) != 1 || len(agent.commandsOfType("KernelApply")) != applies {
 		t.Fatal("an agent without KernelCheck must not receive a live apply", custom)
 	}

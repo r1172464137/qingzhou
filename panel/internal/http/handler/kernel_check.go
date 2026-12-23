@@ -100,6 +100,15 @@ func (h *Handler) checkExpandedClassifications(k *model.NodeKernel, row model.No
 
 func (h *Handler) runClassificationCheck(k *model.NodeKernel, row model.NodeInbound, rules []kernel.SplitRule, labels []string) error {
 	where := fmt.Sprintf("入口「%s」%s", row.Name, strings.Join(labels, "，"))
+	if k.KernelType == kernel.TypeXray {
+		for _, rule := range rules {
+			for _, site := range rule.Geosite {
+				if _, attr, found := strings.Cut(site, "@!"); found {
+					return fmt.Errorf("%s，Xray 会把 @!%s 当作名为 !%s 的属性，无法排除 %s。请改用明确的分类或优先规则", where, attr, attr, attr)
+				}
+			}
+		}
+	}
 	if k.KernelType == kernel.TypeSingbox && slices.ContainsFunc(rules, func(r kernel.SplitRule) bool { return slices.Contains(r.GeoIP, "private") }) {
 		return fmt.Errorf("%s，sing-box 没有等价的 geoip:private，请限定入口或确认展开网段快照", where)
 	}

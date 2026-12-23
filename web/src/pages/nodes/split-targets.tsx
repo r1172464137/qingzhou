@@ -209,6 +209,11 @@ function ParseResult({
           关键词会匹配域名中的任意位置，例如 ai 也会匹配 mail.example。
         </p>
       )}
+      {preview.targets.geosite?.some((site) => site.includes("@!")) && (
+        <p className="text-xs leading-5 text-warning-700">
+          Xray 不支持用 @! 排除属性。若使用同名的 sing-box 规则集，请限定入口。
+        </p>
+      )}
       {preview.targets.geoip?.includes("private") && (
         <p className="text-xs leading-5 text-default-500">
           geoip:private 跟随 Xray 数据库。可限制为 Xray
