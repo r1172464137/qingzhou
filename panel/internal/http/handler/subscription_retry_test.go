@@ -191,14 +191,8 @@ func TestSubscriptionReadFailureKeepsLastAppliedConfig(t *testing.T) {
 	if err := h.repo.SaveSubscription(s); err != nil {
 		t.Fatal(err)
 	}
-	if err := h.applyKernel(k.ID, false); err != nil {
-		t.Fatal(err)
-	}
-	before, err := h.repo.GetNodeKernel(k.ID)
-	if err != nil || before.AppliedHash == "" {
-		t.Fatal("initial apply failed", err)
-	}
-	for _, table := range []string{"subscription", "node_group"} {
+	failRead := func(table string) {
+		t.Helper()
 		if err := h.repo.DB().Migrator().RenameTable(table, "unavailable"); err != nil {
 			t.Fatal(err)
 		}
@@ -208,19 +202,37 @@ func TestSubscriptionReadFailureKeepsLastAppliedConfig(t *testing.T) {
 		if err := h.repo.DB().Migrator().RenameTable("unavailable", table); err != nil {
 			t.Fatal(err)
 		}
+	}
+	retry := func(previous string) string {
+		t.Helper()
+		h.refreshNodeKernelStatus(k.NodeID)
+		var applied string
+		waitForCondition(t, 3*time.Second, func() bool {
+			got, err := h.repo.GetNodeKernel(k.ID)
+			if err != nil || got.ConfigHash == "" || got.ConfigHash != got.AppliedHash {
+				return false
+			}
+			applied = got.AppliedHash
+			return applied != previous
+		}, "automatic retry after the subscription tables recover")
+		return applied
+	}
+	failRead("subscription")
+	if len(a.commandsOfType("KernelApply")) != 0 {
+		t.Fatal("first apply sent an incomplete configuration")
+	}
+	before := retry("")
+	for _, table := range []string{"subscription", "node_group"} {
+		failRead(table)
 		got, err := h.repo.GetNodeKernel(k.ID)
-		if err != nil || got.Status != kernelStatusPending || got.ConfigHash != "" || got.AppliedHash != before.AppliedHash || len(a.commandsOfType("KernelApply")) != 1 {
+		if err != nil || got.Status != kernelStatusPending || got.ConfigHash != "" || got.AppliedHash != before || len(a.commandsOfType("KernelApply")) != 1 {
 			t.Fatalf("%s read changed applied state or sent an incomplete config: %+v, %v", table, got, err)
 		}
 	}
 	if err := h.repo.DB().Where("1 = 1").Delete(&model.Subscription{}).Error; err != nil {
 		t.Fatal(err)
 	}
-	h.refreshNodeKernelStatus(k.NodeID)
-	waitForCondition(t, 3*time.Second, func() bool {
-		got, err := h.repo.GetNodeKernel(k.ID)
-		return err == nil && got.ConfigHash != "" && got.ConfigHash == got.AppliedHash && got.AppliedHash != before.AppliedHash
-	}, "automatic retry after the subscription tables recover")
+	retry(before)
 	sent := a.commandsOfType("KernelApply")
 	if len(sent) != 2 || !strings.Contains(string(sent[0].Data), s.Password) || strings.Contains(string(sent[1].Data), s.Password) {
 		t.Fatal("only a confirmed empty subscription list should revoke the last credential")

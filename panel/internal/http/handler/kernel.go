@@ -1886,7 +1886,11 @@ func (h *Handler) pollNodeKernels(nodeID int64, evenIfNone bool) {
 			// A failed revocation must also reach a server that never
 			// disconnected. Ordinary installation failures wait for the operator.
 			retry := k.Status == kernelStatusPending && k.CheckPending == 0
-			if k.ConfigHash == "" && k.AppliedHash == "" || k.AppliedHash != k.ConfigHash && !retry {
+			firstApply := k.ConfigHash == "" && k.AppliedHash == ""
+			if firstApply && (!retry || k.LastError != errSubscriptionRead.Error()) {
+				continue
+			}
+			if k.AppliedHash != k.ConfigHash && !retry {
 				continue
 			}
 			go func(id int64) {
