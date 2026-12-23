@@ -274,14 +274,6 @@ func (h *Handler) gistBackupContent(password string) ([]byte, string, error) {
 	if err != nil {
 		return nil, "", fmt.Errorf("导出备份失败：%v", err)
 	}
-	exportedAt := backup.ExportedAt
-	backup.ExportedAt = 0
-	stable, err := json.Marshal(backup)
-	if err != nil {
-		return nil, "", err
-	}
-	sum := sha256.Sum256(append(append(stable, 0), []byte(password)...))
-	backup.ExportedAt = exportedAt
 	plain, err := json.MarshalIndent(backup, "", "  ")
 	if err != nil {
 		return nil, "", err
@@ -289,6 +281,20 @@ func (h *Handler) gistBackupContent(password string) ([]byte, string, error) {
 	if len(plain) > gistMaxBackupBytes {
 		return nil, "", errText("备份超过 20MB，无法上传到 Gist")
 	}
+	// A poll without traffic changes only the sample time. Zero denotes a pending baseline.
+	backup.ExportedAt = 0
+	for _, sub := range backup.Inbounds.Subscriptions {
+		for i, counter := range sub.Counters {
+			if counter.UpdatedTime > 0 {
+				sub.Counters[i].UpdatedTime = 1
+			}
+		}
+	}
+	stable, err := json.Marshal(backup)
+	if err != nil {
+		return nil, "", err
+	}
+	sum := sha256.Sum256(append(append(stable, 0), []byte(password)...))
 	content := plain
 	if password != "" {
 		if content, err = gistEncrypt(plain, password); err != nil {

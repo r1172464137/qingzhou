@@ -1,6 +1,7 @@
 package repo
 
 import (
+	"encoding/json"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -181,6 +182,115 @@ func TestRestoreRejectsRotatedUnassignedLink(t *testing.T) {
 	if err := r.DB().Model(&model.Node{}).Where("id = 94").Count(&count).Error; err != nil || count != 0 {
 		t.Fatal("failed import did not roll back the server", err)
 	}
+}
+
+func TestSubscriptionCounterRecovery(t *testing.T) {
+	t.Run("sqlite", func(t *testing.T) {
+		testSubscriptionCounterRecovery(t, func(t *testing.T) *Repository {
+			r, err := Open(filepath.Join(t.TempDir(), "meter.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = r.Close() })
+			return r
+		})
+	})
+	t.Run("postgres", func(t *testing.T) { testSubscriptionCounterRecovery(t, openTrafficPostgresTest) })
+}
+
+func testSubscriptionCounterRecovery(t *testing.T, open func(*testing.T) *Repository) {
+	source, dest := open(t), open(t)
+	if err := source.DB().Create(&model.Node{ID: 10, Name: "meter", Secret: "secret"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	const now = int64(1720000000000)
+	report := func(r *Repository, sub, node int64, epoch, dir string, n int64) {
+		t.Helper()
+		sample := SubscriptionCounterSample{SubscriptionID: sub, Direction: dir, Bytes: n}
+		if err := r.ApplySubscriptionCounterSamples(node, epoch, []SubscriptionCounterSample{sample}, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(r *Repository, id, up, down int64) {
+		t.Helper()
+		s, err := r.GetSubscription(id)
+		if err != nil || s == nil || s.UploadBytes != up || s.DownloadBytes != down {
+			t.Fatalf("subscription #%d: want %d/%d, got %+v, %v", id, up, down, s, err)
+		}
+	}
+	empty := newDefaultSubscription(randomToken(), "{}", now)
+	if err := source.SaveSubscription(&empty); err != nil {
+		t.Fatal(err)
+	}
+	report(source, 1, 10, "a", "up", 100)
+	report(source, 1, 10, "a", "down", 15)
+	backup, err := source.ExportAll()
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(backup)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var restored model.BackupData
+	if err := json.Unmarshal(raw, &restored); err != nil {
+		t.Fatal(err)
+	}
+	// The destination already owns #1. Both that link and its reading must survive.
+	report(dest, 1, 10, "a", "up", 70)
+	types := []string{"nodes", "inbounds"}
+	result, err := dest.Import(&restored, types)
+	if err != nil || result.SubscriptionsImported != 2 || result.SubscriptionsRebased != 0 {
+		t.Fatal("restore", result, err)
+	}
+	sub, err := dest.GetSubscriptionByToken(restored.Inbounds.Subscriptions[0].Token)
+	if err != nil || sub == nil || sub.ID == 1 {
+		t.Fatal("missing remapped subscription", err)
+	}
+	report(dest, sub.ID, 10, "a", "up", 110)
+	report(dest, sub.ID, 10, "a", "up", 110)
+	report(dest, sub.ID, 10, "a", "down", 18)
+	check(dest, sub.ID, 110, 18)
+	report(dest, 1, 10, "a", "up", 80)
+	check(dest, 1, 80, 0)
+	report(dest, empty.ID, 10, "a", "up", 7)
+	check(dest, empty.ID, 7, 0)
+	report(dest, sub.ID, 10, "b", "up", 10)
+	report(dest, sub.ID, 11, "b", "up", 6)
+	check(dest, sub.ID, 126, 18)
+
+	report(source, 1, 10, "a", "up", 110)
+	partial, err := source.ExportPartial([]string{"inbounds"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	report(source, 1, 10, "a", "up", 140)
+	if _, err := source.Import(partial, []string{"inbounds"}); err != nil {
+		t.Fatal(err)
+	}
+	report(source, 1, 10, "a", "up", 150)
+	check(source, 1, 150, 15)
+
+	restored.Inbounds.Subscriptions[0].Counters = nil // Legacy file without readings.
+	result, err = source.Import(&restored, types)
+	if err != nil || result.SubscriptionsRebased != 1 {
+		t.Fatalf("legacy restore: %+v, %v", result, err)
+	}
+	if meters, err := source.SubscriptionMeters(0); err != nil || len(meters) != 0 {
+		t.Fatal("pending readings must not count as reports", err)
+	}
+	report(source, 1, 10, "a", "up", 170)
+	report(source, 1, 10, "a", "down", 60)
+	check(source, 1, 100, 15)
+	report(source, 1, 10, "a", "up", 175)
+	report(source, 1, 10, "a", "down", 62)
+	check(source, 1, 105, 17)
+	partial.Inbounds.Subscriptions[0].Counters[0].Bytes = -1
+	if _, err := source.Import(partial, []string{"inbounds"}); err == nil {
+		t.Fatal("invalid reading accepted")
+	}
+	report(source, 1, 10, "a", "up", 180)
+	check(source, 1, 110, 17)
 }
 
 func TestSeedDataDefaultAdminUsesBcrypt(t *testing.T) {

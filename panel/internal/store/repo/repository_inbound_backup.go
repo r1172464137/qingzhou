@@ -107,13 +107,28 @@ func (r *Repository) exportInbounds() (*model.InboundsBackup, error) {
 	if err := r.db.Order("id ASC").Find(&subs).Error; err != nil {
 		return nil, err
 	}
+	var readings []model.SubscriptionCounter
+	if err := r.db.Order("subscription_id, node_id, direction").Find(&readings).Error; err != nil {
+		return nil, err
+	}
+	bySubscription := make(map[int64][]model.SubscriptionCounterBackup)
+	for _, c := range readings {
+		bySubscription[c.SubscriptionID] = append(bySubscription[c.SubscriptionID], model.SubscriptionCounterBackup{
+			NodeID: c.NodeID, Direction: c.Direction, Epoch: c.Epoch, Bytes: c.Bytes, UpdatedTime: c.UpdatedTime,
+		})
+	}
 	for _, sub := range subs {
+		counters := bySubscription[sub.ID]
+		if counters == nil {
+			counters = []model.SubscriptionCounterBackup{}
+		}
 		out.Subscriptions = append(out.Subscriptions, model.SubscriptionBackup{
 			ID: sub.ID, Name: sub.Name, Kind: sub.Kind, Token: sub.Token, UUID: sub.UUID, Password: sub.Password,
 			SourceAll: sub.SourceAll, InboundIDs: sub.InboundIDs, SourceIDs: sub.SourceIDs, GroupIDs: sub.GroupIDs, Options: sub.Options, ExpireTime: sub.ExpireTime,
 			Enabled: sub.Enabled, Remark: sub.Remark, Inx: sub.Inx, CreatedTime: sub.CreatedTime,
 			UploadBytes: sub.UploadBytes, DownloadBytes: sub.DownloadBytes, TrafficLimit: sub.TrafficLimit,
 			ResetDay: sub.ResetDay, TrafficResetTime: sub.TrafficResetTime, TrafficSince: sub.TrafficSince, UserID: sub.UserID, MemberSince: sub.MemberSince,
+			Counters: counters,
 		})
 	}
 	return out, nil
@@ -122,7 +137,7 @@ func (r *Repository) exportInbounds() (*model.InboundsBackup, error) {
 // importInbounds upserts kernels, inbounds and relay links by id. Kernels
 // come back as pending with no applied config, so the panel pushes them to
 // the nodes again (and installs the kernel where it is missing).
-func importInbounds(tx *gorm.DB, backup *model.BackupData, now int64) (int, error) {
+func importInbounds(tx *gorm.DB, backup *model.BackupData, now int64, result *model.ImportResult) (int, error) {
 	b := backup.Inbounds
 	var members []model.User
 	if err := tx.Select("id", "user", "created_time", "status", "role_id").Where("role_id IN ?", []int{0, auth.RoleMember}).Find(&members).Error; err != nil {
@@ -351,6 +366,28 @@ func importInbounds(tx *gorm.DB, backup *model.BackupData, now int64) (int, erro
 		seenTokens[sb.Token] = true
 		lastID = max(lastID, sb.ID)
 	}
+	var legacyCounters []model.SubscriptionCounterBackup
+	if slices.ContainsFunc(subs, func(s model.SubscriptionBackup) bool { return s.Counters == nil }) {
+		var ids []int64
+		if err := tx.Model(&model.Node{}).Pluck("id", &ids).Error; err != nil {
+			return 0, err
+		}
+		for _, n := range backup.Nodes {
+			ids = append(ids, n.ID)
+		}
+		for _, k := range b.Kernels {
+			ids = append(ids, k.NodeID)
+		}
+		slices.Sort(ids)
+		for _, id := range slices.Compact(ids) {
+			if id <= 0 {
+				continue
+			}
+			legacyCounters = append(legacyCounters,
+				model.SubscriptionCounterBackup{NodeID: id, Direction: "up"},
+				model.SubscriptionCounterBackup{NodeID: id, Direction: "down"})
+		}
+	}
 	for _, sb := range subs {
 		if sb.Token == "" {
 			continue
@@ -394,6 +431,16 @@ func importInbounds(tx *gorm.DB, backup *model.BackupData, now int64) (int, erro
 				return 0, fmt.Errorf("订阅「%s」的链接已换发，不能用旧链接覆盖本地记录", item.Name)
 			}
 		}
+		if res.RowsAffected > 0 {
+			if existing.UserID != item.UserID {
+				return 0, fmt.Errorf("订阅「%s」的链接已有不同归属，请先解除分配并换发链接", item.Name)
+			}
+			item.ID = existing.ID
+			item.MemberSince = max(item.MemberSince, existing.MemberSince)
+			if err := tx.Save(&item).Error; err != nil {
+				return 0, err
+			}
+		}
 		if res.RowsAffected == 0 {
 			if item.ID == 0 {
 				lastID++
@@ -402,14 +449,30 @@ func importInbounds(tx *gorm.DB, backup *model.BackupData, now int64) (int, erro
 			if err := tx.Create(&item).Error; err != nil {
 				return 0, err
 			}
+		}
+		result.SubscriptionsImported++
+		// Use the resolved local ID. A collision can move the incoming link to another row.
+		if err := tx.Where("subscription_id = ?", item.ID).Delete(&model.SubscriptionCounter{}).Error; err != nil {
+			return 0, err
+		}
+		if sb.Counters == nil {
+			sb.Counters = legacyCounters
+			result.SubscriptionsRebased++
+		}
+		rows := make([]model.SubscriptionCounter, 0, len(sb.Counters))
+		for _, c := range sb.Counters {
+			if c.NodeID <= 0 || (c.Direction != "up" && c.Direction != "down") || c.Bytes < 0 || len(c.Epoch) > 32 || c.UpdatedTime < 0 {
+				return 0, fmt.Errorf("订阅「%s」的流量读数无效", item.Name)
+			}
+			rows = append(rows, model.SubscriptionCounter{
+				SubscriptionID: item.ID, NodeID: c.NodeID, Direction: c.Direction,
+				Epoch: c.Epoch, Bytes: c.Bytes, UpdatedTime: c.UpdatedTime,
+			})
+		}
+		if len(rows) == 0 {
 			continue
 		}
-		if existing.UserID != item.UserID {
-			return 0, fmt.Errorf("订阅「%s」的链接已有不同归属，请先解除分配并换发链接", item.Name)
-		}
-		item.ID = existing.ID
-		item.MemberSince = max(item.MemberSince, existing.MemberSince)
-		if err := tx.Save(&item).Error; err != nil {
+		if err := tx.CreateInBatches(rows, 100).Error; err != nil {
 			return 0, err
 		}
 	}

@@ -591,7 +591,7 @@ func (r *Repository) Import(backup *model.BackupData, types []string) (*model.Im
 			result.ConfigsImported = count
 		}
 		if typeSet["inbounds"] && backup.Inbounds != nil {
-			count, err := importInbounds(tx, backup, now)
+			count, err := importInbounds(tx, backup, now, result)
 			if err != nil {
 				return fmt.Errorf("import inbounds failed: %w", err)
 			}

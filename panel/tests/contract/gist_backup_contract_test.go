@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"go-backend/internal/auth"
+	"go-backend/internal/store/repo"
 )
 
 // fakeGist is a GitHub Gist API holding one gist and its revisions.
@@ -107,6 +108,11 @@ func TestGistBackupContract(t *testing.T) {
 	defer srv.Close()
 	t.Setenv("QINGZHOU_GIST_API_BASE", srv.URL)
 	nodeID := seedKernelNode(t, r, "gistnode")
+	samples := []repo.SubscriptionCounterSample{{SubscriptionID: 1, Direction: "up", Bytes: 120}}
+	now := time.Now().UnixMilli()
+	if err := r.ApplySubscriptionCounterSamples(nodeID, "a", samples, now); err != nil {
+		t.Fatal(err)
+	}
 
 	// Nothing set up yet.
 	if res := post("/api/v1/backup/gist/upload", `{}`); !strings.Contains(fmt.Sprint(res["error"]), "令牌") {
@@ -133,6 +139,9 @@ func TestGistBackupContract(t *testing.T) {
 		t.Fatalf("status after upload: %v", st)
 	}
 	// Unchanged: no new revision.
+	if err := r.ApplySubscriptionCounterSamples(nodeID, "a", samples, now+60000); err != nil {
+		t.Fatal(err)
+	}
 	if up := post("/api/v1/backup/gist/upload", `{}`); up["result"].(map[string]interface{})["uploaded"] != false || fake.patched != 0 {
 		t.Fatalf("unchanged backup must be skipped: %v", up)
 	}
@@ -186,6 +195,13 @@ func TestGistBackupContract(t *testing.T) {
 	}
 	if n := mustQueryInt(t, r, `SELECT COUNT(*) FROM node WHERE name = 'gistnode'`); n != 1 {
 		t.Fatalf("node restored: %d", n)
+	}
+	samples[0].Bytes = 140
+	if err := r.ApplySubscriptionCounterSamples(nodeID, "a", samples, now+120000); err != nil {
+		t.Fatal(err)
+	}
+	if used := mustQueryInt(t, r, `SELECT upload_bytes FROM subscription WHERE id = 1`); used != 140 {
+		t.Fatalf("Gist restore lost the last reading: %d", used)
 	}
 	// Restoring users signs the admin out, as importing a file does.
 	time.Sleep(1100 * time.Millisecond)

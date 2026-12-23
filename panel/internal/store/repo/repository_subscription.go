@@ -414,6 +414,10 @@ func (r *Repository) ApplySubscriptionCounterSamples(nodeID int64, epoch string,
 				}
 				delta = s.Bytes - old.Bytes
 			}
+			// Old backups have no reading. The first sample establishes a baseline only.
+			if seen && old.UpdatedTime == 0 {
+				delta = 0
+			}
 			if delta > 0 {
 				if s.Direction == "up" {
 					up[s.SubscriptionID] += delta
@@ -539,6 +543,6 @@ func (r *Repository) SubscriptionMeters(from int64) ([]model.SubscriptionCounter
 	var rows []model.SubscriptionCounter
 	err := r.db.Model(&model.SubscriptionCounter{}).
 		Select("subscription_id, node_id, MAX(updated_time) AS updated_time").
-		Where("updated_time >= ?", from).Group("subscription_id, node_id").Scan(&rows).Error
+		Where("updated_time > 0 AND updated_time >= ?", from).Group("subscription_id, node_id").Scan(&rows).Error
 	return rows, err
 }
