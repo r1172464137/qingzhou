@@ -7,6 +7,7 @@ import (
 	"github.com/go-gost/x/config"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -90,6 +91,21 @@ func TestPostJSONWithFallbackUsesHTTPAfterHTTPSFailure(t *testing.T) {
 	}
 	if !strings.HasPrefix(calls[0], "https://") || !strings.HasPrefix(calls[1], "http://") {
 		t.Fatalf("unexpected call order: %#v", calls)
+	}
+}
+
+func TestReportErrorsExcludeCredentials(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, r.URL.RequestURI())
+	}))
+	defer server.Close()
+	target := server.URL + "/flow/config?secret=report-private"
+	for i := 0; i < 2; i++ {
+		_, err := postJSONWithFallback(context.Background(), []string{target}, nil, "test", time.Second, nil)
+		if err == nil || strings.Contains(err.Error(), "report-private") || !strings.Contains(err.Error(), "/flow/config") {
+			t.Fatal("expected a report error containing only the public endpoint")
+		}
+		server.Close()
 	}
 }
 

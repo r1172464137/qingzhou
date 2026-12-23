@@ -496,7 +496,7 @@ func dialWebSocketWithFallback(dialer *websocket.Dialer, candidates []string) (*
 func sanitizeWebSocketURL(rawURL string) string {
 	u, err := url.Parse(rawURL)
 	if err != nil {
-		return rawURL
+		return "地址无效"
 	}
 
 	q := u.Query()
@@ -512,23 +512,9 @@ func formatWebSocketDialError(err error, resp *http.Response) string {
 		return ""
 	}
 	if resp == nil {
-		return err.Error()
+		return fmt.Sprintf("连接失败 (%T)", err)
 	}
-
-	msg := fmt.Sprintf("%s (HTTP %s)", err, resp.Status)
-	if resp.Body == nil {
-		return msg
-	}
-
-	body, readErr := io.ReadAll(io.LimitReader(resp.Body, 256))
-	if readErr != nil {
-		return msg
-	}
-	bodyText := strings.TrimSpace(string(body))
-	if bodyText == "" {
-		return msg
-	}
-	return fmt.Sprintf("%s, body=%q", msg, bodyText)
+	return fmt.Sprintf("HTTP %d %s", resp.StatusCode, http.StatusText(resp.StatusCode))
 }
 
 // handleConnection 处理WebSocket连接

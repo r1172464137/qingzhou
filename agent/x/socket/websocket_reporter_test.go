@@ -152,16 +152,16 @@ func TestNewWebSocketReporterUsesReducedMetricInterval(t *testing.T) {
 func TestFormatWebSocketDialErrorIncludesHTTPStatus(t *testing.T) {
 	err := errors.New("websocket: bad handshake")
 	resp := &http.Response{
-		Status: "403 Forbidden",
-		Body:   io.NopCloser(strings.NewReader("forbidden")),
+		StatusCode: http.StatusForbidden,
+		Body:       io.NopCloser(strings.NewReader("secret=echoed")),
 	}
 
 	msg := formatWebSocketDialError(err, resp)
 	if !strings.Contains(msg, "HTTP 403 Forbidden") {
 		t.Fatalf("expected status in message, got %s", msg)
 	}
-	if !strings.Contains(msg, "forbidden") {
-		t.Fatalf("expected response body in message, got %s", msg)
+	if strings.Contains(msg, "echoed") {
+		t.Fatal("the server can echo credentials in a handshake response")
 	}
 }
 
