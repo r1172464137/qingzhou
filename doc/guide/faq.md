@@ -4,9 +4,19 @@
 
 ## 面板
 
-### WHMCS 等集成登录提示“验证码校验失败”？
+### 登录时提示验证码校验失败？
 
-启用登录验证码并配置完整的 Cloudflare Turnstile 密钥后，所有密码登录都必须提交有效的 `captchaId`，包括 WHMCS 等集成。`X-QINGZHOU-API-Client` 是客户端可自行填写的请求头，不再提供验证码豁免。依赖旧豁免的集成需要适配验证码流程；验证码令牌只能使用一次。
+启用 Cloudflare Turnstile 后，每次密码登录都要提交这次验证的 `captchaId`。令牌只能用一次，验证过期请刷新登录页。
+
+### 订阅链接变短了，原来的还能用吗？
+
+能。新链接采用 `/s/令牌`，原来的 `/api/v1/open_api/sub/令牌` 仍可刷新。换发后两种格式的旧链接一起失效。链接本身可用于读取订阅，请勿公开。青舟会在自己的访问日志中隐藏令牌，另行配置的反向代理和日志服务也需要单独设置。
+
+### 旧用量查询返回 405 怎么办？ {#usage-query}
+
+将 `/api/v1/open_api/sub_store` 改用 HTTPS POST，设置 `Content-Type: application/json`，在正文提交 `{"user":"账号","pwd":"密码","tunnel":"-1"}`。用量仍在响应头 `subscription-userinfo` 中。禁用管理员密码登录后，管理员密码不能用于该查询。
+
+旧工具暂时只能发 GET 时，可在面板进程设置 `QINGZHOU_LEGACY_USAGE_GET=1` 并重启。旧方式的密码会进入网址，迁移后请移除此设置。
 
 ### 安装脚本提示 "Docker command not found"？
 请确保您的系统已安装 Docker 和 Docker Compose。
