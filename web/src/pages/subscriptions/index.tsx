@@ -846,7 +846,7 @@ function Editor({
         {page === "rules" && (
           <div className="space-y-4">
             <Section
-              hint="仅影响客户端收到的配置。服务器分流请前往策略管理。"
+              hint="仅影响客户端收到的配置。成员的分流策略在「策略管理」中设置。"
               title="订阅模板"
             >
               {templates.length === 0 ? (
@@ -899,7 +899,7 @@ function Editor({
               )}
             </Section>
             <Section
-              hint={`给 mihomo、sing-box（1.12 及以上）、Surge、Shadowrocket、Loon、Quantumult X 加上分流规则；后三个会改为下发完整配置。Stash 和通用链接只有节点${
+              hint={`给 mihomo、sing-box（1.12 及以上）、Surge、Shadowrocket、Loon、Quantumult X 添加客户端规则，后三个会收到完整配置。Stash 和通用链接只有节点${
                 templateOn
                   ? `。${TEMPLATE_SLOTS.filter(([k]) => picked[k])
                       .map(([, l]) => l)
@@ -925,7 +925,7 @@ function Editor({
                 disabled={o.rules}
                 hint={
                   o.rules
-                    ? "开启分流后已自动包含，无需单独打开"
+                    ? "启用客户端规则后自动包含"
                     : "mihomo / sing-box / Surge 里每个地区一个自动测速组"
                 }
                 id="sub-groups"
@@ -2039,7 +2039,7 @@ export default function SubscriptionPage({
                             ，右侧按钮复制该客户端的链接
                           </span>
                           {detail.options.rules &&
-                            "；已开分流：Shadowrocket、Loon、Quantumult X 导入完整配置，会替换 App 原来的配置"}
+                            "。已启用客户端规则，Shadowrocket、Loon、Quantumult X 会用完整配置替换原配置"}
                         </p>
                         {detail.sharedIds.length > 0 && (
                           <p className="text-warning">

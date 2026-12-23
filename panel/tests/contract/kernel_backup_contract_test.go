@@ -45,7 +45,7 @@ func TestInboundBackupRoundTripContract(t *testing.T) {
 		t.Fatalf("export must carry kernels, inbounds (imported too) and relays: %v", backup["inbounds"])
 	}
 
-	if groups, _ := section["nodeGroups"].([]interface{}); len(groups) < 2 { // 我的订阅's group and 东京组
+	if groups, _ := section["nodeGroups"].([]interface{}); len(groups) < 2 { // 默认订阅's group and 东京组
 		t.Fatalf("export must carry node groups: %v", section["nodeGroups"])
 	}
 	for _, table := range []string{"node_inbound_relay", "node_inbound", "node_kernel", "node_group"} {

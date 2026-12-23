@@ -56,7 +56,7 @@ func TestKernelPayloadCarriesActiveShareSubscriptions(t *testing.T) {
 		t.Fatalf("active share subscription must be in the config, own ones not: %s", c)
 	}
 	k, _ := r.GetNodeKernel(kernelID)
-	// The default subscription ("我的订阅", own credentials too) and s are
+	// The default subscription ("默认订阅", own credentials too) and s are
 	// counted; a leftover owner-credential row is not.
 	if payload, _, _ := h.buildKernelApplyPayload(k); !containsInt64(payload["userMarks"].([]int64), s.ID) ||
 		containsInt64(payload["userMarks"].([]int64), own.ID) {

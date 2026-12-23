@@ -57,7 +57,7 @@ func TestLegacySubscriptionBecomesItsOwnNodeGroup(t *testing.T) {
 	if err := r.GroupLegacySubscriptions(); err != nil {
 		t.Fatal(err)
 	}
-	if groups, _ := r.ListNodeGroups(); len(groups) != 2 { // 我的订阅's group and this one
+	if groups, _ := r.ListNodeGroups(); len(groups) != 2 { // 默认订阅's group and this one
 		t.Fatalf("groups: %d", len(groups))
 	}
 }

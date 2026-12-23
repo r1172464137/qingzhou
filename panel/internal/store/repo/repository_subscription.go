@@ -39,12 +39,12 @@ func subscriptionCredentials() (string, string) {
 	return h[0:8] + "-" + h[8:12] + "-" + h[12:16] + "-" + h[16:20] + "-" + h[20:32], randomToken()
 }
 
-// newDefaultSubscription is "我的订阅", with its own credentials like every
+// newDefaultSubscription is "默认订阅", with its own credentials like every
 // subscription.
 func newDefaultSubscription(token, options string, now int64) model.Subscription {
 	id, pw := subscriptionCredentials()
 	return model.Subscription{
-		Name: "我的订阅", Kind: model.SubscriptionShare, Token: token, UUID: id, Password: pw, SourceAll: 1,
+		Name: "默认订阅", Kind: model.SubscriptionShare, Token: token, UUID: id, Password: pw, SourceAll: 1,
 		Options: options, Enabled: 1, CreatedTime: now, UpdatedTime: now, TrafficSince: now,
 	}
 }

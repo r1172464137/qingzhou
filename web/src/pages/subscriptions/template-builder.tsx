@@ -850,7 +850,7 @@ export function TemplateRulePreview({
   return (
     <div className="overflow-hidden rounded-xl border border-divider">
       <div className="flex justify-between gap-2 bg-default-100/60 px-3 py-2 text-xs font-medium">
-        <span>分流规则（从上往下匹配）</span>
+        <span>客户端规则（从上往下匹配）</span>
         <span>去向</span>
       </div>
       {value.rules.map((r, i) => {
