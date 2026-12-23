@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"panel/internal/http/response"
+	"go-backend/internal/http/response"
 )
 
 const nodeTuneTimeout = 30 * time.Second
