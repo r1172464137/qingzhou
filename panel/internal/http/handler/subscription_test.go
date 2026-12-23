@@ -151,6 +151,22 @@ func TestFirstReportAfterMonthlyReset(t *testing.T) {
 	if err != nil || len(rows) != 1 || rows[0].UploadBytes != 15 {
 		t.Fatalf("history: %+v, err %v", rows, err)
 	}
+
+	got.TrafficLimit = 10
+	if err := r.SaveSubscription(got); err != nil {
+		t.Fatal(err)
+	}
+	h.syncSubscriptions(start.Add(time.Minute))
+	got, err = r.GetSubscription(s.ID)
+	if err != nil || got.AppliedActive != 0 || !subOverQuota(got) {
+		t.Fatalf("quota exceeded: %+v, err %v", got, err)
+	}
+	next := start.AddDate(0, 1, 0)
+	h.syncSubscriptions(next)
+	got, err = r.GetSubscription(s.ID)
+	if err != nil || got.AppliedActive != 1 || subUsed(got) != 0 || got.TrafficSince != next.UnixMilli() {
+		t.Fatalf("first check must restore access without a new report: %+v, err %v", got, err)
+	}
 }
 
 func TestMonthlyReset(t *testing.T) {
