@@ -45,7 +45,7 @@ var contentTypes = map[string]string{
 
 const notBuilt = `<!doctype html><meta charset="utf-8"><title>状态页</title>
 <p style="font:14px system-ui;padding:2em">这个面板构建时没有包含默认状态页主题。
-开发环境请在 go-backend 目录运行 <code>make status-theme</code> 后重新构建。</p>`
+开发环境请在 <code>panel/</code> 目录运行 <code>make status-theme</code> 后重新构建。</p>`
 
 // Serve answers a request under BasePath from fsys. A path naming no file
 // gets index.html when it looks like a route (no extension), so the theme

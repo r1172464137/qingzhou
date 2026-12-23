@@ -35,7 +35,7 @@ func main() {
 	if generated {
 		log.Printf("JWT_SECRET is empty; generated one and saved it next to the database")
 	}
-	log.Printf("starting go-backend on %s (db=%s)", cfg.Addr, cfg.DBPath)
+	log.Printf("starting Qingzhou %s on %s (db=%s)", config.Version, cfg.Addr, cfg.DBPath)
 
 	a, err := app.New(cfg)
 	if err != nil {
