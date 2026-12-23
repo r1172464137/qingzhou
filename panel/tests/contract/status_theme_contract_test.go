@@ -14,6 +14,27 @@ func TestStatusThemeRoutesAuth(t *testing.T) {
 	const secret = "status-theme-contract-secret"
 	router, _ := setupContractRouter(t, secret)
 
+	token, err := auth.GenerateToken(1, "admin_user", 0, secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	setEnabled := func(value string) {
+		out := passkeyPost(t, router, "/api/v1/config/update-single", token, map[string]string{"name": "status_page_enabled", "value": value})
+		if out.Code != 0 {
+			t.Fatal(out.Msg)
+		}
+	}
+	checkDisabled := func() {
+		for _, path := range []string{"/status", "/status/", "/status/node/1", "/status/assets/app.js"} {
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+			if rec.Code != http.StatusNotFound {
+				t.Fatalf("disabled %s: status %d", path, rec.Code)
+			}
+		}
+	}
+	checkDisabled()
+	setEnabled("true")
 	for _, path := range []string{"/status", "/status/", "/status/node/1"} {
 		rec := httptest.NewRecorder()
 		router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
@@ -42,10 +63,8 @@ func TestStatusThemeRoutesAuth(t *testing.T) {
 		}
 	}
 
-	token, err := auth.GenerateToken(1, "admin_user", 0, secret)
-	if err != nil {
-		t.Fatal(err)
-	}
+	setEnabled("false")
+	checkDisabled()
 	out := passkeyPost(t, router, "/api/v1/status-theme/list", token, map[string]string{})
 	if out.Code != 0 {
 		t.Fatalf("list as admin: code %d %s", out.Code, out.Msg)

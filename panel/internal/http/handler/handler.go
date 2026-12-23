@@ -942,6 +942,7 @@ func (h *Handler) updateConfigs(w http.ResponseWriter, r *http.Request) {
 			response.WriteJSON(w, response.Err(-2, err.Error()))
 			return
 		}
+		h.onStatusConfigChanged(key)
 		h.notifyTunnelQualityConfigChanged(key)
 		h.onLatencyConfigChanged(key, prevPool)
 	}
@@ -994,6 +995,7 @@ func (h *Handler) updateSingleConfig(w http.ResponseWriter, r *http.Request) {
 		response.WriteJSON(w, response.Err(-2, err.Error()))
 		return
 	}
+	h.onStatusConfigChanged(name)
 	h.notifyTunnelQualityConfigChanged(name)
 	h.onLatencyConfigChanged(name, prevPool)
 

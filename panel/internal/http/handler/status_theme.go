@@ -77,10 +77,13 @@ func (h *Handler) setSelectedStatusTheme(short string) error {
 	return nil
 }
 
-// serveStatusTheme serves the chosen theme at /status/. The page is served
-// whether or not the status page is on: the theme asks the public API,
-// which answers that it is off.
 func (h *Handler) serveStatusTheme(w http.ResponseWriter, r *http.Request) {
+	gate, err := h.statusHistoryGate(time.Now())
+	if err != nil || !gate.enabled {
+		w.Header().Set("Cache-Control", "no-store")
+		http.NotFound(w, r)
+		return
+	}
 	fsys, _, done := h.statusThemes.Open(h.selectedStatusTheme())
 	defer done()
 	statustheme.Serve(w, r, fsys)

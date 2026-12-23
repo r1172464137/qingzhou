@@ -33,7 +33,7 @@ check_panel() (
   curl -fsS "$url/" | cmp - "$tmp/web/index.html"
   curl -fsS "$url/dashboard" | cmp - "$tmp/web/index.html"
   curl -fsS "$url/manifest.webmanifest" | cmp - "$tmp/web/manifest.webmanifest"
-  curl -fsS "$url/status/" | grep -q '/status/assets/'
+  bash "$dist/../.github/scripts/check-status.sh" "$url"
   curl -fsS "$url/api/v1/member/list" | grep -q '"code":401'
   curl -fsS "$url/sw.js" | cmp - "$tmp/web/sw.js"
   asset=$(grep -oE '/assets/[^"]+\.js' "$tmp/web/index.html" | head -1)

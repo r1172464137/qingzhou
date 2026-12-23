@@ -264,6 +264,20 @@ func (h *Handler) publicStatus(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(raw)
 }
 
+func (h *Handler) onStatusConfigChanged(key string) {
+	if !strings.HasPrefix(key, "status_page_") {
+		return
+	}
+	h.statusCache.mu.Lock()
+	h.statusCache.raw = nil
+	h.statusCache.mu.Unlock()
+
+	h.statusHistory.mu.Lock()
+	h.statusHistory.gate = statusGate{}
+	h.statusHistory.entries = nil
+	h.statusHistory.mu.Unlock()
+}
+
 // statusPageResponse returns the encoded response, rebuilt at most once per
 // statusCacheMaxAge however many requests arrive. While the page is off the
 // response says so and holds no data.

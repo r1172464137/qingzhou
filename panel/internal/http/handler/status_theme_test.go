@@ -84,6 +84,7 @@ func uploadTheme(t *testing.T, h *Handler, pkg []byte) (int, string) {
 
 func TestStatusThemeUploadSelectServeDelete(t *testing.T) {
 	h := themeHandler(t)
+	seedConfigValue(t, h.repo, statusPageEnabledKey, "true")
 
 	if code, msg := uploadTheme(t, h, themePackage(t, "neon", "1.0.0", "<p>neon</p>")); code != 0 {
 		t.Fatalf("upload: %d %s", code, msg)

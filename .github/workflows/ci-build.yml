@@ -130,17 +130,7 @@ jobs:
             curl -fsS http://127.0.0.1:6365/flow/test >/dev/null 2>&1 && break
             sleep 1
           done
-          code=$(curl -sS -o status.html -w '%{http_code}' http://127.0.0.1:6365/status/)
-          page=$(cat status.html)
-          if [ "$code" != "200" ] || printf '%s' "$page" | grep -q 'make status-theme'; then
-            echo "/status/ answered $code: the built-in theme is missing from the image"; exit 1
-          fi
-          asset=$(printf '%s' "$page" | grep -oE '/status/assets/[^"]+\.js' | head -1)
-          if [ -z "$asset" ]; then
-            echo "/status/ is not the built theme:"; printf '%s\n' "$page"; exit 1
-          fi
-          curl -fsS -o /dev/null "http://127.0.0.1:6365$asset"
-          echo "ok: /status/ serves the built-in theme ($asset)"
+          bash .github/scripts/check-status.sh http://127.0.0.1:6365
           curl -fsS http://127.0.0.1:6365/ > panel.html
           curl -fsS http://127.0.0.1:6365/dashboard | cmp - panel.html
           panel_asset=$(grep -oE '/assets/[^"]+\.js' panel.html | head -1)
