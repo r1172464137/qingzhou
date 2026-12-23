@@ -45,8 +45,8 @@ POST /user/updatePassword       原接口
 
 ## 管理界面与个人页
 
-- [x] 在 `web/src/pages/subscription.tsx` 增加成员标签，`pages/subscription/members.tsx` 使用 `api/members.ts` 调用账号接口。展示归属、停用影响、共用凭据限制和下发失败。更改后重新读取列表。
-- [x] 在 `src/App.tsx` 分流，恢复 `src/pages/my-subscriptions.tsx`、`src/api/index.ts` 和 `pages/subscription/traffic-stats.tsx` 的个人视图。角色 2 只能进入个人页与修改密码页。
+- [x] 在 `web/src/pages/subscriptions/index.tsx` 增加成员标签，`pages/users/index.tsx` 使用 `api/members.ts` 调用账号接口。展示归属、停用影响、共用凭据限制和下发失败。更改后重新读取列表。
+- [x] 在 `src/App.tsx` 分流，恢复 `src/pages/subscriptions/my-subscriptions.tsx`、`src/api/index.ts` 和 `pages/subscriptions/traffic-stats.tsx` 的个人视图。角色 2 只能进入个人页与修改密码页。
 
 ```tsx
 if (!isAdmin() && pathname !== "/my-subscriptions" && pathname !== "/change-password") {
@@ -61,7 +61,7 @@ if (!isAdmin() && pathname !== "/my-subscriptions" && pathname !== "/change-pass
 - [x] 在 `internal/kernel/split_test.go` 验证 Xray 与 sing-box 的成员默认出口、分流优先级、无 mark 模式及其他成员继承。运行 `go test ./internal/kernel -run TestMemberRouting`。
 - [x] 在 `internal/kernel/split.go` 与 `internal/http/handler/kernel.go` 根据订阅身份生成成员专用规则，复用原有的匹配、出站和计数逻辑。
 - [x] 在 `internal/store/model/model.go`、`internal/store/repo/repository.go`、`repository_route_policy.go` 和 `repository_inbound_backup.go` 持久化并备份路由。通过 `internal/http/handler/route_policy.go` 的三个 POST 接口校验成员与出口，重新下发受影响的内核。测试保存、修改、取消、删除和路由生成。
-- [x] 在 `src/pages/subscription/routing-policies.tsx` 复用 SplitRulesEditor 和 TargetPicker，验证成员选择和出口选择。
+- [x] 在 `src/pages/policies/index.tsx` 复用 SplitRulesEditor 和 TargetPicker，验证成员选择和出口选择。
 
 ```ts
 type RoutePolicy = {id: number; name: string; outboundId: number; splitRules: SplitRule[]; memberIds: number[]}

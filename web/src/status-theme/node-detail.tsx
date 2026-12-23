@@ -42,7 +42,7 @@ import {
 
 import { Spinner } from "@/shadcn-bridge/heroui/spinner";
 import { useBrandValue } from "@/config/site";
-import { formatUptime } from "@/pages/node/format";
+import { formatUptime } from "@/pages/servers/format";
 
 const RANGES: Array<{ key: PublicStatusRange; label: string }> = [
   { key: "1h", label: "1 小时" },

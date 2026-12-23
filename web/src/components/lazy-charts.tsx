@@ -49,18 +49,18 @@ export function LatencyTrendModal(
 }
 
 export const MonitorView = lazyNamed(
-  () => import("@/pages/node/monitor-view").then((m) => m.MonitorView),
+  () => import("@/pages/servers/monitor-view").then((m) => m.MonitorView),
   loading,
 );
 
 export const TunnelMonitorView = lazyNamed(
   () =>
-    import("@/pages/node/tunnel-monitor-view").then((m) => m.TunnelMonitorView),
+    import("@/pages/servers/tunnel-monitor-view").then((m) => m.TunnelMonitorView),
   loading,
 );
 
 export const SubTrafficStats = lazyNamed(
   () =>
-    import("@/pages/subscription/traffic-stats").then((m) => m.SubTrafficStats),
+    import("@/pages/subscriptions/traffic-stats").then((m) => m.SubTrafficStats),
   loading,
 );

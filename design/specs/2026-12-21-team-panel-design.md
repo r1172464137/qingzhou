@@ -153,7 +153,7 @@
 | 顺序 | 主要文件或目录 | 交付与规模估计 |
 | --- | --- | --- |
 | 导航与原版页面归位 | `web/src/App.tsx`、`layouts/admin.tsx`、`layouts/h5.tsx`、`pages/` 中的仪表盘、服务器、节点和订阅入口 | 七项导航、旧链接、设置和手机布局。约 7–11 个文件，400–750 行 |
-| 账号、订阅与统计 | `web/src/pages/subscription/`、`pages/my-subscriptions`、前端 API，`panel/internal/http/handler/` 的成员与订阅相关文件及 `internal/store/` 的模型、仓储、备份 | 两个管理入口共用订阅操作，管理员自用、转交与明细边界。新增一次获取全表的统计接口，复用原有时间区间算法。约 15–22 个文件，1,100–1,900 行 |
+| 账号、订阅与统计 | `web/src/pages/subscriptions/`、`pages/subscriptions/my-subscriptions`、前端 API，`panel/internal/http/handler/` 的成员与订阅相关文件及 `internal/store/` 的模型、仓储、备份 | 两个管理入口共用订阅操作，管理员自用、转交与明细边界。新增一次获取全表的统计接口，复用原有时间区间算法。约 15–22 个文件，1,100–1,900 行 |
 | 分流与联动 | `panel/internal/kernel/split.go`、两套渲染逻辑，`handler/` 下的 `route_policy.go`、`kernel_chain.go`、`kernel.go`、节点组、远程源、服务器变更与备份入口 | 统一目标、范围与去向，联动检查，保留旧规则和计量。约 12–18 个文件，1,200–2,000 行 |
 | 分类检查与策略界面 | `agent/x/socket/`、`agent/x/kernel/`、面板命令与 `gh_mirror.go`、前端原有 `routing-policies.tsx`、`split-rules.tsx` 及相关页面 | 只读检查、分类输入、规则表、试算、排序、移动端操作。约 12–18 个文件，1,500–2,500 行 |
 | 联调与说明 | 对应模块现有测试、`doc/guide/subscription-users.md`、`doc/guide/subscription.md` | 验证存量升级、两套内核及手机操作，更新使用和 Agent 升级说明。约 3–6 个文件，200–450 行 |

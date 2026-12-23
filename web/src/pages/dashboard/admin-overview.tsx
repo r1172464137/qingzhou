@@ -36,7 +36,7 @@ import {
   useCachedState,
 } from "@/hooks/use-cached-state";
 import { useVisiblePolling } from "@/hooks/use-visible-polling";
-import { kernelStatusText } from "@/pages/inbound/presets";
+import { kernelStatusText } from "@/pages/nodes/presets";
 import { Button } from "@/shadcn-bridge/heroui/button";
 import { getSessionName } from "@/utils/session";
 import { formatTraffic } from "@/utils/traffic";

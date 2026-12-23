@@ -23,26 +23,27 @@ import { ErrorBoundary } from "@/components/error-boundary";
 
 // Pages load on first visit so the login screen does not wait for all of them.
 const ChangePasswordPage = lazy(() => import("@/pages/change-password"));
-const MySubscriptionsPage = lazy(() => import("@/pages/my-subscriptions"));
+const MySubscriptionsPage = lazy(
+  () => import("@/pages/subscriptions/my-subscriptions"),
+);
 // The pages in the main navigation, preloaded once logged in (see
 // preloadPages) so their first visit doesn't wait for the download.
 const loadDashboard = () => import("@/pages/dashboard");
-const loadNodeHub = () => import("@/pages/node-hub");
-const loadInbound = () => import("@/pages/inbound");
-const loadRelay = () => import("@/pages/relay");
-const loadSubscription = () => import("@/pages/subscription");
-const loadPolicy = () => import("@/pages/subscription/routing-policies");
+const loadServers = () => import("@/pages/servers");
+const loadNodes = () => import("@/pages/nodes");
+const loadRelay = () => import("@/pages/nodes/relay");
+const loadSubscription = () => import("@/pages/subscriptions");
+const loadPolicy = () => import("@/pages/policies");
 const loadStatistics = () => import("@/pages/statistics");
 const loadConfig = () => import("@/pages/config");
 
 const DashboardPage = lazy(loadDashboard);
-const MonitorPage = lazy(() => import("@/pages/monitor"));
-const ForwardPage = lazy(() => import("@/pages/forward"));
-const TunnelPage = lazy(() => import("@/pages/tunnel"));
-// 节点 hosts the 内核 tab.
-const NodePage = lazy(loadNodeHub);
+const MonitorPage = lazy(() => import("@/pages/servers/monitor"));
+const ForwardPage = lazy(() => import("@/pages/nodes/forward"));
+const TunnelPage = lazy(() => import("@/pages/nodes/tunnel"));
+const ServersPage = lazy(loadServers);
 const ProfilePage = lazy(() => import("@/pages/profile"));
-const InboundPage = lazy(loadInbound);
+const NodesPage = lazy(loadNodes);
 const RelayPage = lazy(loadRelay);
 const SubscriptionPage = lazy(loadSubscription);
 const PolicyPage = lazy(() =>
@@ -50,7 +51,7 @@ const PolicyPage = lazy(() =>
 );
 const StatisticsPage = lazy(loadStatistics);
 const ConfigPage = lazy(loadConfig);
-const PanelSharingPage = lazy(() => import("@/pages/panel-sharing"));
+const PanelSharingPage = lazy(() => import("@/pages/servers/panel-sharing"));
 const GithubCallbackPage = lazy(() => import("@/pages/github-callback"));
 
 let pagesPreloaded = false;
@@ -74,8 +75,8 @@ function preloadPages() {
     }
     const pages = [
       loadDashboard,
-      loadNodeHub,
-      loadInbound,
+      loadServers,
+      loadNodes,
       loadRelay,
       loadSubscription,
       loadPolicy,
@@ -310,7 +311,7 @@ function App() {
       <Route
         element={
           <ProtectedRoute>
-            <NodePage />
+            <ServersPage />
           </ProtectedRoute>
         }
         path="/node"
@@ -326,7 +327,7 @@ function App() {
       <Route
         element={
           <ProtectedRoute>
-            <InboundPage />
+            <NodesPage />
           </ProtectedRoute>
         }
         path="/inbound"
