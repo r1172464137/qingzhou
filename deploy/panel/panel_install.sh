@@ -863,15 +863,13 @@ update_panel() {
   CURRENT_DB_TYPE=$(get_current_db_type)
   echo "🗄️ 当前数据库类型：$CURRENT_DB_TYPE"
 
-  echo "🔍 获取最新版本号..."
-  LATEST_VERSION=$(resolve_latest_release_tag) || {
-    echo "❌ 无法获取最新版本号，更新终止"
-    return 1
-  }
-  echo "🆕 最新版本：$LATEST_VERSION"
+  # QINGZHOU_VERSION 是当前部署的版本。更新时由 VERSION、发布脚本或最新正式版决定目标。
+  local QINGZHOU_VERSION
+  LATEST_VERSION=$(resolve_version) || return 1
+  echo "🆕 目标版本：$LATEST_VERSION"
   set_compose_urls_by_version "$LATEST_VERSION"
 
-  echo "🔽 下载最新配置文件..."
+  echo "🔽 下载目标版本的配置文件..."
   DOCKER_COMPOSE_URL=$(get_docker_compose_url)
   echo "📡 选择配置文件：$(basename "$DOCKER_COMPOSE_URL")"
   download_panel_update_compose "$DOCKER_COMPOSE_URL" || return 1
@@ -888,7 +886,7 @@ update_panel() {
     return 1
   fi
 
-  echo "⬇️ 拉取最新镜像..."
+  echo "⬇️ 拉取目标版本的镜像..."
   if ! pull_panel_update_images "$CURRENT_DB_TYPE"; then
     rm -f "$UPDATE_COMPOSE_CANDIDATE"
     UPDATE_COMPOSE_CANDIDATE=""

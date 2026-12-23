@@ -489,6 +489,8 @@ test_update_panel_asks_for_proxy_config() (
 
   check_ipv6_support() { return 1; }
 
+  unset VERSION
+  export QINGZHOU_VERSION=0.1.1
   update_panel >/dev/null
 
   assert_equals "1" "$ask_called" "update_panel should ask for proxy config before downloading"
@@ -500,6 +502,14 @@ test_update_panel_asks_for_proxy_config() (
     " resolve validate-current download validate-new backup pull activate start" \
     "$calls" \
     "update_panel should validate, back up, and pull before activating the update"
+
+  PINNED_VERSION=0.2.0-beta.2
+  update_panel >/dev/null
+  assert_equals "https://github.com/${REPO}/releases/download/0.2.0-beta.2/docker-compose-v4.yml" \
+    "$DOCKER_COMPOSEV4_URL" "Release scripts should update to their pinned version"
+  VERSION=0.2.0 update_panel >/dev/null
+  assert_equals "0.2.0" "$LATEST_VERSION" "VERSION should override the pinned release"
+  assert_equals "0.1.1" "$QINGZHOU_VERSION" "updating must not modify the caller's environment"
 )
 
 test_resolve_panel_deployment_uses_container_labels() (
