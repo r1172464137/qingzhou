@@ -257,7 +257,7 @@ jobs:
           path: ./artifacts/
           merge-multiple: true
 
-      - name: 发布下载文件与更新说明 files
+      - name: 准备 Compose 配置和安装脚本
         run: |
           VERSION="${{ needs.check-version.outputs.version }}"
           OWNER="${{ needs.check-version.outputs.image_owner }}"
