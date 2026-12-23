@@ -23,43 +23,46 @@ export default defineConfigWithTheme<DefaultTheme.Config & { release: string }>(
       {
         text: "开始",
         items: [
+          { text: "快速上手", link: "/guide/install" },
+          { text: "开通第一条订阅", link: "/guide/getting-started" },
           { text: "基本概念", link: "/guide/concepts" },
-          { text: "快速上手", link: "/guide/getting-started" },
-          { text: "安装面板", link: "/guide/install" },
-          { text: "安装 agent", link: "/guide/agent" },
-          { text: "升级", link: "/guide/upgrade" },
+          { text: "升级与版本", link: "/guide/upgrade" },
         ],
       },
+      { text: "仪表盘", link: "/guide/dashboard" },
       {
-        text: "节点",
+        text: "服务器管理",
         items: [
+          { text: "接入 Agent", link: "/guide/agent" },
           { text: "内核与协议", link: "/guide/kernels" },
-          { text: "新建入站", link: "/guide/nodes" },
-          { text: "分流与链式出站", link: "/guide/routing" },
-          { text: "导入节点", link: "/guide/import" },
           { text: "延迟与回程", link: "/guide/latency" },
         ],
       },
       {
-        text: "中转与转发",
+        text: "节点管理",
         items: [
+          { text: "新建入站", link: "/guide/nodes" },
+          { text: "导入节点", link: "/guide/import" },
+          { text: "节点分流与链式出站", link: "/guide/routing" },
           { text: "对接中转", link: "/guide/relay" },
           { text: "隧道与转发规则", link: "/guide/forward" },
         ],
       },
+      { text: "策略管理", link: "/guide/policies" },
       {
-        text: "订阅",
+        text: "订阅管理",
         items: [
           { text: "订阅与客户端", link: "/guide/subscription" },
           { text: "节点组与订阅源", link: "/guide/subscription-sources" },
           { text: "筛选、命名与脚本", link: "/guide/subscription-nodes" },
-          { text: "分流规则与链式代理", link: "/guide/subscription-rules" },
+          { text: "客户端规则与链式代理", link: "/guide/subscription-rules" },
           { text: "订阅模板", link: "/guide/subscription-templates" },
-          { text: "成员、订阅与分流", link: "/guide/subscription-users" },
         ],
       },
+      { text: "用户管理", link: "/guide/subscription-users" },
+      { text: "统计", link: "/guide/statistics" },
       {
-        text: "运维",
+        text: "系统设置与账号",
         items: [
           { text: "通知", link: "/guide/notify" },
           { text: "状态页", link: "/guide/status-page" },
@@ -76,7 +79,7 @@ export default defineConfigWithTheme<DefaultTheme.Config & { release: string }>(
         items: [
           { text: "常见问题", link: "/guide/faq" },
           { text: "在线演示", link: "https://r1172464137.github.io/qingzhou/demo/" },
-      { text: "更新日志", link: "/changelog" },
+          { text: "更新日志", link: "/changelog" },
         ],
       },
     ],
