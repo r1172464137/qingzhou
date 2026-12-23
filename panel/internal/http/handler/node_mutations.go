@@ -375,6 +375,16 @@ func (h *Handler) nodeInstall(w http.ResponseWriter, r *http.Request) {
 
 	var cmd string
 	address := processServerAddress(panelAddr)
+	scheme, _, hasScheme := strings.Cut(strings.ToLower(strings.TrimSpace(panelAddr)), "://")
+	if hasScheme {
+		switch scheme {
+		case "https", "wss", "http", "ws":
+			address = scheme + "://" + address
+		default:
+			response.WriteJSON(w, response.ErrDefault("面板后端地址的协议不受支持"))
+			return
+		}
+	}
 	if enabled {
 		cmd = fmt.Sprintf("curl -L %s/https://github.com/%s/releases/download/%s/install.sh -o ./install.sh && chmod +x ./install.sh && PROXY_ENABLED=true PROXY_URL=%s VERSION=%s ./install.sh -a %s -s %s",
 			proxyURL, githubRepo, version, proxyURL, version, address, secret)

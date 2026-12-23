@@ -43,6 +43,7 @@ func sendReliableTrafficReport(ctx context.Context, batch trafficEnvelope) error
 			return err
 		}
 		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", httpReportSecret)
 		resp, err := reportDo(ctx, req, 5*time.Second)
 		if err != nil {
 			continue

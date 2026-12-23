@@ -16,7 +16,7 @@ import (
 func TestTrafficSpoolRetriesSameBatchAcrossRestartAndLostAcknowledgement(t *testing.T) {
 	oldDo, oldURL, oldAES := reportDo, httpReportURL, httpAESCrypto
 	defer func() { reportDo, httpReportURL, httpAESCrypto = oldDo, oldURL, oldAES }()
-	httpReportURL = "http://panel.invalid/flow/upload?secret=test"
+	httpReportURL = "http://panel.invalid/flow/upload"
 	httpAESCrypto = nil
 	path := filepath.Join(t.TempDir(), "traffic.json")
 	spool, err := openTrafficSpool(path)
@@ -83,13 +83,16 @@ func TestTrafficSpoolWriteFailureKeepsMemory(t *testing.T) {
 
 func TestReliableTrafficFallbackRequiresMatchingAcknowledgement(t *testing.T) {
 	oldDo, oldURL, oldAES := reportDo, httpReportURL, httpAESCrypto
+	oldSecret := httpReportSecret
+	httpReportSecret = "test"
+	defer func() { httpReportSecret = oldSecret }()
 	oldPreferred := loadPreferredURL(&preferredUploadURL)
 	defer func() {
 		reportDo, httpReportURL, httpAESCrypto = oldDo, oldURL, oldAES
 		storePreferredURL(&preferredUploadURL, oldPreferred)
 	}()
 	storePreferredURL(&preferredUploadURL, "")
-	httpReportURL, httpAESCrypto = "http://first.invalid/flow/upload?secret=test,http://second.invalid/flow/upload?secret=test", nil
+	httpReportURL, httpAESCrypto = "http://first.invalid/flow/upload,http://second.invalid/flow/upload", nil
 	batch := trafficEnvelope{Stream: strings.Repeat("b", 32), Sequence: 7, Items: []TrafficReportItem{{N: "s", D: 100}}}
 	calls := 0
 	valid := false
@@ -102,7 +105,7 @@ func TestReliableTrafficFallbackRequiresMatchingAcknowledgement(t *testing.T) {
 		if received.Stream != batch.Stream || received.Sequence != batch.Sequence || received.Items[0].D != 100 {
 			t.Fatal("fallback changed the retry identity")
 		}
-		if req.URL.Path != "/flow/upload/v2" || req.URL.Query().Get("secret") != "test" {
+		if req.URL.Path != "/flow/upload/v2" || req.URL.RawQuery != "" || req.Header.Get("Authorization") != "test" {
 			t.Fatal("wrong fallback endpoint")
 		}
 		body := "ok" // Old panels may answer 200; that is not a commit ACK.
@@ -154,7 +157,7 @@ func TestTrafficSpoolStopPersistsAndCorruptionIsNotOverwritten(t *testing.T) {
 func TestTrafficSpoolRecoversCursorAndSplitsInvalidItemsAcrossRestarts(t *testing.T) {
 	oldDo, oldURL, oldAES := reportDo, httpReportURL, httpAESCrypto
 	defer func() { reportDo, httpReportURL, httpAESCrypto = oldDo, oldURL, oldAES }()
-	httpReportURL, httpAESCrypto = "http://panel.invalid/flow/upload?secret=test", nil
+	httpReportURL, httpAESCrypto = "http://panel.invalid/flow/upload", nil
 	path := filepath.Join(t.TempDir(), "traffic.json")
 	spool, err := openTrafficSpool(path)
 	if err != nil {
@@ -252,7 +255,7 @@ func TestTrafficRecoveryPersistenceFailureKeepsOriginalIdentity(t *testing.T) {
 func TestReliableTrafficIgnoresUnboundErrors(t *testing.T) {
 	oldDo, oldURL, oldAES := reportDo, httpReportURL, httpAESCrypto
 	defer func() { reportDo, httpReportURL, httpAESCrypto = oldDo, oldURL, oldAES }()
-	httpReportURL, httpAESCrypto = "http://panel.invalid/flow/upload?secret=test", nil
+	httpReportURL, httpAESCrypto = "http://panel.invalid/flow/upload", nil
 	batch := trafficEnvelope{Stream: strings.Repeat("d", 32), Sequence: 1}
 	for _, body := range []string{`bad request`, `{"stream":"wrong","sequence":1,"error":"invalid_batch"}`, `{"stream":"` + batch.Stream + `","sequence":1,"error":"unknown"}`} {
 		reportDo = func(context.Context, *http.Request, time.Duration) (*http.Response, error) {

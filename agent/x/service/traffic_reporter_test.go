@@ -16,7 +16,7 @@ import (
 )
 
 func TestBuildReportURLCandidatesSecureFirst(t *testing.T) {
-	upload, config := buildReportURLCandidates("panel.example.com:443", "abc")
+	upload, config := buildReportURLCandidates("panel.example.com:443")
 
 	if len(upload) != 2 {
 		t.Fatalf("expected 2 upload candidates, got %d", len(upload))
@@ -25,34 +25,47 @@ func TestBuildReportURLCandidatesSecureFirst(t *testing.T) {
 		t.Fatalf("expected 2 config candidates, got %d", len(config))
 	}
 
-	if upload[0] != "https://panel.example.com:443/flow/upload?secret=abc" {
+	if upload[0] != "https://panel.example.com:443/flow/upload" {
 		t.Fatalf("unexpected upload[0]: %s", upload[0])
 	}
-	if upload[1] != "http://panel.example.com:443/flow/upload?secret=abc" {
+	if upload[1] != "http://panel.example.com:443/flow/upload" {
 		t.Fatalf("unexpected upload[1]: %s", upload[1])
 	}
-	if config[0] != "https://panel.example.com:443/flow/config?secret=abc" {
+	if config[0] != "https://panel.example.com:443/flow/config" {
 		t.Fatalf("unexpected config[0]: %s", config[0])
 	}
-	if config[1] != "http://panel.example.com:443/flow/config?secret=abc" {
+	if config[1] != "http://panel.example.com:443/flow/config" {
 		t.Fatalf("unexpected config[1]: %s", config[1])
 	}
 }
 
-func TestBuildReportURLCandidatesNormalizeSchemeAddr(t *testing.T) {
-	upload, config := buildReportURLCandidates("https://panel.example.com:8443/path", "abc")
+func TestSecureReportAddressCannotDowngrade(t *testing.T) {
+	for _, scheme := range []string{"https", "wss"} {
+		upload, config := buildReportURLCandidates(scheme + "://panel.example.com:8443/path")
+		if len(upload) != 1 || upload[0] != "https://panel.example.com:8443/flow/upload" ||
+			len(config) != 1 || config[0] != "https://panel.example.com:8443/flow/config" {
+			t.Fatalf("unexpected secure report candidates: %v %v", upload, config)
+		}
+	}
+}
 
-	if upload[0] != "https://panel.example.com:8443/flow/upload?secret=abc" {
-		t.Fatalf("unexpected upload[0]: %s", upload[0])
-	}
-	if upload[1] != "http://panel.example.com:8443/flow/upload?secret=abc" {
-		t.Fatalf("unexpected upload[1]: %s", upload[1])
-	}
-	if config[0] != "https://panel.example.com:8443/flow/config?secret=abc" {
-		t.Fatalf("unexpected config[0]: %s", config[0])
-	}
-	if config[1] != "http://panel.example.com:8443/flow/config?secret=abc" {
-		t.Fatalf("unexpected config[1]: %s", config[1])
+func TestReportSecretStaysInHeaderAndIsNotRedirected(t *testing.T) {
+	old := httpReportSecret
+	httpReportSecret = "private-key"
+	defer func() { httpReportSecret = old }()
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Error("agent followed redirect")
+	}))
+	defer target.Close()
+	source := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "private-key" || r.URL.RawQuery != "" {
+			t.Error("wrong authentication method")
+		}
+		http.Redirect(w, r, target.URL, http.StatusTemporaryRedirect)
+	}))
+	defer source.Close()
+	if ok, _ := postJSONWithFallback(context.Background(), []string{source.URL}, []byte("{}"), "test", time.Second, nil); ok {
+		t.Fatal("redirect was accepted as acknowledgement")
 	}
 }
 
@@ -75,8 +88,8 @@ func TestPostJSONWithFallbackUsesHTTPAfterHTTPSFailure(t *testing.T) {
 	ok, err := postJSONWithFallback(
 		context.Background(),
 		[]string{
-			"https://panel.example.com:443/flow/upload?secret=abc",
-			"http://panel.example.com:443/flow/upload?secret=abc",
+			"https://panel.example.com:443/flow/upload",
+			"http://panel.example.com:443/flow/upload",
 		},
 		[]byte(`[]`),
 		"GOST-Traffic-Reporter/1.0",
@@ -114,8 +127,8 @@ func TestPostJSONWithFallbackRemembersDetectedURL(t *testing.T) {
 	defer func() { reportDo = orig }()
 
 	targets := []string{
-		"https://panel.example.com:443/flow/upload?secret=abc",
-		"http://panel.example.com:443/flow/upload?secret=abc",
+		"https://panel.example.com:443/flow/upload",
+		"http://panel.example.com:443/flow/upload",
 	}
 
 	var preferred string

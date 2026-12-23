@@ -123,9 +123,9 @@ const CONFIG_ITEMS: ConfigItem[] = [
   {
     key: "ip",
     label: "面板后端地址",
-    placeholder: "请输入面板后端IP:PORT",
+    placeholder: "https://panel.example.com",
     description:
-      "服务器连接面板用，格式 ip:port 或 域名:port；可套 CDN / HTTPS，通讯已加密",
+      "Agent 连接面板的地址。填写 https:// 可禁止降级到明文连接。只填域名或 IP 和端口时会自动尝试两种协议。",
     type: "input",
   },
   {

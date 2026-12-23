@@ -18,6 +18,7 @@ import (
 )
 
 var httpReportURL string
+var httpReportSecret string
 var configReportURL string
 var httpAESCrypto *crypto.AESCrypto // 新增：HTTP上报加密器
 var reportURLPreferenceMutex sync.RWMutex
@@ -25,7 +26,8 @@ var preferredUploadURL string
 var preferredConfigURL string
 var reportDo = func(ctx context.Context, req *http.Request, timeout time.Duration) (*http.Response, error) {
 	client := &http.Client{
-		Timeout: timeout,
+		Timeout:       timeout,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
 	return client.Do(req.WithContext(ctx))
 }
@@ -38,7 +40,8 @@ type TrafficReportItem struct {
 }
 
 func SetHTTPReportURL(addr string, secret string) {
-	uploadURLs, configURLs := buildReportURLCandidates(addr, secret)
+	httpReportSecret = secret
+	uploadURLs, configURLs := buildReportURLCandidates(addr)
 	if len(uploadURLs) > 0 {
 		httpReportURL = strings.Join(uploadURLs, ",")
 	}
@@ -61,24 +64,23 @@ func SetHTTPReportURL(addr string, secret string) {
 	}
 }
 
-func buildReportURLCandidates(addr string, secret string) (upload []string, config []string) {
+func buildReportURLCandidates(addr string) (upload []string, config []string) {
 	normalizedAddr, explicitScheme := normalizeReportAddress(addr)
 	if normalizedAddr == "" {
 		normalizedAddr = strings.TrimSpace(addr)
 	}
 
 	schemes := []string{"https", "http"}
-	if mappedScheme := mapToHTTPScheme(explicitScheme); mappedScheme == "http" {
+	switch mapToHTTPScheme(explicitScheme) {
+	case "https":
+		schemes = []string{"https"}
+	case "http":
 		schemes = []string{"http", "https"}
 	}
-
-	upload = []string{
-		schemes[0] + "://" + normalizedAddr + "/flow/upload?secret=" + secret,
-		schemes[1] + "://" + normalizedAddr + "/flow/upload?secret=" + secret,
-	}
-	config = []string{
-		schemes[0] + "://" + normalizedAddr + "/flow/config?secret=" + secret,
-		schemes[1] + "://" + normalizedAddr + "/flow/config?secret=" + secret,
+	for _, scheme := range schemes {
+		base := scheme + "://" + normalizedAddr
+		upload = append(upload, base+"/flow/upload")
+		config = append(config, base+"/flow/config")
 	}
 	return upload, config
 }
@@ -174,6 +176,7 @@ func postJSONWithFallback(ctx context.Context, urls []string, requestBody []byte
 		endpoint := req.URL.Scheme + "://" + req.URL.Host + req.URL.EscapedPath()
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("User-Agent", userAgent)
+		req.Header.Set("Authorization", httpReportSecret)
 
 		resp, err := reportDo(ctx, req, timeout)
 		if err != nil {

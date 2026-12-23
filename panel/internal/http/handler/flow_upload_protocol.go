@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"go-backend/internal/auth"
 	"go-backend/internal/store/repo"
 	"log"
 	"net/http"
@@ -25,7 +26,7 @@ func (h *Handler) serveFlowUpload(w http.ResponseWriter, r *http.Request, reliab
 		http.Error(w, "POST required", http.StatusMethodNotAllowed)
 		return
 	}
-	secret := r.URL.Query().Get("secret")
+	secret := auth.AgentSecret(r)
 	node, err := h.repo.GetNodeBySecret(secret)
 	if err != nil {
 		http.Error(w, "database unavailable", http.StatusServiceUnavailable)

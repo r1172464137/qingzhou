@@ -206,9 +206,7 @@ type WebSocketReporter struct {
 	hostFacts         *hostFactsTracker
 }
 
-var wsDial = func(dialer *websocket.Dialer, rawURL string) (*websocket.Conn, *http.Response, error) {
-	return dialer.Dial(rawURL, nil)
-}
+var wsDial = (*websocket.Dialer).Dial
 
 // NewWebSocketReporter 创建一个新的WebSocket报告器
 func NewWebSocketReporter(serverURL string, secret string) *WebSocketReporter {
@@ -225,6 +223,7 @@ func NewWebSocketReporter(serverURL string, secret string) *WebSocketReporter {
 
 	return &WebSocketReporter{
 		url:            serverURL,
+		secret:         secret,
 		curBackoff:     initialBackoff,              // 当前退避间隔
 		pingInterval:   defaultMetricReportInterval, // 指标上报间隔
 		configInterval: 10 * time.Minute,            // 配置上报间隔
@@ -354,12 +353,12 @@ func (w *WebSocketReporter) connect() error {
 		_ = json.Unmarshal(b, &cfg)
 	}
 
-	candidates := buildWebSocketCandidates(w.addr, w.secret, w.version, cfg.Http, cfg.Tls, cfg.Socks, w.preferredWSScheme)
+	candidates := buildWebSocketCandidates(w.addr, w.version, cfg.Http, cfg.Tls, cfg.Socks, w.preferredWSScheme)
 
 	dialer := *websocket.DefaultDialer
 	dialer.HandshakeTimeout = 10 * time.Second
 
-	conn, usedURL, err := dialWebSocketWithFallback(&dialer, candidates)
+	conn, usedURL, err := dialWebSocketWithFallback(&dialer, candidates, w.secret)
 	if err != nil {
 		return err
 	}
@@ -396,28 +395,25 @@ func (w *WebSocketReporter) connect() error {
 	return nil
 }
 
-func buildWebSocketCandidates(addr string, secret string, version string, http int, tls int, socks int, preferredScheme string) []string {
+func buildWebSocketCandidates(addr string, version string, http int, tls int, socks int, preferredScheme string) []string {
 	normalizedAddr, explicitScheme := normalizeReporterAddress(addr)
 	if normalizedAddr == "" {
 		normalizedAddr = strings.TrimSpace(addr)
 	}
 
-	query := "/system-info?type=1&secret=" + url.QueryEscape(secret) + "&version=" + url.QueryEscape(version) +
+	query := "/system-info?type=1&version=" + url.QueryEscape(version) +
 		"&http=" + strconv.Itoa(http) + "&tls=" + strconv.Itoa(tls) + "&socks=" + strconv.Itoa(socks)
 
-	schemes := []string{"wss", "ws"}
-	if mappedScheme := mapToWebSocketScheme(explicitScheme); mappedScheme != "" {
-		if mappedScheme == "ws" {
-			schemes = []string{"ws", "wss"}
-		}
-	} else if preferredScheme == "ws" {
-		schemes = []string{"ws", "wss"}
+	secure := "wss://" + normalizedAddr + query
+	plain := "ws://" + normalizedAddr + query
+	scheme := mapToWebSocketScheme(explicitScheme)
+	if scheme == "wss" {
+		return []string{secure}
 	}
-
-	return []string{
-		schemes[0] + "://" + normalizedAddr + query,
-		schemes[1] + "://" + normalizedAddr + query,
+	if scheme == "ws" || preferredScheme == "ws" {
+		return []string{plain, secure}
 	}
+	return []string{secure, plain}
 }
 
 func normalizeReporterAddress(addr string) (string, string) {
@@ -464,14 +460,14 @@ func detectWebSocketScheme(rawURL string) string {
 	return ""
 }
 
-func dialWebSocketWithFallback(dialer *websocket.Dialer, candidates []string) (*websocket.Conn, string, error) {
+func dialWebSocketWithFallback(dialer *websocket.Dialer, candidates []string, secret string) (*websocket.Conn, string, error) {
 	if len(candidates) == 0 {
 		return nil, "", fmt.Errorf("WebSocket候选地址为空")
 	}
 
 	var errs []string
 	for i, targetURL := range candidates {
-		conn, resp, err := wsDial(dialer, targetURL)
+		conn, resp, err := wsDial(dialer, targetURL, http.Header{"Authorization": {secret}})
 		if err == nil {
 			if i > 0 {
 				fmt.Printf("↪️ WebSocket已自动回退成功: %s\n", sanitizeWebSocketURL(targetURL))
@@ -1892,15 +1888,14 @@ func getConnectionInfo() ConnectionInfo {
 func StartWebSocketReporterWithConfig(addr string, secret string, http int, tls int, socks int, version string) *WebSocketReporter {
 
 	// 构建初始 WebSocket URL
-	candidates := buildWebSocketCandidates(addr, secret, version, http, tls, socks, "")
+	candidates := buildWebSocketCandidates(addr, version, http, tls, socks, "")
 	fullURL := candidates[0]
 
 	fmt.Printf("🔗 WebSocket连接URL: %s\n", sanitizeWebSocketURL(fullURL))
 
 	reporter := NewWebSocketReporter(fullURL, secret)
-	// 保存 addr, secret, version 和协议能力供重连时使用
+	// 保存地址、版本和协议能力供重连时使用
 	reporter.addr = addr
-	reporter.secret = secret
 	reporter.version = version
 	reporter.http = http
 	reporter.tls = tls

@@ -26,6 +26,9 @@ func (r *Repository) GetNodeBySecret(secret string) (*model.Node, error) {
 	if r == nil || r.db == nil {
 		return nil, errors.New("repository not initialized")
 	}
+	if secret == "" {
+		return nil, nil
+	}
 	var n model.Node
 	err := r.db.Where("secret = ?", secret).First(&n).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {

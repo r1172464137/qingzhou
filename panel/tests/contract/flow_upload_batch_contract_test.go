@@ -46,7 +46,20 @@ func TestFlowUploadAggregatesRepeatedItems(t *testing.T) {
 	if err != nil {
 		t.Fatalf("marshal body: %v", err)
 	}
-	req := httptest.NewRequest(http.MethodPost, "/flow/upload?secret="+node.Secret, bytes.NewReader(body))
+	for _, legacy := range []string{"0", "1"} {
+		t.Setenv("QINGZHOU_LEGACY_AGENT_QUERY", legacy)
+		bad := httptest.NewRequest(http.MethodPost, "/flow/upload?secret="+node.Secret, bytes.NewReader(body))
+		if legacy == "1" {
+			bad.Header.Set("Authorization", "wrong")
+		}
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, bad)
+		if w.Code != http.StatusUnauthorized {
+			t.Fatal("URL credentials bypassed header authentication")
+		}
+	}
+	req := httptest.NewRequest(http.MethodPost, "/flow/upload", bytes.NewReader(body))
+	req.Header.Set("Authorization", node.Secret)
 	res := httptest.NewRecorder()
 	router.ServeHTTP(res, req)
 

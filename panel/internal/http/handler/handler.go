@@ -887,7 +887,7 @@ func (h *Handler) flowTest(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (h *Handler) flowConfig(w http.ResponseWriter, r *http.Request) {
-	secret := r.URL.Query().Get("secret")
+	secret := auth.AgentSecret(r)
 	node, err := h.repo.GetNodeBySecret(secret)
 	if err != nil || node == nil {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
