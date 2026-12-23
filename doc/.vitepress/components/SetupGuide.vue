@@ -44,9 +44,9 @@ const task = computed(() => {
 const isUpgrade = computed(() => task.value === "upgrade");
 const method = computed(() => step.value.replace("upgrade-", ""));
 const sections = new Map<string, Step>([
-  ["一体版", "docker"], ["单独下载前端和后端", "split"],
-  ["双容器安装", "compose"], ["一键安装", "compose"],
-  ["访问面板", "compose"], ["维护菜单", "compose"], ["下一步", "connect"],
+  [encodeURIComponent("一体版"), "docker"], [encodeURIComponent("单独下载前端和后端"), "split"],
+  [encodeURIComponent("双容器安装"), "compose"], [encodeURIComponent("一键安装"), "compose"],
+  [encodeURIComponent("访问面板"), "compose"], [encodeURIComponent("维护菜单"), "compose"], [encodeURIComponent("下一步"), "connect"],
 ]);
 for (const key of ["docker", "linux", "compose", "split"] as const) {
   sections.set(key, key);
@@ -55,7 +55,7 @@ for (const key of ["docker", "linux", "compose", "split"] as const) {
 for (const key of ["upgrade", "connect", "host", "member"] as const) sections.set(key, key);
 
 function followHash() {
-  const selected = sections.get(decodeURIComponent(location.hash.slice(1)));
+  const selected = sections.get(location.hash.slice(1));
   step.value = selected ?? "docker";
   if (selected && guide.value!.getBoundingClientRect().top < 0) {
     guide.value!.scrollIntoView({ block: "start" });

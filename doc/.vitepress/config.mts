@@ -35,6 +35,7 @@ export default defineConfigWithTheme<DefaultTheme.Config & { release: string }>(
         items: [
           { text: "接入 Agent", link: "/guide/agent" },
           { text: "内核与协议", link: "/guide/kernels" },
+          { text: "面板共享", link: "/guide/panel-sharing" },
           { text: "延迟与回程", link: "/guide/latency" },
         ],
       },
@@ -62,22 +63,27 @@ export default defineConfigWithTheme<DefaultTheme.Config & { release: string }>(
       { text: "用户管理", link: "/guide/subscription-users" },
       { text: "统计", link: "/guide/statistics" },
       {
-        text: "系统设置与账号",
+        text: "系统设置",
         items: [
           { text: "通知", link: "/guide/notify" },
           { text: "状态页", link: "/guide/status-page" },
           { text: "状态页主题开发", link: "/guide/status-theme-dev" },
           { text: "备份与恢复", link: "/guide/backup" },
           { text: "PostgreSQL", link: "/guide/postgresql" },
+        ],
+      },
+      {
+        text: "账号与登录",
+        items: [
           { text: "通行证密钥登录", link: "/guide/passkey" },
           { text: "GitHub 登录", link: "/guide/github-login" },
-          { text: "AI Skill", link: "/ai-skill" },
         ],
       },
       {
         text: "帮助",
         items: [
           { text: "常见问题", link: "/guide/faq" },
+          { text: "青舟 API 技能", link: "/ai-skill" },
           { text: "在线演示", link: "https://r1172464137.github.io/qingzhou/demo/" },
           { text: "更新日志", link: "/changelog" },
         ],
