@@ -111,6 +111,7 @@ func Open(path string) (*Repository, error) {
 		_ = sqlDB.Close()
 		return nil, fmt.Errorf("prepare sqlite legacy schema: %w", err)
 	}
+	firstSubscriptionTable := !db.Migrator().HasTable(&model.Subscription{})
 	if err := autoMigrateAll(db); err != nil {
 		_ = sqlDB.Close()
 		return nil, fmt.Errorf("auto migrate: %w", err)
@@ -122,7 +123,7 @@ func Open(path string) (*Repository, error) {
 		_ = sqlDB.Close()
 		return nil, err
 	}
-	if err := migrateSubscriptions(db, unixMilliNow()); err != nil {
+	if err := migrateSubscriptions(db, unixMilliNow(), firstSubscriptionTable); err != nil {
 		_ = sqlDB.Close()
 		return nil, fmt.Errorf("migrate subscriptions: %w", err)
 	}
@@ -157,6 +158,7 @@ func OpenPostgres(dsn string) (*Repository, error) {
 		return nil, fmt.Errorf("prepare postgres legacy schema: %w", err)
 	}
 
+	firstSubscriptionTable := !db.Migrator().HasTable(&model.Subscription{})
 	if err := autoMigrateAll(db); err != nil {
 		_ = sqlDB.Close()
 		return nil, fmt.Errorf("auto migrate: %w", err)
@@ -168,7 +170,7 @@ func OpenPostgres(dsn string) (*Repository, error) {
 		_ = sqlDB.Close()
 		return nil, err
 	}
-	if err := migrateSubscriptions(db, unixMilliNow()); err != nil {
+	if err := migrateSubscriptions(db, unixMilliNow(), firstSubscriptionTable); err != nil {
 		_ = sqlDB.Close()
 		return nil, fmt.Errorf("migrate subscriptions: %w", err)
 	}

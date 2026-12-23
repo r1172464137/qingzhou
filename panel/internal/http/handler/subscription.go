@@ -576,15 +576,6 @@ func (h *Handler) subscriptionList(w http.ResponseWriter, r *http.Request) {
 		response.WriteJSON(w, response.Err(-2, err.Error()))
 		return
 	}
-	if len(subs) == 0 {
-		// Start everyone off with one; deleting it later is the user's call.
-		def, err := h.repo.DefaultSubscription(time.Now().UnixMilli())
-		if err != nil {
-			response.WriteJSON(w, response.Err(-2, err.Error()))
-			return
-		}
-		subs = append(subs, *def)
-	}
 	c, err := h.loadSubContext()
 	if err != nil {
 		response.WriteJSON(w, response.Err(-2, err.Error()))
@@ -1049,9 +1040,13 @@ func (h *Handler) inboundSubInfo(w http.ResponseWriter, r *http.Request) {
 		Reset bool `json:"reset"`
 	}
 	_ = decodeJSON(r.Body, &req)
-	s, err := h.repo.DefaultSubscription(time.Now().UnixMilli())
+	s, err := h.repo.DefaultSubscription()
 	if err != nil {
 		response.WriteJSON(w, response.Err(-2, err.Error()))
+		return
+	}
+	if s == nil {
+		response.WriteJSON(w, response.Err(404, "暂无订阅"))
 		return
 	}
 	if req.Reset {

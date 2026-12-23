@@ -70,16 +70,12 @@ func shareOwnSubscriptions(db *gorm.DB) error {
 	return nil
 }
 
-// migrateSubscriptions makes sure there is at least one subscription and
-// that every subscription has its own credentials. On upgrade the old
-// single subscription (token and naming settings) becomes the default one
-// and shared users become subscriptions, keeping their links and
-// credentials.
-func migrateSubscriptions(db *gorm.DB, now int64) error {
+// Seed only on first installation or when migrating old single-subscription data.
+func migrateSubscriptions(db *gorm.DB, now int64, initial bool) error {
 	if err := shareOwnSubscriptions(db); err != nil {
 		return err
 	}
-	if err := createFirstSubscriptions(db, now); err != nil {
+	if err := createFirstSubscriptions(db, now, initial); err != nil {
 		return err
 	}
 	if err := db.Model(&model.Subscription{}).Where("user_id <> 0 AND member_since = 0").Update("member_since", now).Error; err != nil {
@@ -90,7 +86,7 @@ func migrateSubscriptions(db *gorm.DB, now int64) error {
 
 // createFirstSubscriptions turns the pre-3.1 single subscription and its
 // shared users into subscriptions when there are none yet.
-func createFirstSubscriptions(db *gorm.DB, now int64) error {
+func createFirstSubscriptions(db *gorm.DB, now int64, initial bool) error {
 	var count int64
 	if err := db.Model(&model.Subscription{}).Count(&count).Error; err != nil {
 		return err
@@ -108,6 +104,13 @@ func createFirstSubscriptions(db *gorm.DB, now int64) error {
 		for _, r := range rows {
 			cfg[r.Name] = r.Value
 		}
+		var users []model.SubUser
+		if err := tx.Order("id ASC").Find(&users).Error; err != nil {
+			return err
+		}
+		if !initial && len(users) == 0 && len(cfg) == 0 {
+			return nil
+		}
 		opts, _ := json.Marshal(map[string]interface{}{
 			"rename":       cfg[legacySubRename],
 			"prefix":       cfg[legacySubPrefix],
@@ -123,10 +126,6 @@ func createFirstSubscriptions(db *gorm.DB, now int64) error {
 			return err
 		}
 
-		var users []model.SubUser
-		if err := tx.Order("id ASC").Find(&users).Error; err != nil {
-			return err
-		}
 		for i, u := range users {
 			sub := model.Subscription{
 				Name: u.Name, Kind: model.SubscriptionShare, Token: u.Token, UUID: u.UUID, Password: u.Password,
@@ -234,8 +233,8 @@ func (r *Repository) GetSubscriptionByToken(token string) (*model.Subscription, 
 }
 
 // DefaultSubscription is the first subscription (the one the old
-// single-subscription API refers to), created if none exists.
-func (r *Repository) DefaultSubscription(now int64) (*model.Subscription, error) {
+// single-subscription API refers to), if it still exists.
+func (r *Repository) DefaultSubscription() (*model.Subscription, error) {
 	if r == nil || r.db == nil {
 		return nil, errors.New("repository not initialized")
 	}
@@ -244,18 +243,10 @@ func (r *Repository) DefaultSubscription(now int64) (*model.Subscription, error)
 	if res.Error != nil {
 		return nil, res.Error
 	}
-	if res.RowsAffected > 0 {
-		return &s, nil
+	if res.RowsAffected == 0 {
+		return nil, nil
 	}
-	s = newDefaultSubscription(randomToken(), "", now)
-	if err := r.db.Create(&s).Error; err != nil {
-		return nil, err
-	}
-	// It takes every node: one node group of everything.
-	if err := groupLegacySubscriptions(r.db, now); err != nil {
-		return nil, err
-	}
-	return r.GetSubscription(s.ID)
+	return &s, nil
 }
 
 func (r *Repository) SaveSubscription(s *model.Subscription) error {

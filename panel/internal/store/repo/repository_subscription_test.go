@@ -7,6 +7,33 @@ import (
 	"go-backend/internal/store/model"
 )
 
+func TestEmptySubscriptionListSurvivesRestart(t *testing.T) {
+	path := t.TempDir() + "/empty.db"
+	r, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	def, err := r.DefaultSubscription()
+	if err != nil || def == nil {
+		t.Fatal("new database needs its default subscription")
+	}
+	if err := r.DeleteSubscription(def.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := r.DefaultSubscription(); err != nil || got != nil {
+		t.Fatal("reading default must not create a subscription")
+	}
+	_ = r.Close()
+	r, err = Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	if rows, err := r.ListSubscriptions(); err != nil || len(rows) != 0 {
+		t.Fatalf("deleted subscriptions reappeared on startup: %d, %v", len(rows), err)
+	}
+}
+
 func TestMigrateLegacySubscriptions(t *testing.T) {
 	path := t.TempDir() + "/sub.db"
 	r, err := Open(path)
