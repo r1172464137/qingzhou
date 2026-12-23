@@ -216,8 +216,14 @@ func TestSubscriptionReadFailureKeepsLastAppliedConfig(t *testing.T) {
 	if err := h.repo.DB().Where("1 = 1").Delete(&model.Subscription{}).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := h.applyKernel(k.ID, false); err != nil || len(a.commandsOfType("KernelApply")) != 2 {
-		t.Fatal("an intentional empty subscription list must still revoke access", err)
+	h.refreshNodeKernelStatus(k.NodeID)
+	waitForCondition(t, 3*time.Second, func() bool {
+		got, err := h.repo.GetNodeKernel(k.ID)
+		return err == nil && got.ConfigHash != "" && got.ConfigHash == got.AppliedHash && got.AppliedHash != before.AppliedHash
+	}, "automatic retry after the subscription tables recover")
+	sent := a.commandsOfType("KernelApply")
+	if len(sent) != 2 || !strings.Contains(string(sent[0].Data), s.Password) || strings.Contains(string(sent[1].Data), s.Password) {
+		t.Fatal("only a confirmed empty subscription list should revoke the last credential")
 	}
 }
 

@@ -552,8 +552,7 @@ func (h *Handler) gistBackupVersions(w http.ResponseWriter, r *http.Request) {
 	response.WriteJSON(w, response.OK(out))
 }
 
-// gistBackupRestore restores every backup type from a revision, after an
-// automatic backup of the current data (as importing a file does).
+// gistBackupRestore merges every backup type from the selected revision.
 func (h *Handler) gistBackupRestore(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	if r.Method != http.MethodPost {
