@@ -983,7 +983,7 @@ migrate_to_postgres() {
 
   echo "🔄 执行 pgloader 迁移..."
   if ! docker run --rm --network "$network" -v "$sqlite_volume:/sqlite" dimitri/pgloader:latest pgloader /sqlite/qingzhou.db "postgresql://${postgres_user}:${postgres_password}@postgres:5432/${postgres_db}"; then
-    echo "❌ pgloader 迁移失败，迁移终止（如报 28P01，可执行 docker volume rm postgres_data 后重试）"
+    echo "❌ pgloader 迁移失败，已停止迁移。若报 28P01，请检查 .env 中的 PostgreSQL 用户名和密码是否与现有数据库一致。"
     return 1
   fi
 

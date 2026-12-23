@@ -119,4 +119,4 @@ Xray 26.7.11 起，Reality 未设置“最低客户端版本”时默认只接�
 ### PostgreSQL 容器启动失败？
 1. 检查 `POSTGRES_PASSWORD` 是否已设置（不能为空）。
 2. 查看容器日志：`docker logs qingzhou-panel-postgres`。
-3. 如果是首次启动后修改了密码，需要删除旧的数据卷重新初始化：`docker volume rm postgres_data`。
+3. 首次启动后修改 `.env` 不会更改数据库中已有的密码。请将 `DATABASE_URL` 与 `POSTGRES_PASSWORD` 对齐到数据库实际使用的密码。双容器的 PostgreSQL 默认卷为 `qingzhou-postgres-data`，可用 `docker volume inspect qingzhou-postgres-data` 确认。

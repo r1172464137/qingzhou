@@ -88,7 +88,7 @@ docker logs qingzhou-panel-postgres
 
 ## 四、从 SQLite 迁移到 PostgreSQL
 
-如果你已经在使用 SQLite 并且希望迁移到 PostgreSQL，请按照以下步骤操作。
+以下步骤适用于双容器部署。请在原部署目录操作。示例使用默认卷和网络，若在 `.env` 中自定义了 `QINGZHOU_SQLITE_VOLUME`、`QINGZHOU_POSTGRES_VOLUME` 或 `QINGZHOU_NETWORK`，请替换为实际名称。
 
 ### 快速方式：脚本菜单一键迁移（推荐）
 
@@ -115,12 +115,12 @@ docker logs qingzhou-panel-postgres
 docker compose down
 
 # 备份 SQLite 数据文件到当前目录
-docker run --rm -v sqlite_data:/data -v "$(pwd)":/backup alpine sh -c "cp /data/qingzhou.db /backup/qingzhou.db.bak"
+docker run --rm -v qingzhou-sqlite-data:/data:ro -v "$(pwd)":/backup alpine sh -c "cp /data/qingzhou.db /backup/qingzhou.db.bak"
 ```
 
 ### 2. 配置 PostgreSQL 环境变量
 
-在 `.env` 文件中添加 PostgreSQL 配置（参考上方"环境变量说明"）。
+在 `.env` 中填好 `POSTGRES_USER`、`POSTGRES_PASSWORD` 和 `POSTGRES_DB`，迁移成功后再切换面板使用的数据库。
 
 ### 3. 仅启动 PostgreSQL
 
@@ -141,8 +141,8 @@ docker inspect --format='{{.State.Health.Status}}' qingzhou-panel-postgres
 ```bash
 source .env
 docker run --rm \
-  --network gost-network \
-  -v sqlite_data:/sqlite \
+  --network qingzhou-network \
+  -v qingzhou-sqlite-data:/sqlite \
   dimitri/pgloader:latest \
   pgloader /sqlite/qingzhou.db "postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}"
 ```
@@ -151,10 +151,9 @@ docker run --rm \
 
 ### 5. 启动全部服务
 
+在 `.env` 中将 `DB_TYPE` 改为 `postgres`，将 `DATABASE_URL` 改为上面「创建 `.env` 文件」中的连接格式，并填入实际用户名、密码和库名。保存后运行下面的命令。这样下次重建容器也会连接同一数据库。
+
 ```bash
-source .env
-export DB_TYPE=postgres
-export DATABASE_URL="postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}?sslmode=disable"
 docker compose up -d
 ```
 
@@ -250,7 +249,7 @@ echo "0 3 * * * /opt/qingzhou/backup.sh" | crontab -
 
 **A**: 
 1. 确认 PostgreSQL 容器已完全就绪（状态为 `healthy`）。
-2. 确认 `--network gost-network` 参数正确，使 pgloader 容器与 PostgreSQL 在同一网络中。
+2. 确认 `--network qingzhou-network` 参数正确，使 pgloader 容器与 PostgreSQL 在同一网络中。
 3. 如果数据库已有表结构，pgloader 可能会报冲突。可以先清空目标数据库后重试。
 
 ### Q: 如何查看当前使用的数据库类型？
@@ -267,8 +266,8 @@ docker exec qingzhou-panel-backend printenv DB_TYPE
 
 ### Q: PostgreSQL 数据存储在哪里？
 
-**A**: 在 Docker Compose 部署中，PostgreSQL 数据存储在名为 `postgres_data` 的 Docker Volume 中。可以通过以下命令查看：
+**A**: 在 Docker Compose 部署中，PostgreSQL 数据存储在名为 `qingzhou-postgres-data` 的 Docker Volume 中。可以通过以下命令查看：
 
 ```bash
-docker volume inspect postgres_data
+docker volume inspect qingzhou-postgres-data
 ```
