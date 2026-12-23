@@ -359,7 +359,7 @@ func importInbounds(tx *gorm.DB, backup *model.BackupData, now int64) (int, erro
 			return 0, fmt.Errorf("订阅「%s」的成员账号不匹配或已停用，请一并恢复账号", sb.Name)
 		}
 		var existing model.Subscription
-		res := tx.Where("token = ?", sb.Token).Limit(1).Find(&existing)
+		res := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("token = ?", sb.Token).Limit(1).Find(&existing)
 		if res.Error != nil {
 			return 0, res.Error
 		}
@@ -384,13 +384,13 @@ func importInbounds(tx *gorm.DB, backup *model.BackupData, now int64) (int, erro
 		}
 		if res.RowsAffected == 0 && sb.ID > 0 {
 			var byID model.Subscription
-			if err := tx.Select("id", "user_id", "created_time").Where("id = ?", sb.ID).Find(&byID).Error; err != nil {
+			if err := tx.Select("id", "created_time").Where("id = ?", sb.ID).Find(&byID).Error; err != nil {
 				return 0, err
 			}
 			if byID.ID == 0 {
 				item.ID = sb.ID
 			}
-			if byID.ID != 0 && (byID.UserID != 0 || item.UserID != 0) && byID.CreatedTime == item.CreatedTime && item.CreatedTime != 0 {
+			if byID.ID != 0 && byID.CreatedTime == item.CreatedTime && item.CreatedTime != 0 {
 				return 0, fmt.Errorf("订阅「%s」的链接已换发，不能用旧链接覆盖本地记录", item.Name)
 			}
 		}

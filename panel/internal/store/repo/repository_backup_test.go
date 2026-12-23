@@ -149,6 +149,40 @@ func TestRestoreTeamRoutesAndOwnership(t *testing.T) {
 	}
 }
 
+func TestRestoreRejectsRotatedUnassignedLink(t *testing.T) {
+	r, err := Open(filepath.Join(t.TempDir(), "links.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	backup, err := r.ExportAll()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sub, err := r.GetSubscription(1)
+	if err != nil || sub.UserID != 0 {
+		t.Fatal("expected an unassigned subscription", err)
+	}
+	previous := sub.Token
+	if err := r.ResetSubscriptionCredentials(sub, true); err != nil {
+		t.Fatal(err)
+	}
+	backup.Nodes = []model.NodeBackup{{ID: 94, Name: "rollback"}}
+	if _, err := r.Import(backup, []string{"nodes", "inbounds"}); err == nil || !strings.Contains(err.Error(), "已换发") {
+		t.Fatalf("restore accepted a revoked link: %v", err)
+	}
+	if old, err := r.GetSubscriptionByToken(previous); err != nil || old != nil {
+		t.Fatal("revoked link returned after merge", err)
+	}
+	if current, err := r.GetSubscriptionByToken(sub.Token); err != nil || current == nil || current.ID != sub.ID {
+		t.Fatal("replacement link was lost", err)
+	}
+	var count int64
+	if err := r.DB().Model(&model.Node{}).Where("id = 94").Count(&count).Error; err != nil || count != 0 {
+		t.Fatal("failed import did not roll back the server", err)
+	}
+}
+
 func TestSeedDataDefaultAdminUsesBcrypt(t *testing.T) {
 	r, err := Open(filepath.Join(t.TempDir(), "seed.db"))
 	if err != nil {
