@@ -49,7 +49,7 @@ const protocols: SplitProtocol[] = ["http", "tls", "quic", "bittorrent"];
 export const protocolName = (name: string) =>
   name === "bittorrent" ? "BT" : name.toUpperCase();
 const entryName = (targets: InboundApiItem[], id: number) =>
-  targets.find((t) => t.id === id)?.name ?? `已删除的节点 #${id}`;
+  targets.find((t) => t.id === id)?.name ?? `不可用的节点 #${id}`;
 
 export const exitName = (r: SplitRule, targets: InboundApiItem[]) =>
   r.action === "block"
@@ -557,7 +557,7 @@ function RuleDialog({
             />
             {missing && (
               <p className="text-xs text-danger">
-                原出口已删除，重新启用前请更换。
+                原出口已停用或删除，重新启用前请更换。
               </p>
             )}
             {picking && (

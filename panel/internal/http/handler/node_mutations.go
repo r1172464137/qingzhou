@@ -551,11 +551,26 @@ func (h *Handler) nodeBatchDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	uninstall := asBool(req["uninstall"], false)
+	rows, err := h.repo.ListNodeInbounds()
+	if err != nil {
+		response.WriteJSON(w, response.Err(-2, err.Error()))
+		return
+	}
+	index := indexInbounds(rows)
+	callers := map[int64][]int64{}
+	for _, row := range rows {
+		for _, exit := range outboundTargets(row) {
+			if target := index[exit]; target != nil && target.NodeID != row.NodeID {
+				callers[target.NodeID] = append(callers[target.NodeID], row.NodeID)
+			}
+		}
+	}
 	summary := nodeBatchDeleteResult{}
-	for _, id := range ids {
+	for _, id := range deletionOrder(ids, callers) {
 		result, err := h.deleteNode(id, uninstall)
 		if err != nil {
 			summary.Failed++
+			summary.Failures = appendBatchFailure(summary.Failures, id, h.nodeLabel(id), err)
 			continue
 		}
 		summary.add(result)
@@ -596,12 +611,13 @@ type nodeDeleteResult struct {
 }
 
 type nodeBatchDeleteResult struct {
-	Deleted     int      `json:"deleted"`
-	Failed      int      `json:"failed"`
-	Uninstalled int      `json:"uninstalled"`
-	Pending     int      `json:"pending"`
-	Unsupported int      `json:"unsupported"`
-	Warnings    []string `json:"warnings,omitempty"`
+	Deleted     int                  `json:"deleted"`
+	Failed      int                  `json:"failed"`
+	Failures    []batchFailureDetail `json:"failures,omitempty"`
+	Uninstalled int                  `json:"uninstalled"`
+	Pending     int                  `json:"pending"`
+	Unsupported int                  `json:"unsupported"`
+	Warnings    []string             `json:"warnings,omitempty"`
 }
 
 func (s *nodeBatchDeleteResult) add(r nodeDeleteResult) {
@@ -630,14 +646,15 @@ func (h *Handler) deleteNode(id int64, uninstall bool) (nodeDeleteResult, error)
 	if err := h.checkRemoval(rows); err != nil {
 		return result, err
 	}
+	node, err := h.repo.GetNodeByID(id)
+	if err != nil {
+		return result, err
+	}
+	if node == nil {
+		return result, errors.New("服务器不存在")
+	}
 	if uninstall {
-		node, err := h.repo.GetNodeByID(id)
-		if err != nil {
-			return result, err
-		}
-		if node != nil {
-			result = h.uninstallNodeAgent(node)
-		}
+		result = h.uninstallNodeAgent(node)
 	}
 	if err := h.deleteNodeByID(id); err != nil {
 		return result, err

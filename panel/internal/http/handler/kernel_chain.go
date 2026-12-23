@@ -86,14 +86,14 @@ func outboundTargets(row model.NodeInbound) []int64 {
 }
 
 // resolveTarget resolves an outbound target of an inbound for rendering. A
-// deleted target yields an empty endpoint, which drops the traffic.
+// missing or disabled target drops traffic instead of falling back to direct.
 func (h *Handler) resolveTarget(row model.NodeInbound, targetID int64, what string) (*kernel.Endpoint, error) {
 	target, err := h.repo.GetNodeInbound(targetID)
 	if err != nil {
 		return nil, err
 	}
-	if target == nil {
-		log.Printf("kernel: inbound %d sends traffic through missing inbound %d, dropping it", row.ID, targetID)
+	if target == nil || target.Enabled != 1 {
+		log.Printf("kernel: inbound %d sends traffic through unavailable inbound %d, dropping it", row.ID, targetID)
 		return &kernel.Endpoint{}, nil
 	}
 	e, err := h.chainEndpoint(target, row.NodeID)
@@ -309,13 +309,22 @@ func (h *Handler) chainInUseMessage(target *model.NodeInbound, deleting ...int64
 	if len(reasons) > 0 {
 		return fmt.Sprintf("「%s」正在使用中，%s，请先修改策略", target.Name, strings.Join(reasons, "、"))
 	}
-	refs := h.chainReferrers(target.ID)
-	if len(refs) == 0 || batchDeletesReferrers(deleting, refs) {
-		return ""
+	rows, err := h.repo.ListNodeInbounds()
+	if err != nil {
+		return "无法确认节点出站引用，请稍后重试"
 	}
-	names := make([]string, 0, len(refs))
-	for _, r := range refs {
-		names = append(names, "「"+r.Name+"」")
+	return outboundUseMessage(*target, rows, deleting)
+}
+
+func outboundUseMessage(target model.NodeInbound, rows []model.NodeInbound, deleting []int64) string {
+	var names []string
+	for _, row := range rows {
+		if !slices.Contains(deleting, row.ID) && slices.Contains(outboundTargets(row), target.ID) {
+			names = append(names, "「"+row.Name+"」")
+		}
+	}
+	if len(names) == 0 {
+		return ""
 	}
 	return fmt.Sprintf("「%s」正被 %s 用作出站代理或分流出口，请先解除", target.Name, strings.Join(names, "、"))
 }
@@ -365,19 +374,29 @@ func (h *Handler) chainDialerNodeIDs(inboundID int64) []int64 {
 	return ids
 }
 
-// batchDeletesReferrers reports whether a batch delete also removes every
-// inbound chained through a target, so the target may go too.
-func batchDeletesReferrers(ids []int64, refs []model.NodeInbound) bool {
-	deleting := make(map[int64]bool, len(ids))
+// Only visit selected callers. Each delete still checks live references,
+// so a failed caller keeps protecting its exit.
+func deletionOrder(ids []int64, callers map[int64][]int64) []int64 {
+	pending := make(map[int64]bool, len(ids))
 	for _, id := range ids {
-		deleting[id] = true
+		pending[id] = true
 	}
-	for _, r := range refs {
-		if !deleting[r.ID] {
-			return false
+	var ordered []int64
+	var visit func(int64)
+	visit = func(id int64) {
+		if !pending[id] {
+			return
 		}
+		delete(pending, id)
+		for _, caller := range callers[id] {
+			visit(caller)
+		}
+		ordered = append(ordered, id)
 	}
-	return true
+	for _, id := range ids {
+		visit(id)
+	}
+	return ordered
 }
 
 // changedTargets lists the targets in only one of before and after, once

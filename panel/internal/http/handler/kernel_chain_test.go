@@ -158,6 +158,11 @@ func TestInboundSplitTargets(t *testing.T) {
 		t.Fatalf("front kernel must route netflix to the unlock node:\n%s", cfg)
 	}
 
+	disabled := *target
+	disabled.Enabled = 0
+	if err := h.checkRouteRow(disabled, nil); err == nil || !strings.Contains(err.Error(), "front-trojan") {
+		t.Fatalf("disable active split exit: %v", err)
+	}
 	if msg := h.chainInUseMessage(target); !strings.Contains(msg, "front-trojan") {
 		t.Fatalf("a 分流 target is in use: %q", msg)
 	}

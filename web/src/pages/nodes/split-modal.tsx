@@ -83,9 +83,7 @@ function SplitForm({
   );
   const [picking, setPicking] = useState(false);
 
-  // Any other inbound can carry this one's traffic; the backend rejects
-  // loops and protocols the kernel cannot dial.
-  const targets = inbounds.filter((i) => i.id !== item.id);
+  const targets = inbounds.filter((i) => i.id !== item.id && i.enabled);
   const outboundMissing =
     outboundId !== "" && !targets.some((i) => String(i.id) === outboundId);
 
@@ -156,7 +154,7 @@ function SplitForm({
               className={`text-xs ${outboundMissing ? "text-danger" : "text-default-400"}`}
             >
               {outboundMissing
-                ? "原出站节点已被删除，该入站的流量会被丢弃，请重新选择"
+                ? "原出站节点已停用或删除，请重新选择出口"
                 : "原始凭据与未分配策略的成员使用节点规则。"}
             </p>
           </section>

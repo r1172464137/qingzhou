@@ -26,6 +26,7 @@ import {
   getNodeInstallCommands,
   updateNodeOrder,
   batchDeleteNodes,
+  type NodeBatchDeleteResult,
   upgradeNode,
   batchUpgradeNodes,
   getNodeReleases,
@@ -221,6 +222,8 @@ export default function NodePage({
   const [targetNodes, setTargetNodes] = useState<Node[]>([]);
   const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set());
   const [batchDeleteModalOpen, setBatchDeleteModalOpen] = useState(false);
+  const [deleteFailures, setDeleteFailures] =
+    useState<NodeBatchDeleteResult["failures"]>([]);
   const [batchLoading, setBatchLoading] = useState(false);
 
   // 安装命令相关状态
@@ -1181,15 +1184,20 @@ export default function NodePage({
 
       if (res.code === 0) {
         const r = res.data;
-        const parts = [`已删除 ${r?.deleted ?? selectedIds.size} 个服务器`];
+        const parts = [`已删除 ${r.deleted} 台服务器`];
 
-        if (r?.uninstalled) parts.push(`${r.uninstalled} 台正在卸载 Agent`);
-        if (r?.pending)
-          parts.push(`${r.pending} 个离线，将在下次连接面板时卸载`);
-        toast.success(parts.join("，"), { duration: 6000 });
-        if (r?.failed) toast.error(`${r.failed} 个服务器删除失败`);
-        showDeleteWarnings(r?.warnings);
-        setNodeList((prev) => prev.filter((n) => !selectedIds.has(n.id)));
+        if (r.uninstalled) parts.push(`${r.uninstalled} 台正在卸载 Agent`);
+        if (r.pending)
+          parts.push(`${r.pending} 台离线，将在下次连接面板时卸载`);
+        if (r.deleted > 0) toast.success(parts.join("，"), { duration: 6000 });
+        showDeleteWarnings(r.warnings);
+        setDeleteFailures(r.failures);
+        if (r.failed > 0) {
+          await loadNodes({ silent: true });
+        }
+        if (r.failed === 0) {
+          setNodeList((prev) => prev.filter((n) => !selectedIds.has(n.id)));
+        }
         setSelectedIds(new Set());
         setBatchDeleteModalOpen(false);
         setSelectMode(false);
@@ -1467,6 +1475,34 @@ export default function NodePage({
           )}
         </PageToolbar>
       )}
+
+      {deleteFailures?.length ? (
+        <Alert
+          className="mb-3"
+          color="warning"
+          description={
+            <ul className="space-y-1 break-words">
+              {deleteFailures.map((failure) => (
+                <li key={failure.id}>
+                  {failure.name} · {failure.reason}
+                </li>
+              ))}
+            </ul>
+          }
+          title={
+            <span className="flex items-center justify-between">
+              {deleteFailures.length} 台服务器未删除
+              <button
+                className="text-xs underline"
+                type="button"
+                onClick={() => setDeleteFailures([])}
+              >
+                关闭
+              </button>
+            </span>
+          }
+        />
+      ) : null}
 
       {/* A connection that comes up within a moment needs no notice. */}
       {!wsConnected && !wsStarting && (

@@ -54,7 +54,7 @@ export function TargetButton({
       : value === "block"
         ? "拦截"
         : missing
-          ? "已删除的节点"
+          ? "不可用的节点"
           : (t?.name ?? "选择出站节点");
 
   return (

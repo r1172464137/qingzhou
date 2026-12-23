@@ -216,6 +216,7 @@ export interface NodeDeleteResult {
 export interface NodeBatchDeleteResult {
   deleted: number;
   failed: number;
+  failures?: { id: number; name: string; reason: string }[];
   uninstalled: number;
   pending: number;
   unsupported: number;

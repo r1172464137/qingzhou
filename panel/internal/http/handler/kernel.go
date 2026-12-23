@@ -1054,8 +1054,6 @@ func (h *Handler) inboundBatchDelete(w http.ResponseWriter, r *http.Request) {
 		response.WriteJSON(w, response.Err(-2, err.Error()))
 		return
 	}
-	// Remove callers before their exits. A caller that fails to delete
-	// must keep protecting its exit, even if both were selected.
 	index := indexInbounds(rows)
 	callers := map[int64][]int64{}
 	for _, id := range ids {
@@ -1065,23 +1063,7 @@ func (h *Handler) inboundBatchDelete(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	var ordered []int64
-	visited := map[int64]bool{}
-	var visit func(int64)
-	visit = func(id int64) {
-		if visited[id] {
-			return
-		}
-		visited[id] = true
-		for _, caller := range callers[id] {
-			visit(caller)
-		}
-		ordered = append(ordered, id)
-	}
-	for _, id := range ids {
-		visit(id)
-	}
-	for _, id := range ordered {
+	for _, id := range deletionOrder(ids, callers) {
 		row := index[id]
 		if row == nil {
 			f++

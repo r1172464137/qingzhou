@@ -100,6 +100,9 @@ func (h *Handler) checkRouteRow(row model.NodeInbound, version *model.NodeKernel
 		return err
 	}
 	if old.Enabled == 1 && row.Enabled != 1 {
+		if msg := outboundUseMessage(old, prior.rows, nil); msg != "" {
+			return errors.New(msg)
+		}
 		for _, p := range policies {
 			if p.OutboundID == row.ID {
 				return fmt.Errorf("策略「%s」使用此默认出口，请先更换", p.Name)
