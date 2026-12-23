@@ -1,14 +1,18 @@
 <script setup lang="ts">
-import { ref } from "vue";
+import { onUnmounted, ref } from "vue";
 
 const props = defineProps<{ command: string }>();
 const output = ref<HTMLPreElement>();
 const result = ref("");
+let reset: number;
+onUnmounted(() => clearTimeout(reset));
 
 async function copy() {
+  clearTimeout(reset);
   try {
     await navigator.clipboard.writeText(props.command);
     result.value = "已复制";
+    reset = window.setTimeout(() => { result.value = ""; }, 1800);
   } catch {
     const range = document.createRange();
     range.selectNodeContents(output.value!);
