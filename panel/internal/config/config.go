@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 )
 
-const Version = "0.2.0"
+const Version = "0.2.1-alpha.1"
 
 type Config struct {
 	Addr        string

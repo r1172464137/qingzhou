@@ -1,5 +1,5 @@
 package main
 
 var (
-	version = "0.2.0"
+	version = "0.2.1-alpha.1"
 )
