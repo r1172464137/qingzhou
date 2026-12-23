@@ -229,12 +229,8 @@ jobs:
               -f panel/Dockerfile .
           done
 
-      - name: 确认两个面板镜像使用相同的多架构索引
-        run: |
-          docker buildx imagetools inspect --raw "$REGISTRY/$OWNER/qingzhou:$VERSION" > panel.json
-          docker buildx imagetools inspect --raw "$REGISTRY/$OWNER/qingzhou-allinone:$VERSION" > alias.json
-          cmp panel.json alias.json
-          jq -e '[.manifests[].platform | select(.os == "linux") | .architecture] | sort == ["amd64", "arm64"]' panel.json
+      - name: 匿名核对新旧面板镜像的双架构索引
+        run: bash .github/scripts/check-panel-images.sh "$OWNER" "$VERSION"
 
   create-release:
     name: 发布下载文件与更新说明
@@ -341,6 +337,7 @@ jobs:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: actions/checkout@v5
       - name: Point latest at the verified manifests
         env:
           GH_TOKEN: ${{ github.token }}
@@ -356,3 +353,4 @@ jobs:
             ref="$REGISTRY/$OWNER/$image"
             docker buildx imagetools create -t "$ref:latest" "$ref:$VERSION"
           done
+          bash .github/scripts/check-panel-images.sh "$OWNER" "$VERSION" latest
