@@ -6,9 +6,9 @@
 
 1. 打开 GitHub → **Settings** → **Developer settings** → **OAuth Apps** → **New OAuth App**：
    - **Homepage URL**：面板网址，例如 `https://panel.example.com`
-   - **Authorization callback URL**：面板网址加 `/github-callback`，例如 `https://panel.example.com/github-callback`。只填这一个，登录和绑定都回到这里。填浏览器地址栏里访问面板的地址（前端地址），不是后端 API 地址；面板 **设置 → 安全与登录** 的说明里会直接显示应该填的地址
+   - **Authorization callback URL**：面板网址加 `/github-callback`，例如 `https://panel.example.com/github-callback`。只填这一个，登录和绑定都回到这里。填浏览器地址栏里访问面板的地址（前端地址），不是后端 API 地址；面板 **系统设置 → 安全与登录** 的说明里会直接显示应该填的地址
 2. 创建后记下 **Client ID**，再点 **Generate a new client secret** 生成 **Client Secret**
-3. 面板 **设置** → **安全与登录**：打开 **启用 GitHub 登录**，填入 Client ID 和 Client Secret，保存
+3. 面板 **系统设置** → **安全与登录**：打开 **启用 GitHub 登录**，填入 Client ID 和 Client Secret，保存
 
 Client Secret 只有管理员能看到，也不会写进 JSON 备份。
 
@@ -24,7 +24,7 @@ Client Secret 只有管理员能看到，也不会写进 JSON 备份。
 
 ## 禁止密码登录
 
-开启 GitHub 登录后，在 **设置 → 安全与登录** 打开 **禁止管理员使用密码登录**。这个开关对所有管理员生效。只要还有启用的成员，登录页就会保留密码表单。
+开启 GitHub 登录后，在 **系统设置 → 安全与登录** 打开 **禁止管理员使用密码登录**。这个开关对所有管理员生效。只要还有启用的成员，登录页就会保留密码表单。
 
 - 开启前，每位启用的管理员都要在个人资料页绑定 GitHub。
 - 开启后，管理员只能用 GitHub 或通行证密钥登录。要新建管理员，请先恢复管理员密码登录。

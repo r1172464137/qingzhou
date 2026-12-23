@@ -219,7 +219,7 @@ interface PublicStatusPingHistory {
    server: { proxy: { "/api": "http://127.0.0.1:6365" } }
    ```
 
-3. 打包 `theme.tar.gz`，在 **设置 → 状态页 → 主题** 上传测试。
+3. 打包 `theme.tar.gz`，在 **系统设置 → 状态页 → 主题** 上传测试。
 
 内置主题的开发方式：`cd web && pnpm run dev:status-theme`，打开 `http://localhost:3001/status/`；`cd panel && make status-theme` 会构建它并放到后端嵌入的位置。
 

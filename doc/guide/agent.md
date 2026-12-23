@@ -1,41 +1,41 @@
-# 安装 agent
+# 安装 Agent
 
-agent 装在要搭节点或当中转的服务器上：连接面板，负责转发流量、下载和运行内核、测延迟和回程。
+Agent 装在要搭节点或当中转的服务器上：连接面板，负责转发流量、下载和运行内核、测延迟和回程。
 
 ## 准备
 
 - Linux amd64 / arm64，root 权限（Alpine 也支持）
-- 面板 **设置 → 基本** 里已填好“面板后端地址”
+- 面板 **系统设置 → 基本** 里已填好“面板后端地址”
 - 搭节点的服务器建议安装 nftables（`apt install nftables`）：入站流量统计、白名单、订阅流量上限和 Hysteria2 端口跳跃依赖它；没有时服务器照常工作，只是没有这些功能
 
 ## 用面板生成的命令安装（推荐）
 
-1. **服务器** 页新建服务器，点击 **安装**，在弹出的窗口里选 **一键脚本**、**Docker** 或 **Docker Compose**，点 **复制**
+1. **服务器管理** 页新建服务器，点击 **安装命令**，在弹出的窗口里选 **一键脚本**、**Docker** 或 **Docker Compose**，点 **复制**
 2. 到服务器上以 root 执行，等服务器状态变为 **在线**
 
 ## 用 Docker 安装
 
-服务器已装好 Docker 时，可以用容器运行 agent。在安装窗口切到 **Docker**，使用面板生成的命令可识别旧容器并保留其挂载。以下命令仅用于全新安装：
+服务器已装好 Docker 时，可以用容器运行 Agent。在安装窗口切到 **Docker**，使用面板生成的命令可识别旧容器并保留其挂载。以下命令仅用于全新安装：
 
 ```bash
 docker run -d --name qingzhou-agent \
   --restart unless-stopped --network host --cap-add NET_ADMIN \
   -v /etc/qingzhou-agent:/etc/qingzhou-agent \
-  -e QINGZHOU_AGENT_ADDR=<面板地址> -e QINGZHOU_AGENT_SECRET=<密钥> \
-  ghcr.io/r1172464137/qingzhou-agent:<版本>
+  -e QINGZHOU_AGENT_ADDR="<面板地址>" -e QINGZHOU_AGENT_SECRET="<密钥>" \
+  ghcr.io/r1172464137/qingzhou-agent:latest
 ```
 
 - `--network host`：转发和入站要按需监听任意端口，必须用宿主机网络
 - `--cap-add NET_ADMIN`：入站流量统计和白名单要用 nftables
-- `/etc/qingzhou-agent`：配置、下载的内核和 agent 程序都在这里，删掉容器重建不会丢
+- `/etc/qingzhou-agent`：配置、下载的内核和 Agent 程序都在这里，删掉容器重建不会丢
 - `--restart unless-stopped`：不能去掉，面板一键升级靠它把容器拉起来
-- 不要和一键脚本安装的 agent 同时运行，二者会抢端口；换成 Docker 前先在原机器上卸载脚本版
+- 不要和一键脚本安装的 Agent 同时运行，二者会抢端口；换成 Docker 前先在原机器上卸载脚本版
 
-**升级**：和脚本安装一样，在 **服务器** 页点 **升级**，agent 下载新版本替换数据目录里的程序后自动重启容器；也可以拉取新版本镜像后重新执行安装命令，镜像里的版本会覆盖数据目录里的程序。
+**升级**：和脚本安装一样，在 **服务器管理** 页点 **升级 Agent**，Agent 下载新版本替换数据目录里的程序后自动重启容器；也可以拉取新版本镜像后重新执行安装命令，镜像里的版本会覆盖数据目录里的程序。
 
 **调优**：容器默认改不了宿主机内核参数。在安装窗口的 Docker 页打开 **服务器调优** 开关，命令会额外加入 `--privileged`；宿主机重启后需要在面板重新应用一次。
 
-用 `docker logs -f qingzhou-agent` 查看节点日志。
+用 `docker logs -f qingzhou-agent` 查看 Agent 日志。
 
 ## 用 Docker Compose 安装
 
@@ -44,11 +44,11 @@ docker run -d --name qingzhou-agent \
 - 重复执行安装命令会更新 Compose 配置并重建容器
 - 启动前会检查并移除已存在的 `qingzhou-agent` 容器，避免容器名冲突
 - 需要服务器调优时，在安装窗口打开 **服务器调优**，Compose 配置会加入 `privileged: true`
-- Docker Compose 使用 `qingzhou-agent` 容器名和 `/etc/qingzhou-agent` 数据目录，不要和 Docker 模式或脚本安装的 agent 同时运行
+- Docker Compose 使用 `qingzhou-agent` 容器名和 `/etc/qingzhou-agent` 数据目录，不要和 Docker 模式或脚本安装的 Agent 同时运行
 
 ## 服务器调优
 
-在 **服务器** 页的服务器卡片上点 **调优**（列表视图在操作菜单里），再点 **自动调优**。无需填写带宽和延迟：Agent 自动选择公共 iperf3 对端，实测四并发吞吐，读取服务器内存后计算并应用参数，最后验证单连接和多连接吞吐。
+在 **服务器管理** 页的服务器卡片上点 **调优**（列表视图在操作菜单里），再点 **自动调优**。无需填写带宽和延迟：Agent 自动选择公共 iperf3 对端，实测四并发吞吐，读取服务器内存后计算并应用参数，最后验证单连接和多连接吞吐。
 
 首次使用会自动安装缺少的测速依赖（iperf3、iproute2 等）。测速会向 Leaseweb、Clouvider 或 OVH 提供的公共对端发送流量，千兆线路基础测速约消耗 4 GB；公共对端忙或不可达时会报错，不会用假定的千兆带宽代替实测。
 
@@ -85,9 +85,9 @@ Docker 节点仍需以 `--privileged` 运行。容器没有 systemd，已提交�
 
 ## 国内服务器安装慢
 
-安装脚本、agent 程序、Xray / sing-box 等内核和分流数据都来自 GitHub，国内服务器直接下载很慢，默认经公共加速站下载，速度看加速站当时的情况。
+安装脚本、Agent 程序、Xray / sing-box 等内核和分流数据都来自 GitHub，国内服务器直接下载很慢，默认经公共加速站下载，速度看加速站当时的情况。
 
-面板在海外时，可以让服务器改从面板下载：**设置** → **服务器与监控** → 打开 **GitHub 加速** → 加速地址点 **面板中转**，保存。地址是“面板后端地址”加上 `/api/v1/open_api/gh`，例如 `http://1.2.3.4:6365/api/v1/open_api/gh`（按钮会自动填，带 `https://` 的地址请核对一下）。之后：
+面板在海外时，可以让服务器改从面板下载：**系统设置** → **服务器与监控** → 打开 **GitHub 加速** → 加速地址点 **面板中转**，保存。地址是“面板后端地址”加上 `/api/v1/open_api/gh`，例如 `http://1.2.3.4:6365/api/v1/open_api/gh`（按钮会自动填，带 `https://` 的地址请核对一下）。之后：
 
 - 新生成的安装命令、服务器升级、内核安装和分流数据更新都经面板下载，服务器只需要能连上面板
 - 面板第一次下载某个文件时从 GitHub 拉取并缓存在数据目录的 `github-cache` 里（最多约 2 GB，超出自动清理最早的），之后直接给服务器，多个服务器只下载一次
@@ -113,8 +113,8 @@ wget -O install.sh https://github.com/r1172464137/qingzhou/releases/latest/downl
 脚本会在 Alpine 上自动安装 Bash、`curl` 和 CA 证书，并使用 OpenRC 注册、启动和管理 `qingzhou-agent` 服务；其他受支持的 Linux 发行版继续使用 systemd。
 
 **安装过程中会提示输入：**
-- **服务器地址**: 面板端的通信地址（通常是 `http://<面板IP>:<后端端口>`，例如 `http://1.2.3.4:6365`）。
-- **密钥**: 服务器页里该服务器的密钥。
+- **面板后端地址** 使用服务器能访问的通信地址（通常是 `http://<面板IP>:<后端端口>`，例如 `http://1.2.3.4:6365`）。
+- **服务器密钥** 可在「服务器管理」中查看。
 
 或者直接使用带参数的命令（适用于自动化部署）：
 
@@ -128,23 +128,23 @@ wget -O install.sh https://github.com/r1172464137/qingzhou/releases/latest/downl
 - systemd 查看状态: `systemctl status qingzhou-agent`
 - Alpine/OpenRC 查看状态: `rc-service qingzhou-agent status`
 - Docker 查看状态: `docker ps -f name=qingzhou-agent`
-- 回到面板 **服务器** 页，该服务器状态应显示为 **在线**
+- 回到面板 **服务器管理** 页，该服务器状态应显示为 **在线**
 
 服务器离线的排查见 [常见问题](./faq.md#服务器显示离线)。
 
-## 升级 agent
+## 升级 Agent
 
-**服务器** 页选择服务器 → **升级**（可以多选批量升级），留空版本即使用最新版。新功能（例如回程检测）需要 agent 跟面板一起升级，见 [升级](./upgrade.md#agent-升级)。
+**服务器管理** 页选择服务器 → **升级 Agent**（可以多选批量升级），留空版本即使用最新版。新功能（例如回程检测）需要 Agent 跟面板一起升级，见 [升级](./upgrade.md#agent-升级)。
 
-## 删除服务器并卸载 agent
+## 删除服务器并卸载 Agent
 
-在 **服务器** 页删除服务器（单个或多选批量删除）时，确认窗口里的 **同时卸载服务器上的 agent** 默认勾选，会一并清理这台服务器：
+在 **服务器管理** 页删除服务器（单个或多选批量删除）时，确认窗口里的 **同时卸载服务器上的 Agent** 默认勾选，会一并清理这台服务器：
 
-- 停止所有内核（Xray / sing-box 等），删除 agent 建的 nftables 规则（流量统计、入站白名单、端口跳跃）
+- 停止所有内核（Xray / sing-box 等），删除 Agent 建的 nftables 规则（流量统计、入站白名单、端口跳跃）
 - 恢复 [服务器调优](#服务器调优) 前的系统参数和网卡队列，删除调优写入的 `/etc/sysctl.d/99-qingzhou-tuning.conf` 和 `/etc/modules-load.d/qingzhou-bbr.conf`
 - 使用 nftables 转发的服务器，面板会通过 SSH 清除它下发的转发规则
-- 脚本安装的 agent：停止并删除 systemd / OpenRC 服务，删除安装目录（`/etc/qingzhou-agent`）
+- 脚本安装的 Agent：停止并删除 systemd / OpenRC 服务，删除安装目录（`/etc/qingzhou-agent`）
 
-服务器离线时，面板先删除记录，等这台服务器的 agent 下次连上面板时再自动卸载（180 天内有效）。只想把服务器换到另一个面板时，取消勾选即可，服务器上的 agent 保持原样。
+服务器离线时，面板先删除记录，等这台服务器的 Agent 下次连上面板时再自动卸载（180 天内有效）。只想把服务器换到另一个面板时，取消勾选即可，服务器上的 Agent 保持原样。
 
-**Docker 安装的 agent** 无法删除自己的容器：卸载后会清空数据目录里的配置和密钥，容器保留但不再连接面板。在服务器上执行 `docker rm -f qingzhou-agent`删除容器即可；用 Docker Compose 安装的，执行 `docker compose -f /opt/docker/qingzhou-agent/docker-compose.yaml down` 后删除 `/opt/docker/qingzhou-agent` 目录（里面的 Compose 文件含有节点密钥）。
+**Docker 安装的 Agent** 无法删除自己的容器：卸载后会清空数据目录里的配置和密钥，容器保留但不再连接面板。在服务器上执行 `docker rm -f qingzhou-agent`删除容器即可；用 Docker Compose 安装的，执行 `docker compose -f /opt/docker/qingzhou-agent/docker-compose.yaml down` 后删除 `/opt/docker/qingzhou-agent` 目录（里面的 Compose 文件含有服务器密钥）。
