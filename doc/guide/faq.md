@@ -13,9 +13,9 @@
 - Ubuntu/Debian 安装 Docker: `curl -fsSL https://get.docker.com | bash`
 
 ### 面板无法访问 (Connection Refused)？
-1. 检查防火墙是否放行了前端端口（默认 `6366`）。
-2. 检查容器是否正常运行: `docker ps`。
-3. 查看容器日志: `docker logs qingzhou-panel-backend` 或 `docker logs qingzhou-panel-frontend`。
+1. 检查管理端口。单容器和 Linux 单文件默认 `6365`，双容器默认 `6366`。确认防火墙已放行实际端口。
+2. Docker 部署时运行 `docker ps`，核对容器和端口映射。
+3. 单容器默认用 `docker logs qingzhou` 看日志，双容器分别用 `docker logs qingzhou-panel-backend` 和 `docker logs qingzhou-panel-frontend`。单文件请查看启动终端或服务日志。
 
 ### 用 IP 访问时复制失败
 
@@ -23,7 +23,7 @@
 
 ### 面板自升级提示“部署docker-compose.yml不可用”
 
-见 [升级](./upgrade.md#修复面板内升级)。
+双容器安装可在原部署目录执行[脚本升级](./upgrade.md#脚本升级)。单容器和 Linux 单文件请按[原部署方式更新](./install.md#upgrade)。
 
 ### IPv6 无法使用？
 面板安装脚本会自动尝试配置 Docker 的 IPv6。如果失败，请手动检查 `/etc/docker/daemon.json` 配置，确保 `ipv6: true` 且分配了正确的 `fixed-cidr-v6` 子网。

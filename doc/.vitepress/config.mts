@@ -1,6 +1,7 @@
-import { defineConfig } from "vitepress";
+import { defineConfigWithTheme, type DefaultTheme } from "vitepress";
+import panel from "../../web/package.json";
 
-export default defineConfig({
+export default defineConfigWithTheme<DefaultTheme.Config & { release: string }>({
   lang: "zh-CN",
   title: "青舟 · Qingzhou",
   description: "小团队的节点与订阅管理面板",
@@ -9,10 +10,11 @@ export default defineConfig({
   lastUpdated: true,
   head: [["link", { rel: "icon", type: "image/png", href: "/qingzhou/logo.png" }]],
   themeConfig: {
+    release: panel.version,
     logo: "/logo.png",
     siteTitle: "青舟",
     nav: [
-      { text: "指南", link: "/guide/getting-started" },
+      { text: "使用指南", link: "/guide/install" },
       { text: "在线演示", link: "https://r1172464137.github.io/qingzhou/demo/" },
       { text: "更新日志", link: "/changelog" },
       { text: "下载", link: "https://github.com/r1172464137/qingzhou/releases" },
