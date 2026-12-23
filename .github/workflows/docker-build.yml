@@ -215,17 +215,26 @@ jobs:
 
       - name: Push versioned images
         run: |
-          for target in backend frontend allinone; do
-            image=qingzhou-panel-$target
-            if [[ "$target" == allinone ]]; then image=qingzhou-allinone; fi
+          for target in backend frontend panel; do
+            tags=(--tag "$REGISTRY/$OWNER/qingzhou-panel-$target:$VERSION")
+            if [[ "$target" == panel ]]; then
+              tags=(--tag "$REGISTRY/$OWNER/qingzhou:$VERSION" --tag "$REGISTRY/$OWNER/qingzhou-allinone:$VERSION")
+            fi
             docker buildx build --platform linux/amd64,linux/arm64 \
               --target "$target" --build-arg GITHUB_REPO="$GITHUB_REPOSITORY" \
               --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
               --label "org.opencontainers.image.version=$VERSION" \
               --label "org.opencontainers.image.revision=$GITHUB_SHA" \
-              --push --tag "$REGISTRY/$OWNER/$image:$VERSION" \
+              --push "${tags[@]}" \
               -f panel/Dockerfile .
           done
+
+      - name: 确认两个面板镜像使用相同的多架构索引
+        run: |
+          docker buildx imagetools inspect --raw "$REGISTRY/$OWNER/qingzhou:$VERSION" > panel.json
+          docker buildx imagetools inspect --raw "$REGISTRY/$OWNER/qingzhou-allinone:$VERSION" > alias.json
+          cmp panel.json alias.json
+          jq -e '[.manifests[].platform | select(.os == "linux") | .architecture] | sort == ["amd64", "arm64"]' panel.json
 
   create-release:
     name: Prepare release
@@ -343,7 +352,7 @@ jobs:
             echo "GitHub Latest is $latest, leaving image tags unchanged"
             exit 0
           fi
-          for image in qingzhou-panel-backend qingzhou-panel-frontend qingzhou-allinone qingzhou-agent; do
+          for image in qingzhou qingzhou-allinone qingzhou-panel-backend qingzhou-panel-frontend qingzhou-agent; do
             ref="$REGISTRY/$OWNER/$image"
             docker buildx imagetools create -t "$ref:latest" "$ref:$VERSION"
           done

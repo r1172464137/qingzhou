@@ -42,7 +42,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
 ENV SERVER_ADDR=:6365 DB_PATH=/app/data/qingzhou.db LOG_DIR=/app/logs
 EXPOSE 6365
 
-FROM base AS allinone
+FROM base AS panel
 COPY --from=build /out/qingzhou /app/qingzhou
 VOLUME /app/data
 ENTRYPOINT ["/app/qingzhou"]
