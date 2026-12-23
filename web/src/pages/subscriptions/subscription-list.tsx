@@ -11,7 +11,8 @@ import {
   DropdownMenu,
 } from "@/shadcn-bridge/heroui/dropdown";
 import { formatTraffic } from "@/utils/traffic";
-import { copyText, panelOrigin } from "@/pages/nodes/share";
+import { copyText } from "@/pages/nodes/share";
+import { panelOrigin } from "@/api/network";
 
 export function subState(s: SubscriptionItem) {
   if (!s.enabled) return "已停用";

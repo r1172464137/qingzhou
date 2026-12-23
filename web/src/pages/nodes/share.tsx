@@ -1,6 +1,5 @@
 import type { InboundApiItem, InboundShareEntry } from "@/api/types";
 
-import axios from "axios";
 import QRCode from "qrcode";
 import { useEffect, useState } from "react";
 import toast from "react-hot-toast";
@@ -22,17 +21,6 @@ const modalBase =
 
 export async function copyText(text: string, label = "已复制") {
   await copyWithToast(text, label);
-}
-
-/** The panel origin the browser talks to, so links work behind a proxy. */
-export function panelOrigin(): string {
-  const base = axios.defaults.baseURL || "";
-
-  try {
-    return new URL(base, window.location.origin).origin;
-  } catch {
-    return window.location.origin;
-  }
 }
 
 export function QrImage({ text, size = 220 }: { text: string; size?: number }) {

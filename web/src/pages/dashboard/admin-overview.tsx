@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 
 import { getDashboard } from "@/api";
+import { statusPageUrl } from "@/api/network";
 import { AnimatedPage } from "@/components/animated-page";
 import { useBrandValue } from "@/config/site";
 import { useTrafficSummary } from "@/hooks/use-traffic-summary";
@@ -516,7 +517,7 @@ export function AdminOverview() {
               size="sm"
               startContent={<Activity size={14} />}
               variant="bordered"
-              onPress={() => window.open("/status/", "_blank", "noopener")}
+              onPress={() => window.open(statusPageUrl(), "_blank", "noopener")}
             >
               公开状态页
             </Button>

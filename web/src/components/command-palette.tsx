@@ -20,6 +20,7 @@ import {
 } from "lucide-react";
 
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
+import { statusPageUrl } from "@/api/network";
 import { useBrandValue } from "@/config/site";
 import { useThemeContext } from "@/themes/context";
 
@@ -220,7 +221,7 @@ export function CommandPalette({
         sub: "/status/ · 免登录节点在线率与延迟状态页",
         icon: Activity,
         run: () => {
-          window.open("/status/", "_blank", "noopener,noreferrer");
+          window.open(statusPageUrl(), "_blank", "noopener,noreferrer");
           onOpenChange(false);
         },
       },

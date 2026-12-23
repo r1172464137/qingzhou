@@ -49,7 +49,8 @@ import {
   pageCached,
   useCachedState,
 } from "@/hooks/use-cached-state";
-import { QrImage, copyText, panelOrigin } from "@/pages/nodes/share";
+import { QrImage, copyText } from "@/pages/nodes/share";
+import { panelOrigin } from "@/api/network";
 import { Button } from "@/shadcn-bridge/heroui/button";
 import { Checkbox } from "@/shadcn-bridge/heroui/checkbox";
 import { getMembers } from "@/api/members";

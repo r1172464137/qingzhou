@@ -1447,15 +1447,16 @@ func (h *Handler) backupImport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	h.reconcileAllKernelsAfterImport(result, &req.BackupData)
+	h.reconcileAfterImport(result, &req.BackupData)
 
 	response.WriteJSON(w, response.OK(result))
 }
 
-// reconcileAllKernelsAfterImport pushes restored kernels to the nodes that
-// are online (they have no applied config yet); the rest get it when they
-// reconnect.
-func (h *Handler) reconcileAllKernelsAfterImport(result *repo.ImportResult, backup *repo.BackupData) {
+// Restored kernels have no applied config. Offline servers get it on reconnect.
+func (h *Handler) reconcileAfterImport(result *repo.ImportResult, backup *repo.BackupData) {
+	if result.ConfigsImported > 0 {
+		h.onStatusConfigChanged(statusPageEnabledKey)
+	}
 	if result.InboundsImported == 0 && (backup.Inbounds == nil || len(backup.Inbounds.Kernels) == 0) {
 		return
 	}

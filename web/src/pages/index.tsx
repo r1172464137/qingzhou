@@ -24,6 +24,7 @@ import {
   finishPasskeyLogin,
   beginGithubLogin,
 } from "@/api";
+import { statusPageUrl } from "@/api/network";
 import { writeLoginSession } from "@/utils/session";
 import { getPasskey } from "@/utils/passkey";
 import { githubCallbackUrl, goToGithub } from "@/utils/github-login";
@@ -305,7 +306,7 @@ export default function IndexPage() {
             {statusPageEnabled ? (
               <a
                 className="inline-flex items-center gap-2 rounded-[9px] border border-border bg-content1 px-3.5 py-1.5 text-xs font-medium text-foreground shadow-2xs transition-colors hover:bg-default-100"
-                href="/status/"
+                href={statusPageUrl()}
               >
                 <span className="size-1.5 rounded-full bg-success" />
                 查看服务器状态

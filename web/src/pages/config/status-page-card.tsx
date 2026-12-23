@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 
 import { DEFAULT_APP_NAME } from "@/config/site";
 import { getNodeList } from "@/api";
+import { statusPageUrl } from "@/api/network";
 import { Checkbox } from "@/shadcn-bridge/heroui/checkbox";
 import { Input } from "@/shadcn-bridge/heroui/input";
 import { Switch } from "@/shadcn-bridge/heroui/switch";
@@ -23,8 +24,6 @@ const hiddenIds = (configs: Record<string, string>) =>
       .map((s) => Number(s.trim()))
       .filter((n) => Number.isInteger(n) && n > 0),
   );
-
-const statusPageUrl = () => `${window.location.origin}/status/`;
 
 /** One line for the collapsed section, e.g. "已开启 · 隐藏 2 台". */
 export function statusPageSummary(configs: Record<string, string>): string {
@@ -97,7 +96,7 @@ export function StatusPageSettings({
           地址：
           <a
             className="break-all text-primary hover:underline"
-            href="/status/"
+            href={statusPageUrl()}
             rel="noreferrer"
             target="_blank"
           >

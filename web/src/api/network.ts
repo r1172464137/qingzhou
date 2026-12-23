@@ -42,6 +42,19 @@ export const reinitializeBaseURL = () => {
 
 reinitializeBaseURL();
 
+/** The panel origin the browser talks to, so links work behind a proxy. */
+export function panelOrigin(): string {
+  const base = axios.defaults.baseURL || "";
+
+  try {
+    return new URL(base, window.location.origin).origin;
+  } catch {
+    return window.location.origin;
+  }
+}
+
+export const statusPageUrl = () => `${panelOrigin()}/status/`;
+
 interface ApiResponse<T = unknown> {
   code: number;
   msg: string;
