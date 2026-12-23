@@ -13,7 +13,7 @@
 
 - `qingzhou` 是含界面的主程序、主镜像名和主包前缀。主包为 `qingzhou-版本-linux-架构.tar.gz`。独立部署保留 `qingzhou-backend`、`paneld` 和 `qingzhou-frontend`。服务器用 `qingzhou-agent`。
 - 发布说明直接给出固定版本的 Docker 命令、脚本和分架构下载，提供文件校验。日常文档使用正式版通道。开发与测试标签不改写正式版和 `latest`。
-- 新镜像和 `qingzhou-allinone` 过渡期发布同一双架构索引，先核对匿名拉取及摘要再切换公开指引。已发布的历史文件不修改。
+- 单容器只发布 `qingzhou`，核对匿名拉取、双架构索引和正式版与 `latest` 的摘要。已发布的历史文件不修改。
 - 双容器保留镜像、服务名、端口、数据卷、目录、脚本与 Compose 附件名。`install.sh` 只安装 Agent。升级沿用原部署方式与数据，重建单容器时拉取和运行同一目标标签。
 
 ## 目录

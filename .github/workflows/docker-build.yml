@@ -216,20 +216,20 @@ jobs:
       - name: Push versioned images
         run: |
           for target in backend frontend panel; do
-            tags=(--tag "$REGISTRY/$OWNER/qingzhou-panel-$target:$VERSION")
+            image="qingzhou-panel-$target"
             if [[ "$target" == panel ]]; then
-              tags=(--tag "$REGISTRY/$OWNER/qingzhou:$VERSION" --tag "$REGISTRY/$OWNER/qingzhou-allinone:$VERSION")
+              image=qingzhou
             fi
             docker buildx build --platform linux/amd64,linux/arm64 \
               --target "$target" --build-arg GITHUB_REPO="$GITHUB_REPOSITORY" \
               --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
               --label "org.opencontainers.image.version=$VERSION" \
               --label "org.opencontainers.image.revision=$GITHUB_SHA" \
-              --push "${tags[@]}" \
+              --push --tag "$REGISTRY/$OWNER/$image:$VERSION" \
               -f panel/Dockerfile .
           done
 
-      - name: 匿名核对新旧面板镜像的双架构索引
+      - name: 匿名核对青舟面板镜像的双架构索引
         run: bash .github/scripts/check-panel-images.sh "$OWNER" "$VERSION"
 
   create-release:
@@ -349,7 +349,7 @@ jobs:
             echo "GitHub Latest is $latest, leaving image tags unchanged"
             exit 0
           fi
-          for image in qingzhou qingzhou-allinone qingzhou-panel-backend qingzhou-panel-frontend qingzhou-agent; do
+          for image in qingzhou qingzhou-panel-backend qingzhou-panel-frontend qingzhou-agent; do
             ref="$REGISTRY/$OWNER/$image"
             docker buildx imagetools create -t "$ref:latest" "$ref:$VERSION"
           done
