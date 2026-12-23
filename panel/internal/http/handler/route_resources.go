@@ -49,6 +49,52 @@ func (h *Handler) checkRemoval(rows []model.NodeInbound) error {
 	return nil
 }
 
+func checkExitUse(row model.NodeInbound, callers []model.NodeInbound, policies []model.RoutePolicy) error {
+	if msg := outboundUseMessage(row, callers, nil); msg != "" {
+		return errors.New(msg)
+	}
+	for _, p := range policies {
+		if p.OutboundID == row.ID {
+			return fmt.Errorf("策略「%s」使用此默认出口，请先更换", p.Name)
+		}
+		for i, r := range policyRules(p) {
+			if r.Action == kernel.SplitProxy && !r.Disabled && r.OutboundID == row.ID {
+				return fmt.Errorf("策略「%s」第 %d 条正在使用此出口", p.Name, i+1)
+			}
+		}
+	}
+	return nil
+}
+
+// Stopping a kernel takes its own callers offline too. A rule that only
+// selects one of its inbounds can keep that reference until restart.
+func (h *Handler) checkKernelStop(kernelID int64) error {
+	rows, err := h.repo.ListNodeInbounds()
+	if err != nil {
+		return err
+	}
+	policies, err := h.repo.ListRoutePolicies()
+	if err != nil {
+		return err
+	}
+	var remaining, stopping []model.NodeInbound
+	for _, row := range rows {
+		if row.KernelID != kernelID {
+			remaining = append(remaining, row)
+			continue
+		}
+		if row.Enabled == 1 {
+			stopping = append(stopping, row)
+		}
+	}
+	for _, row := range stopping {
+		if err := checkExitUse(row, remaining, policies); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (h *Handler) validateTargetChange(row model.NodeInbound) error {
 	for _, ref := range h.chainReferrers(row.ID) {
 		k, err := h.repo.GetNodeKernel(ref.KernelID)
@@ -100,18 +146,8 @@ func (h *Handler) checkRouteRow(row model.NodeInbound, version *model.NodeKernel
 		return err
 	}
 	if old.Enabled == 1 && row.Enabled != 1 {
-		if msg := outboundUseMessage(old, prior.rows, nil); msg != "" {
-			return errors.New(msg)
-		}
-		for _, p := range policies {
-			if p.OutboundID == row.ID {
-				return fmt.Errorf("策略「%s」使用此默认出口，请先更换", p.Name)
-			}
-			for i, r := range policyRules(p) {
-				if r.Action == kernel.SplitProxy && !r.Disabled && r.OutboundID == row.ID {
-					return fmt.Errorf("策略「%s」第 %d 条正在使用此出口", p.Name, i+1)
-				}
-			}
+		if err := checkExitUse(old, prior.rows, policies); err != nil {
+			return err
 		}
 	}
 	if old.ID != 0 && was.SupportsUsers() && !in.SupportsUsers() {

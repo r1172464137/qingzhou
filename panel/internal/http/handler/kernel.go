@@ -457,10 +457,13 @@ func (h *Handler) kernelControl(w http.ResponseWriter, r *http.Request) {
 	case "start", "stop":
 		finish := h.beginRouteEdit()
 		defer finish()
-		enabled := 0
-		if req.Action == "start" {
-			enabled = 1
+		if req.Action == "stop" && k.Enabled == 1 {
+			if err := h.checkKernelStop(k.ID); err != nil {
+				routeError(w, err)
+				return
+			}
 		}
+		enabled := boolToInt(req.Action == "start")
 		if err := h.repo.UpdateNodeKernelFields(k.ID, map[string]interface{}{"enabled": enabled, "updated_time": now}); err != nil {
 			response.WriteJSON(w, response.Err(-2, err.Error()))
 			return

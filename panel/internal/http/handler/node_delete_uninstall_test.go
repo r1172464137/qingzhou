@@ -136,6 +136,14 @@ func TestNodeBatchDeleteOrdersChainsAndReportsBlockedServers(t *testing.T) {
 	if err := h.checkRouteRow(disabled, nil); err == nil || !strings.Contains(err.Error(), "front") {
 		t.Fatalf("disable referenced exit: %v", err)
 	}
+	stop := postJSONToHandler(t, h.kernelControl, struct {
+		ID     int64
+		Action string
+	}{exit.ID, "stop"})
+	k, err := h.repo.GetNodeKernel(exit.ID)
+	if err != nil || k.Enabled != 1 || !strings.Contains(stop.Body.String(), "front") {
+		t.Fatalf("stop referenced kernel: %s, err %v", stop.Body.String(), err)
+	}
 	var blocked nodeBatchDeleteResult
 	decodeNodeDelete(t, postJSONToHandler(t, h.nodeBatchDelete, map[string][]int64{"ids": {1}}), &blocked)
 	if blocked.Failed != 1 || len(blocked.Failures) != 1 || blocked.Failures[0].Name != "tokyo" || !strings.Contains(blocked.Failures[0].Reason, "front") {
