@@ -510,25 +510,31 @@ func (e *systemUpgradeExecutor) startHelper(ctx context.Context, imageID, helper
 	return containerID, nil
 }
 
-func (h *Handler) downloadReleaseAsset(version, filename string) ([]byte, error) {
-	if githubToken() != "" {
-		// Private repository: fetch with the token, as the mirror does.
-		path, err := ghMirrorFetch(&ghMirrorUpstream{url: fmt.Sprintf("%s/%s/releases/download/%s/%s", ghMirrorBases.github, githubRepo, version, filename)})
-		if err != nil {
-			return nil, fmt.Errorf("下载%s失败: %v", filename, err)
-		}
-		body, err := os.ReadFile(path)
-		if err != nil {
-			return nil, fmt.Errorf("读取%s失败: %v", filename, err)
-		}
-		if len(body) > maxSystemUpgradeComposeAssetBytes || len(bytes.TrimSpace(body)) == 0 {
-			return nil, fmt.Errorf("下载%s内容无效", filename)
-		}
-		return body, nil
-	}
-	url := h.buildSystemUpgradeDownloadURL(version, filename)
+func (h *Handler) openReleaseAsset(version, filename string) (*http.Response, error) {
 	client := &http.Client{Timeout: 60 * time.Second}
-	resp, err := systemUpgradeHTTPGet(client, url)
+	token := githubToken()
+	if token == "" {
+		return systemUpgradeHTTPGet(client, h.buildSystemUpgradeDownloadURL(version, filename))
+	}
+	// Private assets are streamed to the updater, never through the public cache.
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	asset, err := githubReleaseAssetURL(ctx, githubRepo, version, filename, token)
+	if err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequest(http.MethodGet, asset, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Accept", "application/octet-stream")
+	client.CheckRedirect = ghMirrorCheckRedirect
+	return client.Do(req)
+}
+
+func (h *Handler) downloadReleaseAsset(version, filename string) ([]byte, error) {
+	resp, err := h.openReleaseAsset(version, filename)
 	if err != nil {
 		return nil, fmt.Errorf("下载%s失败: %v", filename, err)
 	}

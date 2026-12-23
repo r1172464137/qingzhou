@@ -52,9 +52,9 @@ test_install_script_asks_for_proxy_config() (
   PROXY_ENABLED=""
   PROXY_URL=""
 
-  ask_proxy_config >/dev/null < <(printf '\nmirror.example.com/\n')
+  ask_proxy_config >/dev/null < <(printf 'y\nmirror.example.com/\n')
 
-  assert_equals "true" "$PROXY_ENABLED" "install.sh should enable proxy by default"
+  assert_equals "true" "$PROXY_ENABLED" "install.sh should enable proxy when requested"
   assert_equals "mirror.example.com/" "$PROXY_URL" "install.sh should keep the entered proxy URL"
 
   local actual
@@ -610,7 +610,7 @@ EOF
   rm -f "$temp_script"
 
   assert_equals "0" "$rc" "panel_install.sh should not fail when proxy prompt receives EOF"
-  assert_equals $'true\ngcode.hostcentral.cc' "$output" "panel_install.sh should fall back to the default proxy on EOF"
+  assert_equals 'false' "$output" "panel_install.sh should connect directly on EOF"
 }
 
 test_panel_install_script_uses_default_proxy() (

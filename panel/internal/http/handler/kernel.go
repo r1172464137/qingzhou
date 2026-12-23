@@ -1495,7 +1495,7 @@ var kernelVersionCache = struct {
 
 // kernelReleaseVersions lists recent releases of a kernel from GitHub,
 // cached for 30 minutes. Kernels with a pinned list return that list.
-func kernelReleaseVersions(info kernel.Info) ([]kernelVersionItem, error) {
+func (h *Handler) kernelReleaseVersions(ctx context.Context, info kernel.Info) ([]kernelVersionItem, error) {
 	if len(info.Versions) > 0 {
 		out := make([]kernelVersionItem, 0, len(info.Versions))
 		for _, v := range info.Versions {
@@ -1511,18 +1511,21 @@ func kernelReleaseVersions(info kernel.Info) ([]kernelVersionItem, error) {
 	if at, ok := kernelVersionCache.at[info.Type]; ok && time.Since(at) < 30*time.Minute {
 		return kernelVersionCache.items[info.Type], nil
 	}
-	client := &http.Client{Timeout: 15 * time.Second}
-	resp, err := client.Get(fmt.Sprintf("%s/repos/%s/releases?per_page=30", githubAPIBase, info.ReleaseRepo))
-	if err != nil {
-		return nil, fmt.Errorf("获取版本列表失败: %v", err)
+	endpoint := fmt.Sprintf("%s/repos/%s/releases?per_page=30", releaseAPIBase, info.ReleaseRepo)
+	token := githubToken()
+	var releases []githubRelease
+	var err error
+	if enabled, proxy := h.getGithubProxyConfig(); enabled && !isPanelGithubMirror(proxy) && token == "" {
+		releases, err = requestKernelReleases(ctx, proxy+"/"+endpoint, "")
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("获取版本列表失败: GitHub 返回 %d", resp.StatusCode)
+	if releases == nil || err != nil {
+		releases, err = requestKernelReleases(ctx, endpoint, token)
 	}
-	releases, err := decodeReleases(io.LimitReader(resp.Body, 16<<20))
 	if err != nil {
-		return nil, fmt.Errorf("解析版本列表失败: %v", err)
+		if cached := kernelVersionCache.items[info.Type]; len(cached) > 0 {
+			return cached, nil
+		}
+		return nil, fmt.Errorf("获取内核版本失败: %w", err)
 	}
 	out := make([]kernelVersionItem, 0, len(releases))
 	for _, r := range releases {
@@ -1538,6 +1541,30 @@ func kernelReleaseVersions(info kernel.Info) ([]kernelVersionItem, error) {
 	kernelVersionCache.at[info.Type] = time.Now()
 	kernelVersionCache.items[info.Type] = out
 	return out, nil
+}
+
+func requestKernelReleases(ctx context.Context, endpoint, token string) ([]githubRelease, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Accept", "application/vnd.github+json")
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	client := &http.Client{
+		Timeout:       15 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("GitHub 返回 %d", resp.StatusCode)
+	}
+	return decodeReleases(io.LimitReader(resp.Body, 16<<20))
 }
 
 // decodeReleases reads GitHub's release list one release at a time. Releases
@@ -1581,7 +1608,7 @@ func (h *Handler) kernelVersions(w http.ResponseWriter, r *http.Request) {
 		response.WriteJSON(w, response.ErrDefault("未知内核"))
 		return
 	}
-	items, err := kernelReleaseVersions(info)
+	items, err := h.kernelReleaseVersions(r.Context(), info)
 	if err != nil {
 		response.WriteJSON(w, response.ErrDefault(err.Error()))
 		return

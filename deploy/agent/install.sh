@@ -133,21 +133,21 @@ ask_proxy_config() {
   echo "==============================================="
   echo "           GitHub 加速配置"
   echo "==============================================="
-  if ! read -r -p "是否开启 GitHub 加速? (Y/n): " proxy_choice; then
+  if ! read -r -p "是否通过第三方或自建代理下载 GitHub 文件? (y/N): " proxy_choice; then
     proxy_choice=""
   fi
   case "$proxy_choice" in
-    n|N)
-      PROXY_ENABLED="false"
-      echo "已关闭加速，将直连 GitHub"
-      ;;
-    *)
+    y|Y)
       PROXY_ENABLED="true"
       if ! read -r -p "加速地址 (默认 gcode.hostcentral.cc): " input_url; then
         input_url=""
       fi
       PROXY_URL="${input_url:-gcode.hostcentral.cc}"
       echo "已开启加速: $PROXY_URL"
+      ;;
+    *)
+      PROXY_ENABLED="false"
+      echo "将直连 GitHub"
       ;;
   esac
   echo "==============================================="

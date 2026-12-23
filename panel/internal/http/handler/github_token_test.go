@@ -2,12 +2,17 @@ package handler
 
 import (
 	"context"
+	"crypto/sha256"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"go-backend/internal/kernel"
 	"go-backend/internal/store/repo"
 )
 
@@ -26,11 +31,10 @@ func fakePrivateGitHub(t *testing.T, token string) {
 			}
 			_, _ = w.Write([]byte(`{"private":true}`))
 		case "/repos/r1172464137/qingzhou/releases/latest":
-			if !authed {
-				http.NotFound(w, r)
-				return
+			if authed {
+				t.Error("anonymous mirror sent administrator token")
 			}
-			_, _ = w.Write([]byte(`{"tag_name":"3.5.6"}`))
+			http.NotFound(w, r)
 		case "/repos/r1172464137/qingzhou/releases/tags/3.5.6":
 			if !authed {
 				http.NotFound(w, r)
@@ -42,8 +46,6 @@ func fakePrivateGitHub(t *testing.T, token string) {
 				http.NotFound(w, r)
 				return
 			}
-			http.Redirect(w, r, "/storage/qingzhou-agent-amd64", http.StatusFound)
-		case "/storage/qingzhou-agent-amd64":
 			_, _ = w.Write([]byte("private-agent"))
 		default:
 			http.NotFound(w, r) // github.com pages of a private repository
@@ -76,29 +78,70 @@ func useGithubToken(t *testing.T, token string) {
 	})
 }
 
-// With a token the panel's mirror serves a private repository's release
-// files, so nodes keep installing and upgrading without a token of their own.
-func TestGithubMirrorPrivateRepository(t *testing.T) {
+func TestGithubMirrorDoesNotPublishPrivateReleases(t *testing.T) {
 	fakePrivateGitHub(t, "tok")
-
-	if rec := mirrorGet(t, "https://github.com/r1172464137/qingzhou/releases/download/3.5.6/qingzhou-agent-amd64"); rec.Code == http.StatusOK {
-		t.Fatal("without a token a private release file cannot be fetched")
-	}
-
 	useGithubToken(t, "tok")
+	data, err := (&Handler{}).downloadReleaseAsset("3.5.6", "qingzhou-agent-amd64")
+	if err != nil || string(data) != "private-agent" {
+		t.Fatalf("authenticated upgrade download: %v", err)
+	}
+	const asset = "/r1172464137/qingzhou/releases/download/3.5.6/qingzhou-agent-amd64"
+	oldCache := fmt.Sprintf("%x", sha256.Sum256([]byte(ghMirrorBases.github+asset)))
+	if err := os.WriteFile(filepath.Join(ghMirrorDir, oldCache), []byte("private-agent"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	for _, target := range []string{
-		"https://github.com/r1172464137/qingzhou/releases/download/3.5.6/qingzhou-agent-amd64",
+		"https://github.com" + asset,
 		"https://github.com/r1172464137/qingzhou/releases/latest/download/qingzhou-agent-amd64",
+		"https://github.com/r1172464137/qingzhou/releases/latest",
+		"https://api.github.com/repos/r1172464137/qingzhou/releases/latest",
 	} {
 		rec := mirrorGet(t, target)
-		if rec.Code != http.StatusOK || rec.Body.String() != "private-agent" {
+		if rec.Code != http.StatusBadGateway || strings.Contains(rec.Body.String(), "private-agent") {
 			t.Fatalf("%s: %d %q", target, rec.Code, rec.Body.String())
 		}
 	}
-	// install.sh learns the tag from …/releases/latest.
-	rec := mirrorGet(t, "https://github.com/r1172464137/qingzhou/releases/latest")
-	if rec.Code != http.StatusFound || !strings.HasSuffix(rec.Header().Get("Location"), "/r1172464137/qingzhou/releases/tag/3.5.6") {
-		t.Fatalf("latest tag: %d %q", rec.Code, rec.Header().Get("Location"))
+}
+
+func TestKernelVersionsUseAdminTokenOnlyOnDirectRequests(t *testing.T) {
+	t.Setenv("GITHUB_TOKEN", "")
+	useGithubToken(t, "")
+	db, err := repo.Open(filepath.Join(t.TempDir(), "kernel-releases.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	h := &Handler{repo: db}
+	if enabled, _ := h.getGithubProxyConfig(); enabled {
+		t.Fatal("third-party mirror enabled without a choice")
+	}
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "" {
+			t.Error("sent token to proxy")
+		}
+		_, _ = w.Write([]byte(`[{"tag_name":"v1.2.3"}]`))
+	}))
+	defer proxy.Close()
+	seedConfigValue(t, db, "github_proxy_enabled", "true")
+	seedConfigValue(t, db, "github_proxy_url", proxy.URL)
+	direct := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer admin-secret" {
+			t.Error("missing token on GitHub")
+		}
+		_, _ = w.Write([]byte(`[{"tag_name":"v1.2.4"}]`))
+	}))
+	defer direct.Close()
+	original := releaseAPIBase
+	releaseAPIBase = direct.URL
+	defer func() { releaseAPIBase = original; resetGithubCaches() }()
+	info := kernel.Info{Type: "test-version", ReleaseRepo: "XTLS/Xray-core"}
+	for _, tc := range []struct{ token, version string }{{"", "1.2.3"}, {"admin-secret", "1.2.4"}} {
+		useGithubToken(t, tc.token)
+		resetGithubCaches()
+		items, err := h.kernelReleaseVersions(context.Background(), info)
+		if err != nil || len(items) != 1 || items[0].Version != tc.version {
+			t.Fatalf("kernel releases: %v, %v", items, err)
+		}
 	}
 }
 

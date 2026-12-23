@@ -8,16 +8,7 @@ import { Field } from "@/pages/config/section";
 import { Button } from "@/shadcn-bridge/heroui/button";
 import { Input } from "@/shadcn-bridge/heroui/input";
 
-/**
- * 服务器与监控 → GitHub 令牌: lets the panel read a private release
- * repository. Nodes download through the panel's mirror, so the token never
- * leaves the panel.
- */
-export function GithubToken({
-  usingPanelMirror,
-}: {
-  usingPanelMirror: boolean;
-}) {
+export function GithubToken() {
   const [status, setStatus] = useState<GithubTokenStatus | null>(null);
   const [token, setToken] = useState("");
   const [saving, setSaving] = useState(false);
@@ -57,16 +48,13 @@ export function GithubToken({
     }
   };
 
-  const active = !!status && (status.set || status.fromEnv);
-
   return (
     <Field
       help={
         <>
-          发布仓库{status ? ` ${status.repo} ` : ""}
-          是私有仓库时填写：面板用它检查更新、升级面板，并替服务器下载 agent
-          和安装脚本。需要 repo 权限；面板一键升级拉取镜像还需要 read:packages
-          权限。令牌只保存在面板，不会下发到服务器，保存后也不会再显示
+          面板检查内核版本、读取{status ? ` ${status.repo} ` : "发布仓库"}
+          的更新时使用。私有镜像还需要 read:packages 权限。令牌保存后不再显示。
+          面板中转只提供公开文件，私有 Agent 安装包需自行分发。
         </>
       }
       label="GitHub 令牌"
@@ -106,12 +94,6 @@ export function GithubToken({
           </Button>
         )}
       </div>
-      {active && !usingPanelMirror && (
-        <p className="text-xs text-warning">
-          私有仓库的文件服务器无法直接下载：请打开上方 GitHub
-          加速并选择「面板中转」，服务器才能经面板安装和升级 agent
-        </p>
-      )}
     </Field>
   );
 }

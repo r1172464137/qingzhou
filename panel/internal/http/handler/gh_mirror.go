@@ -1,7 +1,6 @@
 package handler
 
 import (
-	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -100,8 +99,9 @@ func ghMirrorCheckRedirect(req *http.Request, via []*http.Request) error {
 	if len(via) >= 5 {
 		return fmt.Errorf("too many redirects")
 	}
+	req.Header.Del("Authorization")
 	host := strings.ToLower(req.URL.Hostname())
-	if host == "github.com" || strings.HasSuffix(host, ".githubusercontent.com") {
+	if req.URL.Scheme == "https" && (host == "github.com" || strings.HasSuffix(host, ".githubusercontent.com")) {
 		return nil
 	}
 	return fmt.Errorf("redirect to %s refused", host)
@@ -247,19 +247,6 @@ func ghMirrorLatestTag(repo, file string) (string, error) {
 	if ok && time.Since(cached.at) < ghMirrorLatest {
 		return cached.tag, nil
 	}
-	if token := githubToken(); token != "" && isOwnRepo(repo) {
-		// A private repository's github.com pages need a login.
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		tag, err := githubLatestTagAPI(ctx, repo, token)
-		cancel()
-		if err == nil {
-			ghMirrorTagMu.Lock()
-			ghMirrorTags[key] = ghMirrorTag{tag: tag, at: time.Now()}
-			ghMirrorTagMu.Unlock()
-			return tag, nil
-		}
-	}
-
 	client := &http.Client{
 		Timeout:       15 * time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
@@ -304,7 +291,8 @@ func ghMirrorCacheDir() string {
 // or stale. Concurrent requests for the same file share one download.
 func ghMirrorFetch(up *ghMirrorUpstream) (string, error) {
 	sum := sha256.Sum256([]byte(up.url))
-	path := filepath.Join(ghMirrorCacheDir(), hex.EncodeToString(sum[:]))
+	// Older cache entries may contain files fetched with administrator credentials.
+	path := filepath.Join(ghMirrorCacheDir(), "public-"+hex.EncodeToString(sum[:]))
 	if st, err := os.Stat(path); err == nil && (up.fresh == 0 || time.Since(st.ModTime()) < up.fresh) {
 		return path, nil
 	}
@@ -343,35 +331,12 @@ func ghMirrorFetch(up *ghMirrorUpstream) (string, error) {
 }
 
 func ghMirrorDownload(rawURL, path string) error {
-	token := githubToken()
-	fetchURL, asset := rawURL, false
-	if token != "" {
-		// A private repository's release files are only served through the
-		// API; the token stays on the API host (Go drops it on the redirect
-		// to the storage host).
-		if repo, tag, file, ok := ownReleaseFile(rawURL); ok {
-			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-			u, err := githubReleaseAssetURL(ctx, repo, tag, file, token)
-			cancel()
-			if err != nil {
-				return err
-			}
-			fetchURL, asset = u, true
-		}
-	}
-	req, err := http.NewRequest(http.MethodGet, fetchURL, nil)
+	req, err := http.NewRequest(http.MethodGet, rawURL, nil)
 	if err != nil {
 		return err
 	}
-	switch {
-	case asset:
-		req.Header.Set("Accept", "application/octet-stream")
-		req.Header.Set("Authorization", "Bearer "+token)
-	case strings.HasPrefix(rawURL, ghMirrorBases.api):
+	if strings.HasPrefix(rawURL, ghMirrorBases.api+"/") {
 		req.Header.Set("Accept", "application/vnd.github+json")
-		if token != "" {
-			req.Header.Set("Authorization", "Bearer "+token)
-		}
 	}
 	resp, err := ghMirrorHTTP.Do(req)
 	if err != nil {
@@ -454,22 +419,4 @@ func ghMirrorPrune(dir, keep string) {
 // The panel itself then downloads from GitHub directly, not through itself.
 func isPanelGithubMirror(proxyURL string) bool {
 	return strings.HasSuffix(strings.TrimRight(proxyURL, "/"), strings.TrimRight(ghMirrorPath, "/"))
-}
-
-// ownReleaseFile splits a github.com release download URL of the panel's own
-// repository into its parts.
-func ownReleaseFile(rawURL string) (repo, tag, file string, ok bool) {
-	rest, found := strings.CutPrefix(rawURL, ghMirrorBases.github+"/")
-	if !found {
-		return "", "", "", false
-	}
-	parts := strings.Split(rest, "/")
-	if len(parts) != 6 || parts[2] != "releases" || parts[3] != "download" {
-		return "", "", "", false
-	}
-	repo = parts[0] + "/" + parts[1]
-	if !isOwnRepo(repo) {
-		return "", "", "", false
-	}
-	return repo, parts[4], parts[5], true
 }

@@ -34,8 +34,7 @@ const (
 	releaseChannelStable = "stable"
 	releaseChannelDev    = "dev"
 
-	defaultGithubProxyEnabled = true
-	defaultGithubProxyURL     = "https://gcode.hostcentral.cc"
+	defaultGithubProxyURL = "https://gcode.hostcentral.cc"
 )
 
 var (
@@ -93,7 +92,6 @@ func releaseChannelLabel(channel string) string {
 }
 
 func (h *Handler) getGithubProxyConfig() (enabled bool, proxyURL string) {
-	enabled = defaultGithubProxyEnabled
 	proxyURL = defaultGithubProxyURL
 
 	if h == nil || h.repo == nil {
@@ -101,7 +99,7 @@ func (h *Handler) getGithubProxyConfig() (enabled bool, proxyURL string) {
 	}
 
 	if enabledCfg, err := h.repo.GetConfigByName("github_proxy_enabled"); err == nil && enabledCfg != nil {
-		enabled = enabledCfg.Value != "false"
+		enabled = enabledCfg.Value == "true"
 	}
 
 	if urlCfg, err := h.repo.GetConfigByName("github_proxy_url"); err == nil && urlCfg != nil && urlCfg.Value != "" {

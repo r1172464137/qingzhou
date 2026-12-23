@@ -249,7 +249,7 @@ const CONFIG_ITEMS: ConfigItem[] = [
   {
     key: "github_proxy_enabled",
     label: "开启 GitHub 加速",
-    description: "服务器安装、升级和内核下载经代理，适合 GitHub 访问受限的地区",
+    description: "默认直连 GitHub。开启后，服务器安装、升级和内核下载会经过指定的代理。",
     type: "switch",
   },
   {
@@ -257,7 +257,7 @@ const CONFIG_ITEMS: ConfigItem[] = [
     label: "加速地址",
     placeholder: "https://gcode.hostcentral.cc",
     description:
-      "GitHub 下载加速代理地址。服务器在国内、面板在海外时选「面板中转」：服务器经面板下载，面板会缓存文件",
+      "选择「面板中转」可经面板缓存公开文件。留空会使用第三方加速站 gcode.hostcentral.cc。",
     type: "input",
     dependsOn: "github_proxy_enabled",
     dependsValue: "true",
@@ -1594,14 +1594,7 @@ export default function ConfigPage() {
             {renderItem("monitor_retention_days")}
             {renderItem("github_proxy_enabled")}
             {renderItem("github_proxy_url")}
-            <GithubToken
-              usingPanelMirror={
-                configs.github_proxy_enabled !== "false" &&
-                /\/api\/v1\/open_api\/gh\/?$/.test(
-                  (configs.github_proxy_url || "").trim(),
-                )
-              }
-            />
+            <GithubToken />
           </ConfigSection>
 
           <ConfigSection
