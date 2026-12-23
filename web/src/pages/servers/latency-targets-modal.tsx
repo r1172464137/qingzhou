@@ -138,12 +138,12 @@ export function LatencyTargetsModal({
 
           {pool.length === 0 ? (
             <p className="py-4 text-center text-sm text-default-500">
-              还没有测试点，请先到网站配置添加
+              请先在「系统设置 → 延迟测试点」添加测试点
             </p>
           ) : !custom ? (
             <div className="space-y-1.5 text-sm">
               <p className="text-xs text-default-500">
-                测网站配置里打开“默认”的测试点，那边改了这里跟着变：
+                使用系统设置中的默认测试点。
               </p>
               <div className="flex flex-wrap gap-1.5">
                 {defaults.map((t) => (

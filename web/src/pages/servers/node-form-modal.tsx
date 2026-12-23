@@ -214,8 +214,8 @@ export function NodeFormModal({
                 }));
               }}
             >
-              <SelectItem key="agent" textValue="agent">
-                agent 模式
+              <SelectItem key="agent" textValue="Agent">
+                Agent 模式
               </SelectItem>
               <SelectItem key="nftables" textValue="nftables">
                 nftables 模式
@@ -225,13 +225,13 @@ export function NodeFormModal({
             {form.forwardMode === "nftables" ? (
               <Alert
                 color="warning"
-                description="nftables 模式仅支持纯转发，不支持隧道、流量控制和 agent 安装，规则将由面板通过 SSH 下发。"
+                description="nftables 模式仅支持纯转发，不支持隧道、流量控制和 Agent 安装，规则将由面板通过 SSH 下发。"
                 variant="flat"
               />
             ) : (
               <Alert
                 color="primary"
-                description="agent 模式会继续使用服务器 agent 执行转发与管理操作。"
+                description="Agent 模式会继续使用服务器上的 Agent 执行转发与管理操作。"
                 variant="flat"
               />
             )}
@@ -319,7 +319,7 @@ export function NodeFormModal({
                           SSH 配置
                         </div>
                         <div className="text-xs text-default-500">
-                          面板会通过 SSH 下发 nftables 规则，不会安装 agent。
+                          面板会通过 SSH 下发 nftables 规则，不会安装 Agent。
                         </div>
                       </div>
 
@@ -475,7 +475,7 @@ export function NodeFormModal({
                   ) : (
                     <Alert
                       color="primary"
-                      description="agent 模式下无需填写 SSH 配置；服务器安装 agent 后会自行接管转发。"
+                      description="Agent 模式下无需填写 SSH 配置；服务器安装 Agent 后会自行接管转发。"
                       variant="flat"
                     />
                   )}

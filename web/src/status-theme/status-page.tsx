@@ -583,7 +583,7 @@ export default function StatusPage() {
           <Spinner label="加载中..." size="lg" />
         </div>
       ) : !data || !t ? (
-        <Notice title={error}>管理员可在「网站配置 → 状态页」中开启</Notice>
+        <Notice title={error}>管理员可在「系统设置 → 状态页」中开启</Notice>
       ) : (
         <>
           <section className="qz-hero overflow-hidden rounded-[16px] border border-divider p-5 sm:p-6">

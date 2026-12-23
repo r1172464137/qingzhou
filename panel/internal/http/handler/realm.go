@@ -214,7 +214,7 @@ func (h *Handler) syncRealmNodes(nodeIDs []int64, override map[int64]bool) ([]st
 				continue
 			}
 			if strings.Contains(err.Error(), "不支持的内核类型") {
-				return warnings, fmt.Errorf("服务器 %s 的 agent 版本过旧，不支持 realm，请先升级服务器", h.nodeLabel(nodeID))
+				return warnings, fmt.Errorf("服务器 %s 的 Agent 版本过旧，请先升级 Agent 再使用 realm", h.nodeLabel(nodeID))
 			}
 			return warnings, fmt.Errorf("服务器 %s realm 下发失败: %w", h.nodeLabel(nodeID), err)
 		}

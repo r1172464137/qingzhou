@@ -210,7 +210,7 @@ export default function NodePage({
   const isNftablesMode = form.forwardMode === "nftables";
   const protocolControlsDisabled = protocolDisabled || isNftablesMode;
   const protocolControlsReason = isNftablesMode
-    ? "nftables 模式不支持 agent 协议开关"
+    ? "nftables 模式不支持 Agent 协议开关"
     : protocolDisabledReason || "等待服务器上线后再设置";
 
   const [selectMode, setSelectMode] = useState(false);
@@ -672,7 +672,7 @@ export default function NodePage({
     setProtocolDisabled(offline || node.forwardMode === "nftables");
     setProtocolDisabledReason(
       node.forwardMode === "nftables"
-        ? "nftables 模式不支持 agent 协议开关"
+        ? "nftables 模式不支持 Agent 协议开关"
         : offline
           ? "服务器未在线，等待服务器上线后再设置"
           : "",
@@ -701,10 +701,10 @@ export default function NodePage({
 
       if (res.code === 0) {
         if (res.data?.uninstall === "done") {
-          toast.success("已删除，服务器上的 agent 正在卸载");
+          toast.success("已删除，服务器上的 Agent 正在卸载");
         } else if (res.data?.uninstall === "pending") {
           toast.success(
-            "已删除。服务器当前离线，agent 会在下次连接面板时自动卸载",
+            "已删除。服务器当前离线，Agent 会在下次连接面板时自动卸载",
             { duration: 6000 },
           );
         } else {
@@ -840,7 +840,7 @@ export default function NodePage({
         );
 
         if (res.code === 0) {
-          toast.success(`服务器升级命令已发送，服务器将自动重启`);
+          toast.success(`已发送升级命令，Agent 将自动重启`);
         } else {
           toast.error(res.msg || "升级失败");
         }
@@ -861,7 +861,7 @@ export default function NodePage({
       });
 
       if (selectedLocalIds.length === 0) {
-        toast.error("请选择本地服务器进行升级");
+        toast.error("请选择要升级 Agent 的本地服务器");
         setUpgradeModalOpen(false);
 
         return;
@@ -878,7 +878,7 @@ export default function NodePage({
 
         if (res.code === 0) {
           toast.success(
-            `批量升级命令已发送到 ${selectedLocalIds.length} 个服务器`,
+            `已向 ${selectedLocalIds.length} 台服务器发送 Agent 升级命令`,
           );
         } else {
           toast.error(res.msg || "批量升级失败");
@@ -909,7 +909,7 @@ export default function NodePage({
       const res = await rollbackNode(node.id);
 
       if (res.code === 0) {
-        toast.success(`服务器 ${node.name} 回退命令已发送，服务器将自动重启`);
+        toast.success(`已向 ${node.name} 发送回退命令，Agent 将自动重启`);
       } else {
         toast.error(res.msg || "回退失败");
       }
@@ -1183,7 +1183,7 @@ export default function NodePage({
         const r = res.data;
         const parts = [`已删除 ${r?.deleted ?? selectedIds.size} 个服务器`];
 
-        if (r?.uninstalled) parts.push(`${r.uninstalled} 个正在卸载 agent`);
+        if (r?.uninstalled) parts.push(`${r.uninstalled} 台正在卸载 Agent`);
         if (r?.pending)
           parts.push(`${r.pending} 个离线，将在下次连接面板时卸载`);
         toast.success(parts.join("，"), { duration: 6000 });
@@ -1377,7 +1377,7 @@ export default function NodePage({
     <PageShell embedded={embedded}>
       {!embedded && (
         <PageHeader
-          description="装了 agent 的机器：搭建节点和中转、看状态和监控"
+          description="接入服务器后可以搭建节点、配置中转和查看监控"
           primary={{ key: "add", label: "新建服务器", onPress: handleAdd }}
           title="服务器"
         />
@@ -1398,7 +1398,7 @@ export default function NodePage({
           actions={[
             {
               key: "upgrade",
-              label: "升级",
+              label: "升级 Agent",
               disabled: !canBatchUpgrade || batchUpgradeLoading,
               onPress: () => openUpgradeModal("batch"),
             },
@@ -1489,7 +1489,7 @@ export default function NodePage({
       ) : nodeList.length === 0 ? (
         <EmptyHint
           action={{ key: "add", label: "新建服务器", onPress: handleAdd }}
-          text="还没有服务器。新建后在服务器上运行安装命令，服务器就会连上面板"
+          text="还没有服务器。新建后，在目标主机上运行 Agent 安装命令"
         />
       ) : displayNodes.length === 0 ? (
         <EmptyHint
@@ -1636,13 +1636,13 @@ export default function NodePage({
                       },
                       {
                         key: "upgrade",
-                        label: "升级",
+                        label: "升级 Agent",
                         disabled: !online,
                         onPress: () => openUpgradeModal("single", node.id),
                       },
                       {
                         key: "rollback",
-                        label: "回退",
+                        label: "回退 Agent",
                         disabled: !online,
                         onPress: () => handleRollbackNode(node),
                       },
@@ -1674,7 +1674,7 @@ export default function NodePage({
                 ? "远程服务器"
                 : online
                   ? "在线"
-                  : "离线 · agent 没有连上面板")
+                  : "离线 · Agent 未连接面板")
             }
             title={node?.name ?? ""}
             onClose={close}

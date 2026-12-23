@@ -847,7 +847,7 @@ EOF
   echo "📖 部署完成后请阅读下使用文档，求求了啊，不要上去就是一顿操作"
   echo "📚 文档地址: https://r1172464137.github.io/qingzhou/guide/getting-started"
   echo "💡 默认管理员账号: admin_user / admin_user"
-  echo "⚠️  登录后请立即修改默认密码！"
+  echo "首次登录时请按提示修改用户名和密码，再用新账号登录。"
 
 
 }

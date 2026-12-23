@@ -194,7 +194,7 @@ func (e *systemUpgradeExecutor) capability(ctx context.Context) systemUpgradeCap
 	if os.Getenv(panelDeployDirEnv) == "" && os.Getenv(panelBackendContainerEnv) == "" {
 		return systemUpgradeCapabilityData{
 			Standalone: true,
-			Reasons:    []string{"请下载新版程序或拉取新版镜像，保留数据目录后重启。"},
+			Reasons:    []string{"请在面板主机上更新。Docker 部署请拉取新镜像，保留原数据卷重建容器。单文件部署请替换程序，从原目录启动。"},
 		}
 	}
 	reasons := make([]string, 0)

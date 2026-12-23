@@ -42,16 +42,16 @@ export function RollbackNodeModal({
         {(onClose) => (
           <>
             <ModalHeader className="flex flex-col gap-1">
-              <h2 className="text-xl font-bold">确认回退</h2>
+              <h2 className="text-xl font-bold">回退 Agent</h2>
             </ModalHeader>
             <ModalBody>
               <p>
                 确定要将服务器{" "}
                 <strong>&quot;{nodeToRollback?.name}&quot;</strong>{" "}
-                回退到上一个版本吗？
+                上的 Agent 回退到上一个版本吗？
               </p>
               <p className="text-small text-default-500">
-                服务器将执行版本回退并自动重启，期间会导致服务器短暂离线。
+                Agent 会自动重启，期间面板将短暂显示服务器离线。
               </p>
             </ModalBody>
             <ModalFooter>
@@ -90,10 +90,10 @@ function UninstallAgentOption({
   return (
     <div className="space-y-1 border-y border-divider py-2.5">
       <Checkbox isSelected={isSelected} size="sm" onValueChange={onValueChange}>
-        同时卸载服务器上的 agent
+        同时卸载服务器上的 Agent
       </Checkbox>
       <p className="pl-6 text-xs text-default-500">
-        停止并删除 agent、内核和 nftables
+        停止并删除 Agent、内核和 nftables
         规则，恢复调优前的系统参数。服务器离线时，会在它下次连接面板时卸载。只想把服务器移到另一个面板时请取消勾选。
       </p>
     </div>

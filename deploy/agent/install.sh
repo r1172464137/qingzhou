@@ -219,7 +219,7 @@ ensure_download_url_initialized() {
 # 显示菜单
 show_menu() {
   echo "==============================================="
-  echo "           青舟 · 节点管理"
+  echo "           青舟 · 管理 Agent"
   echo "==============================================="
   echo "请选择操作："
   echo "1. 安装"
@@ -527,14 +527,14 @@ agent_service_status_hint() {
 # 获取用户输入的配置参数
 get_config_params() {
   if [[ -z "$SERVER_ADDR" || -z "$SECRET" ]]; then
-    echo "请输入配置参数："
+    echo "请从「服务器管理 → 安装命令」获取连接信息。"
     
     if [[ -z "$SERVER_ADDR" ]]; then
-      read -p "服务器地址: " SERVER_ADDR
+      read -p "面板后端地址: " SERVER_ADDR
     fi
     
     if [[ -z "$SECRET" ]]; then
-      read -p "密钥: " SECRET
+      read -p "服务器密钥: " SECRET
     fi
     
     if [[ -z "$SERVER_ADDR" || -z "$SECRET" ]]; then
@@ -555,7 +555,7 @@ done
 
 # 安装功能
 install_agent() {
-  echo "🚀 开始安装青舟节点程序…"
+  echo "🚀 开始安装青舟 Agent…"
 
   ask_proxy_config
   ensure_download_url_initialized || exit 1
@@ -572,15 +572,15 @@ install_agent() {
 
   # 停止并禁用已有服务
   if agent_service_exists; then
-    echo "🔍 检测到已安装的青舟节点服务"
+    echo "🔍 检测到已安装的青舟 Agent 服务"
     stop_agent_service
     echo "🛑 停止服务"
     disable_agent_service
     echo "🚫 禁用自启"
   fi
 
-  # 下载青舟节点程序
-  echo "⬇️ 正在下载青舟节点程序…"
+  # 下载青舟 Agent
+  echo "⬇️ 正在下载青舟 Agent…"
   rm -f "$tmp_binary"
   curl -L "$DOWNLOAD_URL" -o "$tmp_binary"
   if [[ ! -f "$tmp_binary" || ! -s "$tmp_binary" ]]; then
@@ -593,7 +593,7 @@ install_agent() {
   echo "✅ 下载完成"
 
   # 打印版本
-  echo "🔎 青舟节点版本：$($INSTALL_DIR/$AGENT_NAME -V)"
+  echo "🔎 青舟 Agent 版本：$($INSTALL_DIR/$AGENT_NAME -V)"
 
   # 写入 config.json (安装时总是创建新的)
   CONFIG_FILE="$INSTALL_DIR/config.json"
@@ -623,21 +623,21 @@ EOF
   # 检查状态
   echo "🔄 检查服务状态..."
   if agent_service_is_active; then
-    echo "✅ 安装完成，青舟节点服务已启动并设置为开机启动。"
+    echo "✅ 安装完成，青舟 Agent 服务已启动并设置为开机启动。"
     echo "📁 配置目录: $INSTALL_DIR"
     echo "🔧 服务状态: $(agent_service_status)"
   else
-    echo "❌ 青舟节点服务启动失败，请执行以下命令查看状态："
+    echo "❌ 青舟 Agent 服务启动失败，请执行以下命令查看状态："
     agent_service_status_hint
   fi
 }
 
 # 更新功能
 update_agent() {
-  echo "🔄 开始更新青舟节点程序…"
+  echo "🔄 开始更新青舟 Agent…"
   
   if [[ ! -d "$INSTALL_DIR" ]]; then
-    echo "❌ 未安装青舟节点程序，请先选择安装。"
+    echo "❌ 未安装青舟 Agent，请先选择安装。"
     return 1
   fi
 
@@ -661,7 +661,7 @@ update_agent() {
 
   # 停止服务
   if agent_service_exists; then
-    echo "🛑 停止青舟节点服务…"
+    echo "🛑 停止青舟 Agent 服务…"
     stop_agent_service
   fi
 
@@ -681,14 +681,14 @@ update_agent() {
 
 # 卸载功能
 uninstall_agent() {
-  echo "🗑️ 开始卸载青舟节点程序…"
+  echo "🗑️ 开始卸载青舟 Agent…"
   ensure_service_manager || return 1
   if [[ ! -d "$INSTALL_DIR" ]]; then
-    echo "❌ 未安装青舟节点程序。"
+    echo "❌ 未安装青舟 Agent。"
     return 1
   fi
 
-  read -p "确认卸载青舟节点程序吗？此操作将删除所有相关文件 (y/N): " confirm
+  read -p "确认卸载青舟 Agent吗？此操作将删除所有相关文件 (y/N): " confirm
   if [[ "$confirm" != "y" && "$confirm" != "Y" ]]; then
     echo "❌ 取消卸载"
     return 0

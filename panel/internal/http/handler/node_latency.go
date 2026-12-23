@@ -619,7 +619,7 @@ func (h *Handler) nodeLatencyProbe(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if len(h.latencyPool()) == 0 {
-		response.WriteJSON(w, response.ErrDefault("还没有设置延迟测试点，请到网站配置添加"))
+		response.WriteJSON(w, response.ErrDefault("请先在「系统设置 → 延迟测试点」添加测试点"))
 		return
 	}
 	results, err := h.probeNodeLatency(r.Context(), req.IDs)

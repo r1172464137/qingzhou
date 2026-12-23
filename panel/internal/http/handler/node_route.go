@@ -253,7 +253,7 @@ func routePointFrom(t latencyTarget, data map[string]interface{}, err error) rou
 		msg := err.Error()
 		switch {
 		case strings.Contains(msg, "未知命令"):
-			p.Error = "服务器 agent 版本过旧，升级后可检测回程"
+			p.Error = "服务器上的 Agent 版本过旧，升级后可检测回程"
 		case strings.Contains(msg, "NET_RAW"):
 			p.Error = "服务器没有 root / NET_RAW 权限"
 		case strings.Contains(msg, "没有 IPv6 地址"):
@@ -476,7 +476,7 @@ func (h *Handler) nodeRouteRespond(w http.ResponseWriter, r *http.Request, probe
 	}
 	if probe {
 		if len(h.latencyPool()) == 0 {
-			response.WriteJSON(w, response.ErrDefault("还没有设置延迟测试点，请到网站配置添加"))
+			response.WriteJSON(w, response.ErrDefault("请先在「系统设置 → 延迟测试点」添加测试点"))
 			return
 		}
 		if _, err := h.traceNodeRoutes(r.Context(), []int64{req.ID}, true); err != nil {

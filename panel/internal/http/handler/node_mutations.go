@@ -365,7 +365,7 @@ func (h *Handler) nodeInstall(w http.ResponseWriter, r *http.Request) {
 	panelAddr, err := h.repo.GetViteConfigValue("ip")
 	if err != nil {
 		if err == sql.ErrNoRows {
-			response.WriteJSON(w, response.ErrDefault("请先前往网站配置中设置ip"))
+			response.WriteJSON(w, response.ErrDefault("请先在「系统设置 → 基本」填写面板后端地址"))
 			return
 		}
 		response.WriteJSON(w, response.Err(-2, err.Error()))
@@ -428,7 +428,7 @@ current=$(docker inspect -f '{{.Name}}' qingzhou-agent 2>/dev/null || true)
 if [ -n "$current" ]; then
   data=$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/etc/qingzhou-agent"}}{{if eq .Type "volume"}}{{.Name}}{{else}}{{.Source}}{{end}}{{println}}{{end}}{{end}}' "$name")
   case "$data" in ''|*'
-'*) echo '无法唯一识别节点数据挂载，重装已停止' >&2; exit 1;; esac
+'*) echo '无法唯一识别 Agent 数据挂载，重装已停止' >&2; exit 1;; esac
 fi
 image=%s
 docker pull "$image"
@@ -657,11 +657,11 @@ func (h *Handler) uninstallNodeAgent(node *model.Node) nodeDeleteResult {
 			return result
 		}
 		if strings.Contains(err.Error(), "未知命令") {
-			warn("agent 版本过旧，不支持自动卸载，请在服务器上手动卸载")
+			warn("Agent 版本过旧，不支持自动卸载，请在服务器上手动卸载")
 			result.Uninstall = nodeUninstallUnsupported
 			return result
 		}
-		warn("卸载命令未确认（%v），将在 agent 重新连接时卸载", err)
+		warn("卸载命令未确认（%v），将在 Agent 重新连接时卸载", err)
 	}
 	if err := h.repo.AddNodeUninstall(node.Secret, node.Name, time.Now()); err != nil {
 		warn("记录待卸载失败：%v，请在服务器上手动卸载", err)

@@ -116,7 +116,7 @@ export function InstallCommandModal({
       onClose={() => setInstallCommandModal(false)}
     >
       <ModalContent>
-        <ModalHeader closable>安装命令 - {currentNodeName}</ModalHeader>
+        <ModalHeader closable>安装 Agent · {currentNodeName}</ModalHeader>
         <ModalBody>
           <div className="space-y-4">
             {installCommands.docker || installCommands.dockerCompose ? (
@@ -146,7 +146,7 @@ export function InstallCommandModal({
                         /etc/qingzhou-agent。请勿与脚本安装的 Agent 同时运行。
                       </li>
                       <li>
-                        面板一键升级会替换数据目录里的程序并自动重启容器；
+                        从面板升级 Agent 会替换程序并自动重启容器。
                         拉取新镜像后重建容器也会升级。
                       </li>
                       <li>
@@ -173,7 +173,7 @@ export function InstallCommandModal({
                       </li>
                       <li>使用宿主机网络，数据保存在 /etc/qingzhou-agent。</li>
                       <li>
-                        Compose 文件包含节点密钥；开启服务器调优会写入
+                        Compose 文件包含服务器密钥。开启服务器调优会写入
                         privileged: true。
                       </li>
                     </ul>
@@ -245,8 +245,8 @@ export function UpgradeNodeModal({
             <ModalHeader className="flex flex-col gap-1">
               <h2 className="text-xl font-bold">
                 {upgradeTarget === "batch"
-                  ? `批量升级 (${selectedIds.size} 个服务器)`
-                  : "升级服务器"}
+                  ? `升级 Agent（${selectedIds.size} 台服务器）`
+                  : "升级 Agent"}
               </h2>
             </ModalHeader>
             <ModalBody>
@@ -291,8 +291,8 @@ export function UpgradeNodeModal({
                   </Select>
                   <p className="text-sm text-default-500">
                     {selectedVersion
-                      ? `将升级到版本 ${selectedVersion}`
-                      : "未选择版本，将自动使用最新版"}
+                      ? `Agent 将升级到 ${selectedVersion}，系统和代理内核保持不变。`
+                      : "默认升级到最新正式版，仅更新 Agent。"}
                   </p>
                 </div>
               )}
