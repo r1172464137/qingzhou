@@ -101,7 +101,7 @@ func newOfflineNodeHandler(t *testing.T) *Handler {
 			t.Fatal(err)
 		}
 	}
-	return &Handler{repo: r, wsServer: ws.NewServer(r, "test-jwt-secret")}
+	return &Handler{repo: r, wsServer: ws.NewServer(r)}
 }
 
 func TestNodeDeleteRemembersOfflineAgent(t *testing.T) {
@@ -156,7 +156,7 @@ func TestDeletedAgentIsUninstalledWhenItReconnects(t *testing.T) {
 			if err := r.AddNodeUninstall(secret, "tokyo", time.Now()); err != nil {
 				t.Fatal(err)
 			}
-			server := ws.NewServer(r, "test-jwt-secret")
+			server := ws.NewServer(r)
 			done := make(chan struct{})
 			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 				defer close(done)

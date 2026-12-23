@@ -33,7 +33,7 @@ func consumerCleanupFixture(t *testing.T, remoteURL string) (*repo.Repository, *
 	if err := r.DB().Create(&model.Tunnel{ID: 42, Name: "live tunnel", Type: 2, Protocol: "tls", Flow: 1, TrafficRatio: 1, Status: 1}).Error; err != nil {
 		t.Fatal(err)
 	}
-	return r, &Handler{repo: r, wsServer: ws.NewServer(r, "consumer-cleanup")}
+	return r, &Handler{repo: r, wsServer: ws.NewServer(r)}
 }
 
 func TestTunnelUpdateValidationPreservesSharedRuntime(t *testing.T) {

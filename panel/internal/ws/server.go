@@ -1,6 +1,7 @@
 package ws
 
 import (
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -42,6 +43,12 @@ type nodeSession struct {
 	crypto *security.AESCrypto // 缓存的 AES 加密器，避免每条消息重建
 }
 
+type adminTicket struct {
+	claims  auth.Claims
+	origin  string
+	expires time.Time
+}
+
 type adminSession struct {
 	userID int64
 	claims auth.Claims
@@ -76,7 +83,6 @@ type CommandResult struct {
 
 type Server struct {
 	repo             *repo.Repository
-	jwtSecret        string
 	upgrader         websocket.Upgrader
 	onNodeOnline     func(nodeID int64)
 	onNodeMetric     func(nodeID int64, info SystemInfo)
@@ -85,6 +91,7 @@ type Server struct {
 
 	mu      sync.RWMutex
 	admins  map[*adminSession]struct{}
+	tickets map[string]adminTicket
 	nodes   map[int64]*nodeSession
 	byConn  map[*websocket.Conn]*nodeSession
 	pending map[string]pendingRequest
@@ -169,10 +176,10 @@ func (s *Server) SetNodeMetricHook(fn func(nodeID int64, info SystemInfo)) {
 	s.mu.Unlock()
 }
 
-func NewServer(repo *repo.Repository, jwtSecret string) *Server {
+func NewServer(repo *repo.Repository) *Server {
 	return &Server{
-		repo:      repo,
-		jwtSecret: jwtSecret,
+		repo:    repo,
+		tickets: make(map[string]adminTicket),
 		upgrader: websocket.Upgrader{
 			CheckOrigin: func(r *http.Request) bool { return true },
 		},
@@ -193,6 +200,22 @@ func (s *Server) SetUserAuthStateLookup(fn func(userID int64) (*auth.UserAuthSta
 	s.mu.Unlock()
 }
 
+// IssueAdminTicket exchanges the authenticated HTTP session for a single
+// handshake. Only the public protocol name is echoed to the browser.
+func (s *Server) IssueAdminTicket(claims auth.Claims, origin string) string {
+	key := rand.Text()
+	now := time.Now()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for id, ticket := range s.tickets {
+		if !ticket.expires.After(now) {
+			delete(s.tickets, id)
+		}
+	}
+	s.tickets[key] = adminTicket{claims: claims, origin: origin, expires: now.Add(30 * time.Second)}
+	return key
+}
+
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query()
 	typeVal := query.Get("type")
@@ -211,23 +234,26 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if typeVal == "0" {
-		claims, ok := auth.ValidateToken(secret, s.jwtSecret)
-		if !ok {
+	if typeVal == "" || typeVal == "0" {
+		protocols := websocket.Subprotocols(r)
+		if len(protocols) != 2 || protocols[0] != "realtime" {
 			http.Error(w, "forbidden", http.StatusForbidden)
 			return
 		}
-		userID, err := strconv.ParseInt(claims.Sub, 10, 64)
-		if err != nil {
+		s.mu.Lock()
+		ticket, ok := s.tickets[protocols[1]]
+		delete(s.tickets, protocols[1])
+		s.mu.Unlock()
+		if !ok || ticket.origin != r.Header.Get("Origin") || !ticket.expires.After(time.Now()) {
 			http.Error(w, "forbidden", http.StatusForbidden)
 			return
 		}
-		// Server updates are only for administrators.
-		if claims.RoleID != 0 || !s.validateAdminSession(userID, claims) {
+		userID, err := strconv.ParseInt(ticket.claims.Sub, 10, 64)
+		if err != nil || ticket.claims.RoleID != 0 || !s.validateAdminSession(userID, ticket.claims) {
 			http.Error(w, "forbidden", http.StatusForbidden)
 			return
 		}
-		s.handleAdmin(w, r, userID, claims)
+		s.handleAdmin(w, r, userID, ticket.claims)
 		return
 	}
 
@@ -235,7 +261,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleAdmin(w http.ResponseWriter, r *http.Request, userID int64, claims auth.Claims) {
-	conn, err := s.upgrader.Upgrade(w, r, nil)
+	upgrader := s.upgrader
+	upgrader.Subprotocols = []string{"realtime"}
+	conn, err := upgrader.Upgrade(w, r, nil)
 	if err != nil {
 		return
 	}

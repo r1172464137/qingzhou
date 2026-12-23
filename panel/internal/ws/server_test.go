@@ -23,7 +23,7 @@ func TestServeHTTPRejectsDisabledAdminToken(t *testing.T) {
 		t.Fatalf("generate token: %v", err)
 	}
 
-	server := NewServer(nil, secret)
+	server := NewServer(nil)
 	server.SetUserAuthStateLookup(func(userID int64) (*auth.UserAuthState, error) {
 		return &auth.UserAuthState{ID: userID, RoleID: 0, Status: 0, PasswordChangedAt: 0}, nil
 	})
@@ -45,7 +45,7 @@ func TestServeHTTPRejectsNonAdminToken(t *testing.T) {
 		t.Fatalf("generate token: %v", err)
 	}
 
-	server := NewServer(nil, secret)
+	server := NewServer(nil)
 	server.SetUserAuthStateLookup(func(userID int64) (*auth.UserAuthState, error) {
 		return &auth.UserAuthState{ID: userID, RoleID: 1, Status: 1, PasswordChangedAt: 0}, nil
 	})
@@ -57,6 +57,42 @@ func TestServeHTTPRejectsNonAdminToken(t *testing.T) {
 
 	if rec.Code != http.StatusForbidden {
 		t.Fatalf("expected forbidden for non-admin token, got %d", rec.Code)
+	}
+}
+
+func TestAdminTicketRequiresOriginalOriginAndActiveSession(t *testing.T) {
+	s := NewServer(nil)
+	claims := auth.Claims{Sub: "1", Exp: time.Now().Add(time.Hour).Unix(), IatMs: 100}
+	s.SetUserAuthStateLookup(func(id int64) (*auth.UserAuthState, error) {
+		return &auth.UserAuthState{ID: id, Status: 1, PasswordChangedAt: 50}, nil
+	})
+	for _, tc := range []struct {
+		name    string
+		origin  string
+		expired bool
+		issued  int64
+	}{
+		{"wrong origin", "https://other.test", false, 100},
+		{"expired", "https://app.test", true, 100},
+		{"password changed", "https://app.test", false, 45},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			claims.IatMs = tc.issued
+			ticket := s.IssueAdminTicket(claims, "https://app.test")
+			if tc.expired {
+				entry := s.tickets[ticket]
+				entry.expires = time.Now().Add(-time.Second)
+				s.tickets[ticket] = entry
+			}
+			r := httptest.NewRequest(http.MethodGet, "/system-info", nil)
+			r.Header.Set("Origin", tc.origin)
+			r.Header.Set("Sec-WebSocket-Protocol", "realtime, "+ticket)
+			w := httptest.NewRecorder()
+			s.ServeHTTP(w, r)
+			if w.Code != http.StatusForbidden {
+				t.Fatalf("invalid handshake: %d", w.Code)
+			}
+		})
 	}
 }
 
@@ -82,7 +118,7 @@ func TestValidateAdminSessionRejectsAuthStateChanges(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			server := NewServer(nil, secret)
+			server := NewServer(nil)
 			server.SetUserAuthStateLookup(func(userID int64) (*auth.UserAuthState, error) {
 				return tt.state, nil
 			})
@@ -106,7 +142,7 @@ func TestValidateAdminSessionRejectsExpiredToken(t *testing.T) {
 	}
 	claims.Exp = 1
 
-	server := NewServer(nil, secret)
+	server := NewServer(nil)
 	server.SetUserAuthStateLookup(func(userID int64) (*auth.UserAuthState, error) {
 		return &auth.UserAuthState{ID: userID, RoleID: 0, Status: 1, PasswordChangedAt: 0}, nil
 	})
@@ -183,7 +219,7 @@ func TestTCPPingCommandCarriesQueueAndExecutionBudget(t *testing.T) {
 	serverConn, agentConn := websocketTestPipe(t)
 	defer serverConn.Close()
 	defer agentConn.Close()
-	server := NewServer(nil, "test-secret")
+	server := NewServer(nil)
 	server.nodes[7] = &nodeSession{nodeID: 7, conn: &connWrap{conn: serverConn}}
 	done := make(chan error, 1)
 	go func() {
@@ -232,7 +268,7 @@ func TestRealtimeSessionGetsLatestNodeMetricOnConnect(t *testing.T) {
 		t.Fatalf("insert node: %v", err)
 	}
 
-	server := NewServer(r, secret)
+	server := NewServer(r)
 	server.SetUserAuthStateLookup(func(userID int64) (*auth.UserAuthState, error) {
 		return &auth.UserAuthState{ID: userID, RoleID: 0, Status: 1, PasswordChangedAt: 0}, nil
 	})
@@ -240,11 +276,24 @@ func TestRealtimeSessionGetsLatestNodeMetricOnConnect(t *testing.T) {
 	defer ts.Close()
 	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/system-info"
 
+	claims, err := auth.ParseClaims(token, secret)
+	if err != nil {
+		t.Fatal(err)
+	}
 	dialAdmin := func() *websocket.Conn {
 		t.Helper()
-		conn, _, err := websocket.DefaultDialer.Dial(wsURL+"?type=0&secret="+url.QueryEscape(token), nil)
+		ticket := server.IssueAdminTicket(claims, "https://app.test")
+		dialer := websocket.Dialer{Subprotocols: []string{"realtime", ticket}}
+		headers := http.Header{"Origin": {"https://app.test"}}
+		conn, _, err := dialer.Dial(wsURL, headers)
 		if err != nil {
 			t.Fatalf("dial admin websocket: %v", err)
+		}
+		if conn.Subprotocol() != "realtime" {
+			t.Fatal("wrong WebSocket protocol")
+		}
+		if _, resp, err := dialer.Dial(wsURL, headers); err == nil || resp.StatusCode != http.StatusForbidden {
+			t.Fatal("ticket can be replayed")
 		}
 		return conn
 	}

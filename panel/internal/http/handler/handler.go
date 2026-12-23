@@ -133,7 +133,7 @@ func New(repo *repo.Repository, jwtSecret string) *Handler {
 	h := &Handler{
 		repo:                     repo,
 		jwtSecret:                jwtSecret,
-		wsServer:                 ws.NewServer(repo, jwtSecret),
+		wsServer:                 ws.NewServer(repo),
 		metrics:                  metrics.NewIngestionService(repo),
 		healthCheck:              nil,
 		nftablesManager:          runtimenft.NewManager(nil),
@@ -206,7 +206,18 @@ func (h *Handler) GetUserAuthState(userID int64) (*auth.UserAuthState, error) {
 	return h.repo.GetUserAuthState(userID)
 }
 
+func (h *Handler) realtimeTicket(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	if !requirePost(w, r) {
+		return
+	}
+	claims := r.Context().Value(middleware.ClaimsContextKey).(auth.Claims)
+	ticket := h.wsServer.IssueAdminTicket(claims, r.Header.Get("Origin"))
+	response.WriteJSON(w, response.OK(map[string]string{"ticket": ticket}))
+}
+
 func (h *Handler) Register(mux *http.ServeMux) {
+	mux.HandleFunc("/api/v1/realtime/ticket", h.realtimeTicket)
 	mux.HandleFunc("/api/v1/user/login", h.login)
 	mux.HandleFunc("/api/v1/user/login/methods", h.loginMethods)
 	mux.HandleFunc("/api/v1/public/bootstrap", h.loginMethods)

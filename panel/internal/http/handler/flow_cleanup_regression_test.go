@@ -53,7 +53,7 @@ func newCleanupAgentWithReply(t *testing.T, reply func(cleanupAgentCommand) ws.C
 	if err := r.DB().Create(&model.Node{ID: 1, Name: "relay", Secret: secret, ServerIP: "127.0.0.1", Port: "30000", Status: 1}).Error; err != nil {
 		t.Fatal(err)
 	}
-	server := ws.NewServer(r, "test-jwt-secret")
+	server := ws.NewServer(r)
 	online := make(chan struct{})
 	server.SetNodeOnlineHook(func(int64) { close(online) })
 	serverDone := make(chan struct{})

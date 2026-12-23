@@ -1,8 +1,14 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import axios from "axios";
 
+import { issueRealtimeTicket } from "@/api";
 import { IS_DEMO, startDemoRealtime } from "@/demo";
-import { getToken } from "@/utils/session";
+import {
+  getAdminFlag,
+  getToken,
+  SESSION_STORAGE_KEYS,
+  SESSION_UPDATED_EVENT,
+} from "@/utils/session";
 
 export interface NodeRealtimeMessage {
   id?: string | number;
@@ -44,7 +50,7 @@ const getRealtimeWsUrl = (): string => {
 
   return (
     baseUrl.replace(/^http/, "ws").replace(/\/api\/v1\/$/, "") +
-    `/system-info?type=0&secret=${getToken() || ""}`
+    "/system-info"
   );
 };
 
@@ -69,7 +75,7 @@ const stateListeners = new Set<() => void>();
 const handlers = new Set<(messages: NodeRealtimeMessage[]) => void>();
 
 let socket: WebSocket | null = null;
-let socketUrl = "";
+let generation = 0;
 let attempts = 0;
 let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 let lingerTimer: ReturnType<typeof setTimeout> | null = null;
@@ -111,6 +117,7 @@ function clearTimer(t: ReturnType<typeof setTimeout> | null) {
 }
 
 function closeSocket() {
+  generation += 1;
   reconnectTimer = clearTimer(reconnectTimer);
   quietTimer = clearTimer(quietTimer);
   flushTimer = clearTimer(flushTimer);
@@ -137,19 +144,36 @@ function closeSocket() {
   });
 }
 
-function openSocket() {
+function scheduleReconnect() {
+  socket = null;
+  quietTimer = clearTimer(quietTimer);
+  attempts += 1;
+  const exhausted = attempts >= MAX_STANDARD_RECONNECT_ATTEMPTS;
+
+  setState({
+    connected: false,
+    connecting: false,
+    starting: false,
+    usingPollingFallback: exhausted,
+  });
+  if (handlers.size === 0) return;
+  const delay = exhausted
+    ? FALLBACK_RECONNECT_DELAY_MS
+    : Math.min(
+        STANDARD_RECONNECT_DELAY_MS * attempts,
+        MAX_STANDARD_RECONNECT_DELAY_MS,
+      );
+
+  reconnectTimer = setTimeout(() => {
+    reconnectTimer = null;
+    void openSocket();
+  }, delay);
+}
+
+async function openSocket() {
+  if (socket || state.connecting || !getToken() || !getAdminFlag()) return;
+  const pendingGeneration = generation;
   const url = getRealtimeWsUrl();
-
-  // Another login (a new token) must not keep the old stream.
-  if (socket && socketUrl !== url) closeSocket();
-  if (
-    socket &&
-    (socket.readyState === WebSocket.OPEN ||
-      socket.readyState === WebSocket.CONNECTING)
-  ) {
-    return;
-  }
-
   const first = attempts === 0;
 
   setState({ connecting: true, starting: first });
@@ -161,17 +185,25 @@ function openSocket() {
     }, QUIET_CONNECT_MS);
   }
 
+  const result = await issueRealtimeTicket();
+
+  if (generation !== pendingGeneration) return;
+  if (result.code !== 0) {
+    scheduleReconnect();
+
+    return;
+  }
+
   let ws: WebSocket;
 
   try {
-    ws = new WebSocket(url);
+    ws = new WebSocket(url, ["realtime", result.data.ticket]);
   } catch {
-    setState({ connected: false, connecting: false, starting: false });
+    scheduleReconnect();
 
     return;
   }
   socket = ws;
-  socketUrl = url;
 
   ws.onopen = () => {
     attempts = 0;
@@ -193,39 +225,27 @@ function openSocket() {
     } catch {}
   };
   ws.onerror = () => {};
-  ws.onclose = () => {
-    socket = null;
-    quietTimer = clearTimer(quietTimer);
-    attempts += 1;
-    const exhausted = attempts >= MAX_STANDARD_RECONNECT_ATTEMPTS;
-
-    setState({
-      connected: false,
-      connecting: false,
-      starting: false,
-      usingPollingFallback: exhausted,
-    });
-    if (handlers.size === 0) return;
-    const delay = exhausted
-      ? FALLBACK_RECONNECT_DELAY_MS
-      : Math.min(
-          STANDARD_RECONNECT_DELAY_MS * attempts,
-          MAX_STANDARD_RECONNECT_DELAY_MS,
-        );
-
-    reconnectTimer = setTimeout(() => {
-      reconnectTimer = null;
-      openSocket();
-    }, delay);
-  };
+  ws.onclose = scheduleReconnect;
 }
+
+function sessionChanged() {
+  closeSocket();
+  if (handlers.size > 0) void openSocket();
+}
+
+window.addEventListener(SESSION_UPDATED_EVENT, sessionChanged);
+window.addEventListener("storage", (event) => {
+  if (event.key === SESSION_STORAGE_KEYS.token || event.key === null) {
+    sessionChanged();
+  }
+});
 
 function subscribe(
   handler: (messages: NodeRealtimeMessage[]) => void,
 ): () => void {
   handlers.add(handler);
   lingerTimer = clearTimer(lingerTimer);
-  if (!reconnectTimer) openSocket();
+  if (!reconnectTimer) void openSocket();
 
   return () => {
     handlers.delete(handler);

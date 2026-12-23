@@ -108,7 +108,7 @@ func TestPeerShareReleaseOfflineKeepsPortAndReconnectDeletes(t *testing.T) {
 	agent := newCleanupAgent(t)
 	runtime := roleRuntimeFixture(t, agent, "middle")
 	liveServer := agent.h.wsServer
-	agent.h.wsServer = ws.NewServer(agent.h.repo, "offline-test")
+	agent.h.wsServer = ws.NewServer(agent.h.repo)
 	if code := roleRuntimeRequest(t, agent.h, `{"reservationId":"role-reservation"}`, true); code == 0 {
 		t.Fatal("offline release reported success")
 	}
@@ -185,7 +185,7 @@ func TestPeerShareUnacknowledgedApplyRecoversOrReleases(t *testing.T) {
 			agent := newCleanupAgent(t)
 			runtime := roleRuntimeFixture(t, agent, "middle")
 			liveServer := agent.h.wsServer
-			agent.h.wsServer = ws.NewServer(agent.h.repo, "offline-test")
+			agent.h.wsServer = ws.NewServer(agent.h.repo)
 			if code := roleRuntimeRequest(t, agent.h, `{"reservationId":"role-reservation","role":"middle","targets":[{"host":"127.0.0.1","port":32001,"protocol":"tls"}]}`, false); code == 0 {
 				t.Fatal("offline apply reported success")
 			}
@@ -223,7 +223,7 @@ func TestPeerShareDeleteOfflineRetainsDisabledShare(t *testing.T) {
 	agent := newCleanupAgent(t)
 	runtime := roleRuntimeFixture(t, agent, "exit")
 	liveServer := agent.h.wsServer
-	agent.h.wsServer = ws.NewServer(agent.h.repo, "offline-test")
+	agent.h.wsServer = ws.NewServer(agent.h.repo)
 	req := httptest.NewRequest(http.MethodPost, "/share/delete", strings.NewReader(fmt.Sprintf(`{"id":%d}`, runtime.ShareID)))
 	res := httptest.NewRecorder()
 	agent.h.federationShareDelete(res, req)

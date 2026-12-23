@@ -192,6 +192,9 @@ export interface DashboardData {
   >[];
 }
 
+export const issueRealtimeTicket = () =>
+  Network.post<{ ticket: string }>("/realtime/ticket");
+
 export const getDashboard = () => Network.post<DashboardData>("/dashboard");
 
 export const getNodeList = () => Network.post<NodeApiItem[]>("/node/list");
