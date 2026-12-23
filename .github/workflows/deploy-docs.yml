@@ -5,7 +5,7 @@ on:
       - main
     paths:
       - 'doc/**'
-      - 'vite-frontend/**'
+      - 'web/**'
       - '.github/workflows/deploy-docs.yml'
   workflow_dispatch:
 
@@ -37,9 +37,9 @@ jobs:
           npm run build
 
       # The online demo: the panel with recorded sample data and no backend
-      # (vite-frontend/src/demo), served at /qingzhou/demo/.
+      # (web/src/demo), served at /qingzhou/demo/.
       - name: Build demo
-        working-directory: vite-frontend
+        working-directory: web
         run: |
           npm install -g pnpm@10.28.1
           pnpm install --frozen-lockfile

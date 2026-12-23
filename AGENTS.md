@@ -6,34 +6,35 @@ Qingzhou — traffic forwarding panel: Go admin API + Vite/React UI + Go agent.
 
 | Dir | Role | Entry |
 |-----|------|-------|
-| `go-backend/` | Admin API (GORM + SQLite/PG, net/http) | `cmd/paneld/main.go` |
-| `go-gost/` | Forwarding agent (forked GOST) | `main.go` |
-| `go-gost/x/` | Protocol handlers/dialers/listeners (own module) | — |
-| `vite-frontend/` | React dashboard (shadcn bridge + Tailwind v4) | `src/App.tsx` |
-| `vite-frontend/src/status-theme/` | Built-in status page theme (separate Vite build, served by the backend at `/status/`) | `main.tsx` |
-| `go-backend/internal/statustheme/` | Status page theme host: embedded default theme, install/serve `theme.tar.gz` | `theme.go` |
+| `panel/` | Admin API (GORM + SQLite/PG, net/http) | `cmd/paneld/main.go` |
+| `agent/` | Forwarding agent (forked GOST) | `main.go` |
+| `agent/x/` | Protocol handlers/dialers/listeners (own module) | — |
+| `web/` | React dashboard (shadcn bridge + Tailwind v4) | `src/App.tsx` |
+| `web/src/status-theme/` | Built-in status page theme (separate Vite build, served by the backend at `/status/`) | `main.tsx` |
+| `panel/internal/statustheme/` | Status page theme host: embedded default theme, install/serve `theme.tar.gz` | `theme.go` |
+| `design/` | Project specifications and implementation plans | `specs/`, `plans/` |
 | `doc/` | User docs (VitePress, deployed to GitHub Pages) | `.vitepress/config.mts` |
 
-`go-gost/go.mod` uses `replace github.com/go-gost/x => ./x`.
+`agent/go.mod` uses `replace github.com/go-gost/x => ./x`.
 
 ## Commands
 
 ```bash
 # Backend
-(cd go-backend && go run ./cmd/paneld)        # SERVER_ADDR defaults to :6365
-(cd go-backend && make build)
-(cd go-backend && go test ./...)
+(cd panel && go run ./cmd/paneld)        # SERVER_ADDR defaults to :6365
+(cd panel && make build)
+(cd panel && go test ./...)
 
 # Frontend
-(cd vite-frontend && pnpm install)
-(cd vite-frontend && pnpm run dev)             # host 0.0.0.0:3000
-(cd vite-frontend && pnpm run build)           # tsc && vite build
-(cd vite-frontend && pnpm run lint)            # eslint --fix (no typecheck command)
-(cd vite-frontend && pnpm run dev:status-theme) # status theme at :3001/status/, /api -> :6365
-(cd go-backend && make status-theme)            # build the default theme into the embed dir
+(cd web && pnpm install)
+(cd web && pnpm run dev)             # host 0.0.0.0:3000
+(cd web && pnpm run build)           # tsc && vite build
+(cd web && pnpm run lint)            # eslint --fix (no typecheck command)
+(cd web && pnpm run dev:status-theme) # status theme at :3001/status/, /api -> :6365
+(cd panel && make status-theme)            # build the default theme into the embed dir
 
 # Agent
-(cd go-gost && go run .)
+(cd agent && go run .)
 
 # Docs
 (cd doc && npm ci && npm run dev)            # npm run build -> doc/.vitepress/dist
@@ -62,21 +63,21 @@ Increment the patch for fixes (0.1.1, 0.1.2), the minor for small updates (0.2.0
 ## Anti-patterns
 
 - `install.sh` / `panel_install.sh`: `REPO` must stay `r1172464137/qingzhou` (this repo is independent of upstream; don't sync it back). The release job rewrites `REPO`, the version and `PINNED_VERSION` in the release copies, so don't hand-edit those for a release.
-- Don't edit `go-gost/x/internal/util/grpc/proto/*.pb.go` (generated).
+- Don't edit `agent/x/internal/util/grpc/proto/*.pb.go` (generated).
 - Don't add frontend tests (no Vitest/Jest configured).
 - Don't reintroduce `@heroui/*` or `@nextui-org/*` packages.
 
 ## Testing
 
-- Backend: `(cd go-backend && go test ./...)` — includes contract tests in `tests/contract/`.
+- Backend: `(cd panel && go test ./...)` — includes contract tests in `tests/contract/`.
 - Frontend: no test infrastructure.
-- CI runs `gofmt -l`, `go vet` and `go test ./...` on `go-backend`, `eslint .` on the frontend, builds all three panel images (amd64, not pushed) and checks the UI, API and built-in status theme, plus one PostgreSQL contract test (env var `QINGZHOU_POSTGRES_TEST_DSN`).
+- CI runs `gofmt -l`, `go vet` and `go test ./...` on `panel`, `eslint .` on the frontend, builds all three panel images (amd64, not pushed) and checks the UI, API and built-in status theme, plus one PostgreSQL contract test (env var `QINGZHOU_POSTGRES_TEST_DSN`).
 
 ## Build quirks
 
-- `vite-frontend` uses `rolldown-vite` (Rust bundler), not standard Vite.
+- `web` uses `rolldown-vite` (Rust bundler), not standard Vite.
 - `vite.config.ts`: PWA via `vite-plugin-pwa`; build uses default minify and treeshake, no sourcemaps.
-- The backend image is built from the repo root (`docker build -f go-backend/Dockerfile .`, ignore file `go-backend/Dockerfile.dockerignore`): a Node stage builds the status theme, which `go:embed` picks up from `internal/statustheme/builtin/dist` (git-ignored; a plain `go build` serves a "not built" notice at `/status/`).
+- The backend image is built from the repo root (`docker build -f panel/Dockerfile .`, ignore file `panel/Dockerfile.dockerignore`): a Node stage builds the status theme, which `go:embed` picks up from `internal/statustheme/builtin/dist` (git-ignored; a plain `go build` serves a "not built" notice at `/status/`).
 - SQLite: existing `node` / `tunnel` / `forward` tables are not AutoMigrated; `prepareSQLiteLegacyColumns` adds any model field missing from them.
-- CI builds `go-gost` with `CGO_ENABLED=0` then compresses with UPX `--best --lzma`.
-- The release also pushes the node agent image `ghcr.io/<owner>/qingzhou-agent` from `go-gost/docker/` (same UPX binaries). In the container (`QINGZHOU_AGENT_CONTAINER=1`) there is no systemd: upgrade/rollback swap the running agent binary (`/etc/qingzhou-agent/qingzhou-agent`) and stop the agent so the restart policy brings it back.
+- CI builds `agent` with `CGO_ENABLED=0` then compresses with UPX `--best --lzma`.
+- The release also pushes the node agent image `ghcr.io/<owner>/qingzhou-agent` from `agent/docker/` (same UPX binaries). In the container (`QINGZHOU_AGENT_CONTAINER=1`) there is no systemd: upgrade/rollback swap the running agent binary (`/etc/qingzhou-agent/qingzhou-agent`) and stop the agent so the restart policy brings it back.

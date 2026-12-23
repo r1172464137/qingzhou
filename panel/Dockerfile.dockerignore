@@ -1,0 +1,17 @@
+# Context is the repository root; send only what panel/Dockerfile uses.
+*
+!panel/
+!web/
+**/node_modules
+**/dist
+**/dist-*
+**/.env.local
+**/.env.*.local
+**/.env
+**/*.tsbuildinfo
+panel/data
+panel/logs
+panel/paneld
+panel/qingzhou
+web/scripts/demo/__pycache__
+panel/internal/statustheme/builtin/dist

@@ -52,7 +52,7 @@ $RECYCLE.BIN/
 *.iml
 *.ipr
 out/
-go-gost/ss/
+agent/ss/
 # VS Code
 .vscode/
 *.code-workspace
@@ -180,13 +180,13 @@ build/
 *.so
 *.dylib
 your_app.exe
-go-backend/paneld
-go-backend/qingzhou
-go-backend/data/
+panel/paneld
+panel/qingzhou
+panel/data/
 /data/
-go-gost/gost
+agent/gost
 # Release binaries copied in to build the node agent image
-go-gost/docker/gost-*
+agent/docker/gost-*
 
 # Go 测试二进制文件
 *.test
@@ -226,8 +226,8 @@ secrets.json
 *.pfx
 
 # Go-gost 特定配置文件
-go-gost/config.json
-go-gost/gost.json
+agent/config.json
+agent/gost.json
 
 # ==========================================
 # 备份和临时文件
@@ -271,16 +271,16 @@ commit.sh
 .opencode/
 analysis/
 sql/
-!go-backend/internal/store/sqlite/sql/
-!go-backend/internal/store/sqlite/sql/schema.sql
-!go-backend/internal/store/sqlite/sql/data.sql
-!go-backend/internal/store/postgres/sql/
-!go-backend/internal/store/postgres/sql/schema.sql
-!go-backend/internal/store/postgres/sql/data.sql
-go-backend/qingzhou.db-shm
+!panel/internal/store/sqlite/sql/
+!panel/internal/store/sqlite/sql/schema.sql
+!panel/internal/store/sqlite/sql/data.sql
+!panel/internal/store/postgres/sql/
+!panel/internal/store/postgres/sql/schema.sql
+!panel/internal/store/postgres/sql/data.sql
+panel/qingzhou.db-shm
 .gitignore
-go-backend/qingzhou.db-wal
-go-backend/cmd/paneld/paneld
+panel/qingzhou.db-wal
+panel/cmd/paneld/paneld
 
 # VitePress docs
 doc/node_modules/

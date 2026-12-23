@@ -73,7 +73,7 @@ jobs:
           path: |
             ~/.cache/go-build
             ~/go/pkg/mod
-          key: ${{ runner.os }}-go-${{ hashFiles('go-gost/go.sum') }}
+          key: ${{ runner.os }}-go-${{ hashFiles('agent/go.sum') }}
           restore-keys: |
             ${{ runner.os }}-go-
 
@@ -85,21 +85,21 @@ jobs:
           rm -rf upx-4.2.1-amd64_linux*
 
       - name: Build Agent binary (AMD64)
-        working-directory: ./go-gost
+        working-directory: ./agent
         run: CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="-s -w -X main.version=${{ needs.check-version.outputs.version }}" -o qingzhou-agent-amd64
 
       - name: Build Agent binary (ARM64)
-        working-directory: ./go-gost
+        working-directory: ./agent
         run: CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -ldflags="-s -w -X main.version=${{ needs.check-version.outputs.version }}" -o qingzhou-agent-arm64
 
       - name: Compress with UPX
-        working-directory: ./go-gost
+        working-directory: ./agent
         run: |
           upx --best --lzma qingzhou-agent-amd64
           upx --best --lzma qingzhou-agent-arm64
 
       - name: Generate SHA256 checksums
-        working-directory: ./go-gost
+        working-directory: ./agent
         run: |
           sha256sum qingzhou-agent-amd64 > qingzhou-agent-amd64.sha256
           sha256sum qingzhou-agent-arm64 > qingzhou-agent-arm64.sha256
@@ -108,7 +108,7 @@ jobs:
         uses: actions/upload-artifact@v6
         with:
           name: agent-binary-amd64
-          path: ./go-gost/qingzhou-agent-amd64
+          path: ./agent/qingzhou-agent-amd64
           # Only passed to the later jobs of this run; the release keeps the binaries.
           retention-days: 1
 
@@ -116,7 +116,7 @@ jobs:
         uses: actions/upload-artifact@v6
         with:
           name: agent-binary-arm64
-          path: ./go-gost/qingzhou-agent-arm64
+          path: ./agent/qingzhou-agent-arm64
           # Only passed to the later jobs of this run; the release keeps the binaries.
           retention-days: 1
 
@@ -124,7 +124,7 @@ jobs:
         uses: actions/upload-artifact@v6
         with:
           name: agent-checksum-amd64
-          path: ./go-gost/qingzhou-agent-amd64.sha256
+          path: ./agent/qingzhou-agent-amd64.sha256
           # Only passed to the later jobs of this run; the release keeps the binaries.
           retention-days: 1
 
@@ -132,7 +132,7 @@ jobs:
         uses: actions/upload-artifact@v6
         with:
           name: agent-checksum-arm64
-          path: ./go-gost/qingzhou-agent-arm64.sha256
+          path: ./agent/qingzhou-agent-arm64.sha256
           # Only passed to the later jobs of this run; the release keeps the binaries.
           retention-days: 1
 
@@ -152,7 +152,7 @@ jobs:
         uses: actions/download-artifact@v7
         with:
           pattern: agent-binary-*
-          path: ./go-gost/docker
+          path: ./agent/docker
           merge-multiple: true
 
       - name: Set up QEMU
@@ -179,7 +179,7 @@ jobs:
             --label org.opencontainers.image.source=https://github.com/${{ github.repository }} \
             --push \
             -t ${{ env.REGISTRY }}/${OWNER}/qingzhou-agent:${VERSION} \
-            ./go-gost/docker
+            ./agent/docker
 
   build-panel:
     name: Build panel archives and images
@@ -224,7 +224,7 @@ jobs:
               --label "org.opencontainers.image.version=$VERSION" \
               --label "org.opencontainers.image.revision=$GITHUB_SHA" \
               --push --tag "$REGISTRY/$OWNER/$image:$VERSION" \
-              -f go-backend/Dockerfile .
+              -f panel/Dockerfile .
           done
 
   create-release:

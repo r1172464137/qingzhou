@@ -13,7 +13,7 @@ chmod +x "$fixture/agent"
 
 run_agent() {
   docker run --rm \
-    -v "$ROOT_DIR/go-gost/docker/entrypoint.sh:/entrypoint.sh:ro" \
+    -v "$ROOT_DIR/agent/docker/entrypoint.sh:/entrypoint.sh:ro" \
     -v "$fixture/agent:/usr/local/bin/qingzhou-agent:ro" \
     -e QINGZHOU_AGENT_IMAGE_VERSION="${image_version:-next}" \
     "$@" alpine:3.22 sh /entrypoint.sh

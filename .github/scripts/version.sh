@@ -8,10 +8,10 @@ if [[ ! "$version" =~ ^$number\.$number\.$number(-(alpha|beta)\.[1-9][0-9]*)?$ ]
   exit 1
 fi
 if [[ ${2:-} == --set ]]; then
-  sed -i -E "s/^const Version = .*$/const Version = \"$version\"/" go-backend/internal/config/config.go
-  sed -i -E "s/^([[:space:]]+version = ).*$/\1\"$version\"/" go-gost/version.go
-  sed -i -E "s/^  \"version\": .*$/  \"version\": \"$version\",/" vite-frontend/package.json
+  sed -i -E "s/^const Version = .*$/const Version = \"$version\"/" panel/internal/config/config.go
+  sed -i -E "s/^([[:space:]]+version = ).*$/\1\"$version\"/" agent/version.go
+  sed -i -E "s/^  \"version\": .*$/  \"version\": \"$version\",/" web/package.json
 fi
-grep -Fx "const Version = \"$version\"" go-backend/internal/config/config.go
-grep -F "version = \"$version\"" go-gost/version.go
-grep -Fx "  \"version\": \"$version\"," vite-frontend/package.json
+grep -Fx "const Version = \"$version\"" panel/internal/config/config.go
+grep -F "version = \"$version\"" agent/version.go
+grep -Fx "  \"version\": \"$version\"," web/package.json

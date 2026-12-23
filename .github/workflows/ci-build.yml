@@ -15,7 +15,7 @@ jobs:
 
       - name: Run installer regression tests
         run: |
-          bash .github/scripts/version.sh "$(node -p 'require("./vite-frontend/package.json").version')"
+          bash .github/scripts/version.sh "$(node -p 'require("./web/package.json").version')"
           bash test-install-scripts-proxy.sh
           bash test-project-identity.sh
 
@@ -30,7 +30,7 @@ jobs:
     runs-on: ubuntu-latest
     defaults:
       run:
-        working-directory: vite-frontend
+        working-directory: web
     steps:
       - uses: actions/checkout@v5
 
@@ -69,7 +69,7 @@ jobs:
     runs-on: ubuntu-latest
     defaults:
       run:
-        working-directory: go-backend
+        working-directory: panel
     steps:
       - uses: actions/checkout@v5
 
@@ -77,7 +77,7 @@ jobs:
         uses: actions/setup-go@v6
         with:
           go-version: '1.25'
-          cache-dependency-path: go-backend/go.sum
+          cache-dependency-path: panel/go.sum
 
       - name: Download dependencies
         run: go mod download
@@ -95,7 +95,7 @@ jobs:
         run: go test -count=1 ./...
 
   # The release builds this image from the repository root with the built-in
-  # status page theme compiled in (go-backend/Dockerfile). Build it here
+  # status page theme compiled in (panel/Dockerfile). Build it here
   # (amd64 only, not pushed) and check the running panel serves the theme,
   # so a broken Dockerfile or ignore file shows up before a release.
   backend-image:
@@ -116,11 +116,11 @@ jobs:
             --target allinone \
             --load \
             -t qingzhou-backend-ci \
-            -f go-backend/Dockerfile \
+            -f panel/Dockerfile \
             .
           for target in backend frontend; do
             docker buildx build --platform linux/amd64 --load --target "$target" \
-              -t "qingzhou-ci-$target" -f go-backend/Dockerfile .
+              -t "qingzhou-ci-$target" -f panel/Dockerfile .
           done
 
       - name: Check the panel serves the built-in status theme
@@ -180,7 +180,7 @@ jobs:
           --health-retries 10
     defaults:
       run:
-        working-directory: go-backend
+        working-directory: panel
     steps:
       - uses: actions/checkout@v5
 
@@ -188,7 +188,7 @@ jobs:
         uses: actions/setup-go@v6
         with:
           go-version: '1.25'
-          cache-dependency-path: go-backend/go.sum
+          cache-dependency-path: panel/go.sum
 
       - name: Download dependencies
         run: go mod download
@@ -203,7 +203,7 @@ jobs:
     runs-on: ubuntu-latest
     defaults:
       run:
-        working-directory: go-gost
+        working-directory: agent
     steps:
       - uses: actions/checkout@v5
 
@@ -211,7 +211,7 @@ jobs:
         uses: actions/setup-go@v6
         with:
           go-version: '1.25'
-          cache-dependency-path: go-gost/go.sum
+          cache-dependency-path: agent/go.sum
 
       - name: Download dependencies
         run: go mod download

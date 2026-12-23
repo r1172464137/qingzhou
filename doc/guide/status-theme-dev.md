@@ -2,7 +2,7 @@
 
 状态页主题是一个独立的单页应用（任意框架），由面板在 `/status/` 下提供，数据来自面板的公开状态接口。机制参考了 [monitor](https://github.com/monitor-probe/monitor) 的公开页主题，青舟使用独立的状态接口，monitor 的主题需要适配后才能使用。
 
-内置主题的源码在仓库的 `vite-frontend/src/status-theme/`，可以作为参考。
+内置主题的源码在仓库的 `web/src/status-theme/`，可以作为参考。
 
 ## 主题包
 
@@ -212,7 +212,7 @@ interface PublicStatusPingHistory {
 
 ## 本地开发
 
-1. 运行一个面板后端（`cd go-backend && go run ./cmd/paneld`，默认 `:6365`），在设置里开启状态页。
+1. 运行一个面板后端（`cd panel && go run ./cmd/paneld`，默认 `:6365`），在设置里开启状态页。
 2. 在开发服务器里把 `/api` 代理到后端，例如 Vite：
 
    ```ts
@@ -221,7 +221,7 @@ interface PublicStatusPingHistory {
 
 3. 打包 `theme.tar.gz`，在 **设置 → 状态页 → 主题** 上传测试。
 
-内置主题的开发方式：`cd vite-frontend && pnpm run dev:status-theme`，打开 `http://localhost:3001/status/`；`cd go-backend && make status-theme` 会构建它并放到后端嵌入的位置。
+内置主题的开发方式：`cd web && pnpm run dev:status-theme`，打开 `http://localhost:3001/status/`；`cd panel && make status-theme` 会构建它并放到后端嵌入的位置。
 
 ## 发布
 

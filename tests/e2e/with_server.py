@@ -144,8 +144,8 @@ Examples:
 
   # Custom server configuration
   python with_server.py \\
-    --server "make run" --port 6365 --cwd go-backend \\
-    --server "pnpm run dev" --port 3000 --cwd vite-frontend \\
+    --server "make run" --port 6365 --cwd panel \\
+    --server "pnpm run dev" --port 3000 --cwd web \\
     -- pytest -v
 
   # Use custom backend port
@@ -204,13 +204,13 @@ Examples:
     )
     parser.add_argument(
         "--backend-cwd",
-        default="go-backend",
-        help="Working directory for backend (default: go-backend)",
+        default="panel",
+        help="Working directory for backend (default: panel)",
     )
     parser.add_argument(
         "--frontend-cwd",
-        default="vite-frontend",
-        help="Working directory for frontend (default: vite-frontend)",
+        default="web",
+        help="Working directory for frontend (default: web)",
     )
     parser.add_argument(
         "--jwt-secret",

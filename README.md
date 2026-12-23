@@ -54,12 +54,12 @@ curl -fL https://github.com/r1172464137/qingzhou/releases/latest/download/panel_
 
 ## 本地开发
 
-构建一体版可在 `go-backend` 下运行 `make allinone`，生成 `./qingzhou`。分开调试时按下面的步骤启动。
+构建一体版可在 `panel` 下运行 `make allinone`，生成 `./qingzhou`。分开调试时按下面的步骤启动。
 
 从仓库根目录打开两个终端。以下命令使用 Bash、Go 1.25 或更高版本、Node.js 和 pnpm。后端首次启动会在 `~/.local/share/qingzhou-dev` 中创建 SQLite 数据库和登录密钥。
 
 ```bash
-cd go-backend
+cd panel
 data_dir="$HOME/.local/share/qingzhou-dev"
 mkdir -p "$data_dir/logs"
 SERVER_ADDR=127.0.0.1:6365 DB_PATH="$data_dir/qingzhou.db" LOG_DIR="$data_dir/logs" go run ./cmd/paneld
@@ -68,7 +68,7 @@ SERVER_ADDR=127.0.0.1:6365 DB_PATH="$data_dir/qingzhou.db" LOG_DIR="$data_dir/lo
 在另一个终端启动前端。
 
 ```bash
-cd vite-frontend
+cd web
 pnpm install --frozen-lockfile
 VITE_API_BASE=http://127.0.0.1:6365 pnpm run dev --host 127.0.0.1
 ```

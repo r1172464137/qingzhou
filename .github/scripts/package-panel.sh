@@ -10,7 +10,7 @@ trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$out"
 docker buildx build --platform linux/amd64,linux/arm64 \
   --target packages --build-arg GITHUB_REPO="$repo" \
-  --output "type=local,dest=$tmp" -f go-backend/Dockerfile .
+  --output "type=local,dest=$tmp" -f panel/Dockerfile .
 test -s "$tmp/linux_amd64/web/index.html"
 cmp "$tmp/linux_amd64/web/index.html" "$tmp/linux_arm64/web/index.html"
 (cd "$tmp/linux_amd64/web" && zip -q -r "$tmp/qingzhou-frontend-$version.zip" .)
