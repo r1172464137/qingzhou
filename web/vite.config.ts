@@ -45,7 +45,7 @@ export default defineConfig({
       workbox: {
         navigateFallback: "/index.html",
         navigateFallbackDenylist: [
-          /^\/(api|status|flow|system-info|error)(\/|\?|$)/,
+          /^\/(api|s|status|flow|system-info|error)(\/|\?|$)/,
         ],
         cleanupOutdatedCaches: true,
         maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,

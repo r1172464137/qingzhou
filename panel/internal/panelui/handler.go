@@ -52,7 +52,7 @@ func New(api http.Handler) (http.Handler, error) {
 		name := strings.TrimPrefix(r.URL.Path, "/")
 		prefix, _, nested := strings.Cut(name, "/")
 		switch prefix {
-		case "api", "flow", "system-info", "status", "error":
+		case "api", "s", "flow", "system-info", "status", "error":
 			api.ServeHTTP(w, r)
 			return
 		}

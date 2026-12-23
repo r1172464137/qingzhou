@@ -36,8 +36,7 @@ func TestSubscriptionContract(t *testing.T) {
 		return resp.Code, string(body), resp.Header().Get("Subscription-Userinfo")
 	}
 
-	// A default subscription (with its own credentials) always exists and is
-	// what the old API returns.
+	// A fresh database starts with a default subscription.
 	list := kernelContractPost(t, router, admin, "/api/v1/subscription/list", `{}`).Data.(map[string]interface{})
 	items := list["items"].([]interface{})
 	if len(items) != 1 || items[0].(map[string]interface{})["kind"] != "share" || len(list["regions"].([]interface{})) < 10 {
@@ -45,7 +44,7 @@ func TestSubscriptionContract(t *testing.T) {
 	}
 	def := items[0].(map[string]interface{})
 	info := kernelContractPost(t, router, admin, "/api/v1/inbound/sub/info", `{}`).Data.(map[string]interface{})
-	if info["path"] != def["path"] || valueAsInt(def["nodeCount"]) != 2 {
+	if info["path"] != def["path"] || def["path"] != "/s/"+def["token"].(string) || valueAsInt(def["nodeCount"]) != 2 {
 		t.Fatalf("legacy info must point at the default subscription: %v vs %v", info, def)
 	}
 

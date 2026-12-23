@@ -61,7 +61,10 @@ func RequestLog(next http.Handler) http.Handler {
 		start := time.Now()
 		next.ServeHTTP(sw, r)
 		route := path.Clean(r.URL.Path)
-		if strings.HasPrefix(route, "/api/v1/open_api/sub/") {
+		switch {
+		case strings.HasPrefix(route, "/s/"):
+			route = "/s/{token}"
+		case strings.HasPrefix(route, "/api/v1/open_api/sub/"):
 			route = "/api/v1/open_api/sub/{token}"
 		}
 		log.Printf("%s %s -> %d (%s)", r.Method, route, sw.status, time.Since(start).String())

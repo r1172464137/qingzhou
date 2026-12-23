@@ -10,6 +10,7 @@ import (
 	"log"
 	"net/http"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -354,6 +355,7 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	mux.HandleFunc("/api/v1/inbound/relay/update", h.inboundRelayUpdate)
 	mux.HandleFunc("/api/v1/inbound/relay/delete", h.inboundRelayDelete)
 	mux.HandleFunc("/api/v1/inbound/relay/probe", h.inboundRelayProbe)
+	mux.HandleFunc("/s/", h.openSubscription)
 	mux.HandleFunc("/api/v1/open_api/sub/", h.openSubscription)
 	mux.HandleFunc(ghMirrorPath, h.githubMirror)
 	mux.HandleFunc("/api/v1/tunnel/list", h.tunnelList)
@@ -674,18 +676,32 @@ func (h *Handler) forwardList(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) openAPISubStore(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	if r.Method != http.MethodGet {
+	var req struct {
+		User     string `json:"user"`
+		Password string `json:"pwd"`
+		Tunnel   string `json:"tunnel"`
+	}
+	switch r.Method {
+	case http.MethodPost:
+		if err := decodeJSON(r.Body, &req); err != nil {
+			response.WriteJSON(w, response.ErrDefault("请求格式不正确"))
+			return
+		}
+	case http.MethodGet:
+		if os.Getenv("QINGZHOU_LEGACY_USAGE_GET") != "1" {
+			w.Header().Set("Allow", http.MethodPost)
+			http.Error(w, "请改用 POST，在请求正文中提交账号和密码", http.StatusMethodNotAllowed)
+			return
+		}
+		q := r.URL.Query()
+		req.User, req.Password, req.Tunnel = q.Get("user"), q.Get("pwd"), q.Get("tunnel")
+	default:
 		response.WriteJSON(w, response.ErrDefault("请求失败"))
 		return
 	}
-	if h == nil || h.repo == nil {
-		response.WriteJSON(w, response.Err(-2, "database unavailable"))
-		return
-	}
-
-	username := strings.TrimSpace(r.URL.Query().Get("user"))
-	password := strings.TrimSpace(r.URL.Query().Get("pwd"))
-	tunnel := strings.TrimSpace(r.URL.Query().Get("tunnel"))
+	username := strings.TrimSpace(req.User)
+	password := strings.TrimSpace(req.Password)
+	tunnel := strings.TrimSpace(req.Tunnel)
 	if tunnel == "" {
 		tunnel = "-1"
 	}

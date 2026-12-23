@@ -180,7 +180,24 @@ func TestPublicConfigGetAndAuthConfigContract(t *testing.T) {
 	assertCodeMsg(t, configSecretResp, 403, "禁止访问敏感配置")
 }
 
+func TestUsageCredentialsInBody(t *testing.T) {
+	t.Setenv("QINGZHOU_LEGACY_USAGE_GET", "")
+	router, _ := setupContractRouter(t, "contract-jwt-secret")
+	const path = "/api/v1/open_api/sub_store"
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, path+"?user=admin_user&pwd=admin_user", nil))
+	if w.Code != http.StatusMethodNotAllowed || w.Header().Get("subscription-userinfo") != "" {
+		t.Fatal("URL credentials were accepted without opting in")
+	}
+	w = httptest.NewRecorder()
+	router.ServeHTTP(w, httptest.NewRequest(http.MethodPost, path, strings.NewReader(`{"user":"admin_user","pwd":"admin_user"}`)))
+	if w.Header().Get("subscription-userinfo") == "" || w.Header().Get("Cache-Control") != "no-store" {
+		t.Fatal("missing usage result or cache protection")
+	}
+}
+
 func TestOpenAPISubStoreContracts(t *testing.T) {
+	t.Setenv("QINGZHOU_LEGACY_USAGE_GET", "1")
 	router, r := setupContractRouter(t, "contract-jwt-secret")
 
 	const tunnelFlowGB = int64(500)
@@ -262,6 +279,7 @@ func TestOpenAPISubStoreContracts(t *testing.T) {
 }
 
 func TestSubscriptionLogsAndLegacyPasswordPolicy(t *testing.T) {
+	t.Setenv("QINGZHOU_LEGACY_USAGE_GET", "1")
 	router, r := setupContractRouter(t, "contract-jwt-secret")
 	seedLegacyUser(t, r, 9102, "legacy-user", "legacy-password")
 	var logs bytes.Buffer
@@ -272,6 +290,7 @@ func TestSubscriptionLogsAndLegacyPasswordPolicy(t *testing.T) {
 		router.ServeHTTP(resp, httptest.NewRequest(http.MethodGet, path, nil))
 		return resp
 	}
+	get("/s/token-sentinel?type=clash")
 	get("/api/v1/open_api/sub/token-sentinel?type=clash")
 	get("/api/v1/open_api//sub%2Ftoken-sentinel")
 	for i := 0; i < 10; i++ {
@@ -294,6 +313,7 @@ func TestSubscriptionLogsAndLegacyPasswordPolicy(t *testing.T) {
 }
 
 func TestLegacyPasswordMigratesOnSubStore(t *testing.T) {
+	t.Setenv("QINGZHOU_LEGACY_USAGE_GET", "1")
 	router, r := setupContractRouter(t, "contract-jwt-secret")
 	legacyChangedAt := seedLegacyUser(t, r, 9102, "legacy-substore-user", "legacy-substore-pass")
 
@@ -317,6 +337,7 @@ func TestLegacyPasswordMigratesOnSubStore(t *testing.T) {
 }
 
 func TestDisabledLegacyPasswordIsRejectedOnSubStoreWithoutMigration(t *testing.T) {
+	t.Setenv("QINGZHOU_LEGACY_USAGE_GET", "1")
 	router, r := setupContractRouter(t, "contract-jwt-secret")
 	legacyChangedAt := seedLegacyUserWithStatus(t, r, 9106, "disabled-substore-user", "disabled-substore-pass", 0)
 

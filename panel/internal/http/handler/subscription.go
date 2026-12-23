@@ -556,7 +556,7 @@ func (h *Handler) subscriptionView(s *model.Subscription, c *subContext, now tim
 	}
 	pipe := parsePipeline(s.Options)
 	return subscriptionView{
-		ID: s.ID, Name: s.Name, Kind: s.Kind, Token: s.Token, Path: "/api/v1/open_api/sub/" + s.Token,
+		ID: s.ID, Name: s.Name, Kind: s.Kind, Token: s.Token, Path: "/s/" + s.Token,
 		GroupIDs: groupIDs, SharedIDs: shared, Options: pipe,
 		CreatedTime: s.CreatedTime, UpdatedTime: s.UpdatedTime, MemberSince: s.MemberSince,
 		ExpireTime: s.ExpireTime, Enabled: s.Enabled == 1, Active: subActive(s, now), Remark: s.Remark,
@@ -1057,6 +1057,6 @@ func (h *Handler) inboundSubInfo(w http.ResponseWriter, r *http.Request) {
 	}
 	response.WriteJSON(w, response.OK(map[string]interface{}{
 		"token": s.Token,
-		"path":  "/api/v1/open_api/sub/" + s.Token,
+		"path":  "/s/" + s.Token,
 	}))
 }

@@ -590,15 +590,15 @@ func (h *Handler) inboundShare(w http.ResponseWriter, r *http.Request) {
 	response.WriteJSON(w, response.OK(out))
 }
 
-// openSubscription serves GET /api/v1/open_api/sub/{token}. It is outside
-// JWT auth; the 128-bit token is the credential and is compared in constant
-// time.
+// Both subscription paths refer to the same revocable token.
 func (h *Handler) openSubscription(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	token := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/v1/open_api/sub/"), "/")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	token := strings.Trim(strings.TrimPrefix(r.URL.Path, r.Pattern), "/")
 	if len(token) != 32 {
 		http.NotFound(w, r)
 		return
@@ -675,7 +675,6 @@ func (h *Handler) openSubscription(w http.ResponseWriter, r *http.Request) {
 	}
 
 	w.Header().Set("Content-Type", contentType)
-	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Subscription-Userinfo", fmt.Sprintf("upload=%d; download=%d; total=%d; expire=%d", up, down, total, expire))
 	w.Header().Set("Profile-Update-Interval", "12")
 	// Clients use the file name as the profile name.
