@@ -49,34 +49,74 @@ if [ -n "$prev" ]; then
   echo
 fi
 
+download="https://github.com/$REPO/releases/download/$VERSION"
+guide="https://${REPO%%/*}.github.io/${REPO#*/}/guide"
 cat <<EOF
 ## 安装青舟 $VERSION
 
-### 一体版
+管理界面、API 和状态页共用一个端口。已有面板请先[备份数据]($guide/backup)，按[原部署方式升级]($guide/upgrade)。
 
-同一个端口提供管理面板、API 和状态页。首次启动后访问 \`http://服务器IP:6365\`，初始账号和密码均为 \`admin_user\`，登录后立即修改。
+### Docker 单容器
 
-\`\`\`bash
-docker run -d --name qingzhou --restart unless-stopped -p 6365:6365 -v qingzhou-data:/app/data $IMAGE_PREFIX/qingzhou-allinone:$VERSION
-\`\`\`
-
-也可以下载 [Linux AMD64](https://github.com/$REPO/releases/download/$VERSION/qingzhou-allinone-$VERSION-linux-amd64.tar.gz) 或 [Linux ARM64](https://github.com/$REPO/releases/download/$VERSION/qingzhou-allinone-$VERSION-linux-arm64.tar.gz)，解压后运行 \`./qingzhou\`。请在固定目录启动，升级时保留 \`data/\`。
-
-### 独立部署
-
-- [前端静态包](https://github.com/$REPO/releases/download/$VERSION/qingzhou-frontend-$VERSION.zip) · 后端二进制 [AMD64](https://github.com/$REPO/releases/download/$VERSION/qingzhou-backend-$VERSION-linux-amd64.tar.gz) / [ARM64](https://github.com/$REPO/releases/download/$VERSION/qingzhou-backend-$VERSION-linux-arm64.tar.gz)
-- 如需同时运行，解压前端至 \`web/\`，运行 \`QINGZHOU_WEB_DIR=./web ./paneld\`。单独运行 \`./paneld\` 仅提供后台接口和状态页。
-- 以上压缩包均可用 \`SHA256SUMS\` 校验。
-
-### 双容器安装与升级
-
-使用原有安装脚本部署的面板可以继续在设置中升级正式版。首次安装运行以下命令。
+在装有 Docker 的 Linux 主机上运行。这个命令固定安装 $VERSION，默认端口为 \`6365\`。
 
 \`\`\`bash
-curl -fL https://github.com/$REPO/releases/download/$VERSION/panel_install.sh -o panel_install.sh && bash panel_install.sh
+docker run -d --name qingzhou --restart unless-stopped \\
+  -p 6365:6365 -v qingzhou-data:/app/data \\
+  $IMAGE_PREFIX/qingzhou:$VERSION
 \`\`\`
 
-添加节点时，在「服务器管理」复制对应服务器的安装命令。直接下载节点程序请按处理器架构选择 \`qingzhou-agent-amd64\` 或 \`qingzhou-agent-arm64\`，并使用同名的 \`.sha256\` 文件校验。
+### Linux 单文件
 
-[快速上手](https://${REPO%%/*}.github.io/${REPO#*/}/guide/getting-started) · [升级说明](https://${REPO%%/*}.github.io/${REPO#*/}/guide/upgrade)
+在主机上运行 \`uname -m\`。按输出下载，解压后在固定目录运行 \`./qingzhou\`，默认端口为 \`6365\`。升级时保留 \`data/\`。
+
+| 主机架构 | 下载 |
+| --- | --- |
+| \`x86_64\` | [青舟 $VERSION · AMD64]($download/qingzhou-$VERSION-linux-amd64.tar.gz) |
+| \`aarch64\` | [青舟 $VERSION · ARM64]($download/qingzhou-$VERSION-linux-arm64.tar.gz) |
+
+### Docker 双容器
+
+用 [面板脚本]($download/panel_install.sh) 部署，支持面板内升级。首次安装选「1. 安装面板」，默认管理端口为 \`6366\`。已有双容器可在原部署目录选「2. 更新面板」。
+
+\`\`\`bash
+curl -fL -o panel_install.sh $download/panel_install.sh && bash panel_install.sh
+\`\`\`
+
+**首次登录**　访问 \`http://服务器IP:管理端口\`，用户名和密码都是 \`admin_user\`。按提示更改用户名和密码，再重新登录。
+
+[安装指南]($guide/install) · [升级说明]($guide/upgrade) · [开通第一条订阅]($guide/getting-started)
+
+<details>
+<summary>单独下载前端、后端</summary>
+
+- [前端静态包]($download/qingzhou-frontend-$VERSION.zip)
+- 后端程序 [Linux AMD64]($download/qingzhou-backend-$VERSION-linux-amd64.tar.gz) · [Linux ARM64]($download/qingzhou-backend-$VERSION-linux-arm64.tar.gz)
+
+将同版前端解压到 \`web/\`，解压后端后运行 \`QINGZHOU_WEB_DIR=./web ./paneld\`。单独运行 \`./paneld\` 仅提供后端接口和状态页。[分开部署说明]($guide/install#split)
+
+</details>
+
+<details>
+<summary>接入服务器或更新 Agent</summary>
+
+在「服务器管理」复制对应服务器的安装命令。[install.sh]($download/install.sh) 仅用于安装 Agent。已有成员账号可直接登录面板[领取订阅]($guide/install#member)。
+
+| 服务器架构 | Agent 程序 | 校验 |
+| --- | --- | --- |
+| AMD64 | [qingzhou-agent-amd64]($download/qingzhou-agent-amd64) | [SHA-256]($download/qingzhou-agent-amd64.sha256) |
+| ARM64 | [qingzhou-agent-arm64]($download/qingzhou-agent-arm64) | [SHA-256]($download/qingzhou-agent-arm64.sha256) |
+
+</details>
+
+<details>
+<summary>校验下载文件</summary>
+
+把 [SHA256SUMS]($download/SHA256SUMS) 放到下载目录中，确认已下载的每个目标文件都通过校验。
+
+\`\`\`bash
+sha256sum --ignore-missing -c SHA256SUMS
+\`\`\`
+
+</details>
 EOF
