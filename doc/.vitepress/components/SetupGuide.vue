@@ -267,6 +267,7 @@ onUnmounted(() => window.removeEventListener("hashchange", followHash));
       </details>
     </template>
   </section>
+  <slot v-if="task === 'docker'" />
 </template>
 
 <style scoped>
@@ -278,8 +279,8 @@ onUnmounted(() => window.removeEventListener("hashchange", followHash));
   overflow-wrap: anywhere;
 }
 h1, h2, strong, summary { font-weight: 600; }
-h1 { font-size: clamp(22px, 3.8vw, 28px); letter-spacing: -0.035em; }
-h2 { font-size: 20px; margin: 26px 0 10px; }
+.guide h1 { font-size: clamp(22px, 3.8vw, 28px); letter-spacing: -0.035em; }
+.guide h2 { font-size: 20px; margin: 26px 0 10px; border-top: none; padding-top: 0; }
 p, ol, ul { margin: 12px 0; }
 ol { list-style: decimal; padding-left: 1.45em; }
 li { padding: 4px 0 4px 4px; }
@@ -386,11 +387,12 @@ summary { cursor: pointer; color: var(--vp-c-brand-1); padding: 9px 0; }
   .methods small { margin: 0; text-align: right; font-size: 13px; }
   .methods strong { font-size: 14px; }
   .line { gap: 0 8px; }
+  .guide .line h2 { margin: 0; }
   .line button, .line a { font-size: 13px; }
   .tasks button { font-size: 13px; }
   .identify button { display: flex; margin-left: 0; }
   .guide { font-size: 15px; }
-  h2 { font-size: 18px; margin: 20px 0 8px; }
+  .guide h2 { font-size: 18px; margin: 20px 0 8px; }
   aside { padding: 14px; }
 }
 @media (max-width: 340px) {

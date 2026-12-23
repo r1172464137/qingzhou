@@ -2,13 +2,14 @@
 title: 青舟使用指南
 description: 安装或升级青舟面板，接入自己的服务器或导入节点，领取个人订阅。
 aside: false
+outline: false
 ---
 
 <script setup>
 import SetupGuide from "../.vitepress/components/SetupGuide.vue";
 </script>
 
-<SetupGuide />
+<SetupGuide>
 
 <span id="反向代理-可选"></span>
 
@@ -65,3 +66,5 @@ sudo systemctl restart caddy
   ```
 
 :::
+
+</SetupGuide>

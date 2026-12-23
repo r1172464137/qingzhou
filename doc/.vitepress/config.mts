@@ -92,7 +92,21 @@ export default defineConfigWithTheme<DefaultTheme.Config & { release: string }>(
     socialLinks: [
       { icon: "github", link: "https://github.com/r1172464137/qingzhou" },
     ],
-    search: { provider: "local" },
+    search: {
+      provider: "local",
+      options: {
+        translations: {
+          button: { buttonText: "搜索", buttonAriaLabel: "搜索青舟文档" },
+          modal: {
+            displayDetails: "显示详情",
+            resetButtonTitle: "清空搜索",
+            backButtonTitle: "返回",
+            noResultsText: "没有找到相关内容",
+            footer: { selectText: "打开", navigateText: "切换", closeText: "关闭" },
+          },
+        },
+      },
+    },
     outline: { level: [2, 3], label: "本页目录" },
     docFooter: { prev: "上一页", next: "下一页" },
     lastUpdated: { text: "最后更新" },
