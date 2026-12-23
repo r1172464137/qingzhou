@@ -1,9 +1,14 @@
-import type { GistBackupStatus, GistBackupVersion } from "@/api";
+import type {
+  BackupImportResult,
+  GistBackupStatus,
+  GistBackupVersion,
+} from "@/api";
 
 import { useEffect, useState } from "react";
 import toast from "react-hot-toast";
 
 import {
+  exportBackup,
   getGistBackupStatus,
   getGistBackupVersions,
   restoreGistBackup,
@@ -39,6 +44,48 @@ function formatTime(ms: number): string {
     hour: "2-digit",
     minute: "2-digit",
   });
+}
+
+export function BeforeRestore() {
+  const [busy, setBusy] = useState(false);
+  const download = async () => {
+    setBusy(true);
+    try {
+      await exportBackup();
+    } catch {
+      toast.error("当前备份下载失败，请重试");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-default-500">
+      <span>恢复会更新已有记录。备份含密钥，请妥善保管。</span>
+      <Button isLoading={busy} size="sm" variant="flat" onPress={download}>
+        下载当前完整备份
+      </Button>
+    </div>
+  );
+}
+
+export function RestoreSummary({ result }: { result: BackupImportResult }) {
+  const count = Object.entries(result)
+    .filter(
+      ([key, value]) => key.endsWith("Imported") && typeof value === "number",
+    )
+    .reduce((total, [, value]) => total + value, 0);
+
+  return (
+    <span>
+      {count ? `已恢复 ${count} 条记录` : "恢复完成"}
+      {result.subscriptionsRebased > 0 && (
+        <span className="block text-sm">
+          {result.subscriptionsRebased} 条订阅缺少历史读数，首次上报仅校准用量。
+        </span>
+      )}
+    </span>
+  );
 }
 
 /** 备份与恢复 → 上传到 GitHub Gist. */
@@ -302,9 +349,12 @@ function GistRestoreModal({
 
         return;
       }
-      toast.success("恢复完成，正在刷新页面");
+      toast.success(<RestoreSummary result={res.data} />, { duration: 6000 });
       // Restoring users may sign this session out; reload either way.
-      window.setTimeout(() => window.location.reload(), 1500);
+      window.setTimeout(
+        () => window.location.reload(),
+        res.data.subscriptionsRebased ? 6000 : 2000,
+      );
       onClose();
     } finally {
       setRestoring(false);
@@ -357,8 +407,9 @@ function GistRestoreModal({
             />
           </Field>
           <p className="text-xs text-default-500">
-            恢复会覆盖面板里的全部数据（Gist 设置除外），之后可能需要重新登录
+            将合并全部备份内容并保留 Gist 设置。恢复后可能需要重新登录。
           </p>
+          <BeforeRestore />
         </ModalBody>
         <ModalFooter>
           <Button variant="light" onPress={onClose}>

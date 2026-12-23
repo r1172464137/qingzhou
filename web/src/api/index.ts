@@ -503,7 +503,10 @@ export const getGistBackupVersions = () =>
 export const restoreGistBackup = (data: {
   version: string;
   password: string;
-}) => Network.post("/backup/gist/restore", data, { timeout: 120000 });
+}) =>
+  Network.post<BackupImportResult>("/backup/gist/restore", data, {
+    timeout: 120000,
+  });
 
 // 验证码相关接口
 export const checkCaptcha = () => Network.post("/captcha/check");
@@ -579,23 +582,35 @@ export interface BackupTypes {
   inbounds?: boolean;
 }
 
-export const exportBackup = async (types: string[] = []) => {
-  const token = window.localStorage.getItem("token");
-  const baseURL = axios.defaults.baseURL || "/api/v1/";
+export type BackupImportResult = Record<
+  `${keyof BackupTypes | "subscriptions"}Imported`,
+  number
+> & { subscriptionsRebased: number };
 
-  const response = await axios.post(
-    `${baseURL}/backup/export`,
+export const exportBackup = async (types: string[] = []) => {
+  const response = await axios.post<Blob>(
+    "/backup/export",
     { types },
     {
-      headers: {
-        Authorization: token,
-        "Content-Type": "application/json",
-      },
+      headers: { Authorization: getToken() },
       responseType: "blob",
     },
   );
+  // API errors also arrive as HTTP 200 JSON. Download the original bytes only.
+  const data: unknown = JSON.parse(await response.data.text());
 
-  const url = window.URL.createObjectURL(new Blob([response.data]));
+  if (
+    !data ||
+    typeof data !== "object" ||
+    !("version" in data) ||
+    typeof data.version !== "string" ||
+    !data.version ||
+    "code" in data
+  ) {
+    throw new Error("未收到有效的备份文件");
+  }
+
+  const url = window.URL.createObjectURL(response.data);
   const link = document.createElement("a");
 
   link.href = url;
@@ -609,7 +624,7 @@ export const exportBackup = async (types: string[] = []) => {
 };
 
 export const importBackup = (data: BackupImportPayload) =>
-  Network.post("/backup/import", data);
+  Network.post<BackupImportResult>("/backup/import", data);
 
 export interface AnnouncementData {
   content: string;

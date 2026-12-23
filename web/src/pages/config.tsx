@@ -51,7 +51,11 @@ import {
   Field,
   SubHeading,
 } from "@/pages/config/section";
-import { GistBackup } from "@/pages/config/gist-backup";
+import {
+  BeforeRestore,
+  GistBackup,
+  RestoreSummary,
+} from "@/pages/config/gist-backup";
 import { GithubToken } from "@/pages/config/github-token";
 import { isAdmin } from "@/utils/auth";
 import {
@@ -270,10 +274,15 @@ const CONFIG_ITEMS: ConfigItem[] = [
 const BACKUP_TYPE_OPTIONS = [
   { value: "users", label: "管理员与成员账号" },
   { value: "nodes", label: "服务器" },
+  { value: "inbounds", label: "节点、订阅与策略" },
+  { value: "configs", label: "系统设置" },
   { value: "tunnels", label: "隧道" },
-  { value: "forwards", label: "规则" },
-  { value: "configs", label: "系统配置" },
-  { value: "inbounds", label: "内核与入站" },
+  { value: "forwards", label: "转发规则" },
+  { value: "userTunnels", label: "用户隧道授权" },
+  { value: "speedLimits", label: "限速设置" },
+  { value: "tunnelGroups", label: "隧道组" },
+  { value: "userGroups", label: "用户组" },
+  { value: "permissions", label: "权限分配" },
 ] as const;
 
 const BACKUP_TYPE_VALUES = BACKUP_TYPE_OPTIONS.map((option) => option.value);
@@ -1318,8 +1327,8 @@ export default function ConfigPage() {
     }
     setExporting(true);
     try {
-      await exportBackup(exportTypes);
-      toast.success("导出成功");
+      await exportBackup(isAllTypesSelected(exportTypes) ? [] : exportTypes);
+      toast.success("备份已生成");
       setExportSelectorOpen(false);
     } catch {
       toast.error("导出失败，请重试");
@@ -1355,20 +1364,23 @@ export default function ConfigPage() {
 
     try {
       const text = await file.text();
-      const data = JSON.parse(text);
+      const data: Record<string, unknown> = JSON.parse(text);
 
       const response = await importBackup({
-        types: importTypes,
         ...data,
+        types: importTypes,
       });
 
-      if (response.code === 0) {
-        toast.success(`导入成功: ${JSON.stringify(response.data)}`);
-        setImportTypes([]);
-        setImportFileName("");
-      } else {
-        toast.error("导入失败: " + response.msg);
+      if (response.code !== 0) {
+        toast.error(response.msg || "导入失败");
+
+        return;
       }
+      toast.success(<RestoreSummary result={response.data} />, {
+        duration: 6000,
+      });
+      setImportTypes([]);
+      setImportFileName("");
     } catch {
       toast.error("导入失败，请检查文件格式");
     } finally {
@@ -1422,42 +1434,25 @@ export default function ConfigPage() {
           </div>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+        <div className="grid grid-cols-2 gap-2">
           {BACKUP_TYPE_OPTIONS.map((option) => {
             const isSelected = selectedTypes.includes(option.value);
 
             return (
-              <button
+              <Checkbox
                 key={option.value}
-                aria-pressed={isSelected}
-                className={`w-full cursor-pointer rounded-md border px-3 py-2 text-left transition-colors ${
+                className={`min-h-11 rounded-md border px-2 py-2 transition-colors ${
                   isSelected
-                    ? "border-foreground"
+                    ? "border-primary bg-primary/5"
                     : "border-divider hover:bg-default-50"
                 }`}
-                type="button"
-                onClick={() => toggleTypeSelection(option.value, setTypes)}
+                isSelected={isSelected}
+                onValueChange={() =>
+                  toggleTypeSelection(option.value, setTypes)
+                }
               >
-                <div className="flex items-center gap-3">
-                  <Checkbox
-                    classNames={{
-                      base: "pointer-events-none",
-                    }}
-                    color="primary"
-                    isSelected={isSelected}
-                    size="md"
-                  />
-                  <span
-                    className={`font-medium ${
-                      isSelected
-                        ? "text-default-900 dark:text-default-100"
-                        : "text-default-700 dark:text-default-500"
-                    }`}
-                  >
-                    {option.label}
-                  </span>
-                </div>
-              </button>
+                {option.label}
+              </Checkbox>
             );
           })}
         </div>
@@ -1654,7 +1649,7 @@ export default function ConfigPage() {
           >
             <Field
               inline
-              help={`选择数据类型，导出为 JSON 文件；已选 ${exportTypes.length} / ${BACKUP_TYPE_VALUES.length}`}
+              help="全选可导出完整配置，包括订阅用量和转发计量记录。"
               label="导出数据"
             >
               <Button
@@ -1679,7 +1674,7 @@ export default function ConfigPage() {
               help={
                 importFileName
                   ? `已选择：${importFileName}`
-                  : `从备份文件恢复所选类型；已选 ${importTypes.length} / ${BACKUP_TYPE_VALUES.length}`
+                  : "将文件中选定的数据合并到当前面板。"
               }
               label="导入数据"
             >
@@ -1883,6 +1878,7 @@ export default function ConfigPage() {
           base: "!w-[calc(100%-32px)] !mx-auto sm:!w-full overflow-hidden",
         }}
         isOpen={exportSelectorOpen}
+        scrollBehavior="inside"
         onOpenChange={setExportSelectorOpen}
       >
         <ModalContent>
@@ -1891,6 +1887,9 @@ export default function ConfigPage() {
               <ModalHeader>选择导出内容</ModalHeader>
               <ModalBody>
                 {renderTypeSelection("导出内容", exportTypes, setExportTypes)}
+                <p className="text-xs text-default-500">
+                  备份含密钥和订阅链接，请妥善保管。
+                </p>
               </ModalBody>
               <ModalFooter>
                 <Button variant="light" onPress={onClose}>
@@ -1898,10 +1897,13 @@ export default function ConfigPage() {
                 </Button>
                 <Button
                   color="primary"
+                  isDisabled={exportTypes.length === 0}
                   isLoading={exporting}
                   onPress={handleExport}
                 >
-                  {exporting ? "导出中..." : "导出"}
+                  {isAllTypesSelected(exportTypes)
+                    ? "导出完整备份"
+                    : "导出所选内容"}
                 </Button>
               </ModalFooter>
             </>
@@ -1914,6 +1916,7 @@ export default function ConfigPage() {
           base: "!w-[calc(100%-32px)] !mx-auto sm:!w-full overflow-hidden",
         }}
         isOpen={importSelectorOpen}
+        scrollBehavior="inside"
         onOpenChange={setImportSelectorOpen}
       >
         <ModalContent>
@@ -1922,6 +1925,7 @@ export default function ConfigPage() {
               <ModalHeader>选择导入内容</ModalHeader>
               <ModalBody>
                 {renderTypeSelection("导入内容", importTypes, setImportTypes)}
+                <BeforeRestore />
               </ModalBody>
               <ModalFooter>
                 <Button variant="light" onPress={onClose}>
