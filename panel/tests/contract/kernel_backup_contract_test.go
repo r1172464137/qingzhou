@@ -35,6 +35,9 @@ func TestInboundBackupRoundTripContract(t *testing.T) {
 	req.Header.Set("Authorization", admin)
 	resp := httptest.NewRecorder()
 	router.ServeHTTP(resp, req)
+	if resp.Header().Get("Cache-Control") != "no-store" {
+		t.Fatal("backups must not be cached")
+	}
 	var backup map[string]interface{}
 	if err := json.NewDecoder(resp.Body).Decode(&backup); err != nil {
 		t.Fatal(err)
@@ -59,6 +62,11 @@ func TestInboundBackupRoundTripContract(t *testing.T) {
 	out := kernelContractPost(t, router, admin, "/api/v1/backup/import", string(raw))
 	if out.Code != 0 || valueAsInt(out.Data.(map[string]interface{})["inboundsImported"]) != 2 {
 		t.Fatalf("import backup: %+v", out)
+	}
+	for key, value := range out.Data.(map[string]interface{}) {
+		if _, ok := value.(float64); !ok {
+			t.Fatalf("import must only return counts, got %s", key)
+		}
 	}
 	if mustQueryInt(t, r, `SELECT COUNT(*) FROM node_inbound`) != 2 ||
 		mustQueryString(t, r, `SELECT settings FROM node_inbound WHERE id = ?`, inboundID) != settingsBefore {

@@ -1338,6 +1338,7 @@ type backupExportRequest struct {
 }
 
 func (h *Handler) backupExport(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	if r.Method != http.MethodPost {
 		response.WriteJSON(w, response.ErrDefault("请求失败"))
 		return
@@ -1377,6 +1378,7 @@ type backupImportRequest struct {
 }
 
 func (h *Handler) backupImport(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	if r.Method != http.MethodPost {
 		response.WriteJSON(w, response.ErrDefault("请求失败"))
 		return
@@ -1390,12 +1392,6 @@ func (h *Handler) backupImport(w http.ResponseWriter, r *http.Request) {
 
 	if len(req.Types) == 0 {
 		response.WriteJSON(w, response.Err(500, "请选择要导入的数据类型"))
-		return
-	}
-
-	autoBackup, err := h.repo.ExportAll()
-	if err != nil {
-		response.WriteJSON(w, response.Err(-2, fmt.Sprintf("导入前自动备份失败: %v", err)))
 		return
 	}
 
@@ -1413,7 +1409,6 @@ func (h *Handler) backupImport(w http.ResponseWriter, r *http.Request) {
 
 	h.reconcileAllKernelsAfterImport(result, &req.BackupData)
 
-	result.AutoBackup = autoBackup
 	response.WriteJSON(w, response.OK(result))
 }
 

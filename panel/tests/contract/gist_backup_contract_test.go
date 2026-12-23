@@ -175,8 +175,14 @@ func TestGistBackupContract(t *testing.T) {
 	if res := post("/api/v1/backup/gist/restore", `{"version":"v2"}`); !strings.Contains(fmt.Sprint(res["error"]), "加密") {
 		t.Fatalf("missing password: %v", res)
 	}
-	if res := post("/api/v1/backup/gist/restore", `{"version":"v2","password":"hunter2"}`); res["error"] != nil {
-		t.Fatalf("restore: %v", res)
+	restored := post("/api/v1/backup/gist/restore", `{"version":"v2","password":"hunter2"}`)
+	if restored["error"] != nil || valueAsInt(restored["nodesImported"]) == 0 {
+		t.Fatalf("restore: %v", restored["error"])
+	}
+	for key, value := range restored {
+		if _, ok := value.(float64); !ok {
+			t.Fatalf("Gist restore must only return counts, got %s", key)
+		}
 	}
 	if n := mustQueryInt(t, r, `SELECT COUNT(*) FROM node WHERE name = 'gistnode'`); n != 1 {
 		t.Fatalf("node restored: %d", n)

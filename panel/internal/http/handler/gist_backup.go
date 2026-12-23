@@ -549,6 +549,7 @@ func (h *Handler) gistBackupVersions(w http.ResponseWriter, r *http.Request) {
 // gistBackupRestore restores every backup type from a revision, after an
 // automatic backup of the current data (as importing a file does).
 func (h *Handler) gistBackupRestore(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	if r.Method != http.MethodPost {
 		response.WriteJSON(w, response.ErrDefault("请求失败"))
 		return
@@ -591,11 +592,6 @@ func (h *Handler) gistBackupRestore(w http.ResponseWriter, r *http.Request) {
 		response.WriteJSON(w, response.ErrDefault("备份数据格式错误"))
 		return
 	}
-	autoBackup, err := h.repo.ExportAll()
-	if err != nil {
-		response.WriteJSON(w, response.Err(-2, fmt.Sprintf("恢复前自动备份失败: %v", err)))
-		return
-	}
 	defer h.beginRouteEdit()()
 	result, err := h.repo.Import(&backup, gistBackupTypes)
 	if err != nil {
@@ -603,6 +599,5 @@ func (h *Handler) gistBackupRestore(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.reconcileAllKernelsAfterImport(result, &backup)
-	result.AutoBackup = autoBackup
 	response.WriteJSON(w, response.OK(result))
 }

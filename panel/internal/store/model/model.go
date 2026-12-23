@@ -788,18 +788,17 @@ type PermissionGrantBackup struct {
 
 // ImportResult contains the result of an import operation.
 type ImportResult struct {
-	UsersImported        int         `json:"usersImported"`
-	NodesImported        int         `json:"nodesImported"`
-	TunnelsImported      int         `json:"tunnelsImported"`
-	ForwardsImported     int         `json:"forwardsImported"`
-	UserTunnelsImported  int         `json:"userTunnelsImported"`
-	SpeedLimitsImported  int         `json:"speedLimitsImported"`
-	TunnelGroupsImported int         `json:"tunnelGroupsImported"`
-	UserGroupsImported   int         `json:"userGroupsImported"`
-	PermissionsImported  int         `json:"permissionsImported"`
-	ConfigsImported      int         `json:"configsImported"`
-	InboundsImported     int         `json:"inboundsImported"`
-	AutoBackup           *BackupData `json:"autoBackup,omitempty"`
+	UsersImported        int `json:"usersImported"`
+	NodesImported        int `json:"nodesImported"`
+	TunnelsImported      int `json:"tunnelsImported"`
+	ForwardsImported     int `json:"forwardsImported"`
+	UserTunnelsImported  int `json:"userTunnelsImported"`
+	SpeedLimitsImported  int `json:"speedLimitsImported"`
+	TunnelGroupsImported int `json:"tunnelGroupsImported"`
+	UserGroupsImported   int `json:"userGroupsImported"`
+	PermissionsImported  int `json:"permissionsImported"`
+	ConfigsImported      int `json:"configsImported"`
+	InboundsImported     int `json:"inboundsImported"`
 }
 
 // ─── View Structs (used by Repository, not GORM models) ─────────────
