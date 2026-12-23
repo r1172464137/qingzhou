@@ -1,71 +1,73 @@
-<div align="center">
+<img src="doc/public/qingzhou.svg" width="100%" alt="青舟 · Qingzhou — 小团队的节点与订阅管理面板" />
 
-<img src="doc/public/logo.png" width="88" alt="青舟" />
+管理员统一维护节点、分配策略。成员登录后领取自己的订阅。
 
-# 青舟 · Qingzhou
+**[安装面板](https://r1172464137.github.io/qingzhou/guide/install)**　·　[在线演示](https://r1172464137.github.io/qingzhou/demo/)　·　[使用文档](https://r1172464137.github.io/qingzhou/)　·　[下载正式版](https://github.com/r1172464137/qingzhou/releases/latest)　·　[升级指南](https://r1172464137.github.io/qingzhou/guide/upgrade)
 
-小团队的节点与订阅管理面板
+## 从第一条订阅开始
 
-管理员统一管理服务器、节点和分流策略，每位成员使用独立的订阅链接。支持 Xray、sing-box 和 Snell。
+**已有成员账号？** 打开管理员给你的面板地址，登录「我的订阅」[领取订阅](https://r1172464137.github.io/qingzhou/guide/install#member)，无需安装面板。
 
-[在线演示](https://r1172464137.github.io/qingzhou/demo/) · [使用文档](https://r1172464137.github.io/qingzhou/) · [快速上手](https://r1172464137.github.io/qingzhou/guide/getting-started) · [下载](https://github.com/r1172464137/qingzhou/releases)
+<details open>
+<summary><b>安装青舟面板</b>　准备一台 Linux 主机</summary>
 
-</div>
-
-## 功能
-
-- **多内核节点**：Xray、sing-box、Snell v4 / v5 按服务器安装；VLESS Reality、Hysteria2（端口跳跃）、TUIC、AnyTLS、NaïveProxy、ShadowTLS 等模板一键创建
-- **证书**：自签、服务器上的证书文件，或由 sing-box 自动申请（ACME，HTTP / Cloudflare / 阿里云 DNS 验证）
-- **对接中转**：端口转发、隧道转发，或“前置 → IX → 落地”多跳线路；入站白名单、真实客户端 IP
-- **导入节点**：粘贴分享链接、Clash / sing-box / Surge 配置或订阅地址，别处搭好的节点也能对接中转
-- **订阅**：参考 Sub-Store，节点组统一挑选节点、过滤、改名，多个订阅自由组合、加国旗、按地区分组，可分享给他人（独立凭据、到期自动断开）；按客户端自动返回 Clash / Mihomo、sing-box、Surge 或通用 base64
-- **流量转发**：TCP / UDP 端口转发与隧道转发，realm、nftables 引擎，按规则统计上下行流量
-- **[多用户与个人订阅](doc/guide/subscription-users.md)**　管理员共管服务器和节点，按成员分配订阅。成员可以查看自己的用量、导入客户端和重置链接。
-- **成员路由**　管理员为成员指定默认出口和分流规则。共用同一入口时，Xray 和 sing-box 通过独立凭据匹配各自的策略。
-- **状态页**：不用登录的公开页面，显示服务器在线情况、近 30 天可用率、负载与流量，不显示 IP、用户和协议
-- **面板内升级**：检查更新、一键升级
-
-## 一体版
-
-一个 Go 程序提供管理面板、API 和状态页。Linux AMD64 和 ARM64 均可直接运行。
+[Docker 单容器](https://r1172464137.github.io/qingzhou/guide/install#docker)和 [Linux 单文件](https://r1172464137.github.io/qingzhou/guide/install#linux)都包含管理界面、API 和状态页，支持 AMD64 和 ARM64。
 
 ```bash
 docker run -d --name qingzhou --restart unless-stopped -p 6365:6365 \
-  -v qingzhou-data:/app/data ghcr.io/r1172464137/qingzhou-allinone:latest
+  -v qingzhou-data:/app/data ghcr.io/r1172464137/qingzhou:latest
 ```
 
-打开 `http://服务器IP:6365`。首次登录的用户名和密码均为 `admin_user`，登录后立即修改。升级时保留 `qingzhou-data` 数据卷。
+打开 `http://服务器IP:6365`。初始用户名和密码均为 `admin_user`。按提示修改两者，再用新账号登录。
 
-也可从 [Releases](https://github.com/r1172464137/qingzhou/releases/latest) 下载一体版 `qingzhou-allinone` 压缩包，解压后执行 `./qingzhou`。需要分开部署时，下载 `qingzhou-frontend` 静态包和 `qingzhou-backend` 后端包，按[安装说明](doc/guide/install.md)运行。
+单容器和单文件在主机上手动更新。希望在面板内一键升级，选[双容器安装](https://r1172464137.github.io/qingzhou/guide/install#compose)，默认访问端口为 `6366`。
 
-## 双容器安装
+</details>
 
-安装脚本和面板内升级均使用[青舟正式版](https://github.com/r1172464137/qingzhou/releases/latest)，包含多用户、成员策略和个人订阅。
+<details>
+<summary><b>准备节点</b>　导入已有节点，或接入自己的服务器</summary>
 
-```bash
-curl -fL https://github.com/r1172464137/qingzhou/releases/latest/download/panel_install.sh -o panel_install.sh && bash panel_install.sh
-```
+- **已有节点**　在「节点管理 → 更多 → 导入节点」粘贴分享链接或订阅地址。导入节点沿用原有凭据，无需安装 Agent。
+- **自己搭建**　先在「系统设置 → 基本」填写面板后端地址。在「服务器管理」新建服务器，把专属安装命令复制到目标主机运行。等服务器上线后安装内核，再去「节点管理」新建入站。
 
-选 `1. 安装面板`，完成后访问 `http://服务器IP:6366`，默认账号 `admin_user` / `admin_user`，登录后请立即修改密码。
+[接入步骤](https://r1172464137.github.io/qingzhou/guide/install#connect) · [Xray、sing-box 和 Snell](https://r1172464137.github.io/qingzhou/guide/kernels) · [配置中转](https://r1172464137.github.io/qingzhou/guide/relay) · [延迟与回程](https://r1172464137.github.io/qingzhou/guide/latency)
 
-在 **服务器管理** 新建服务器，复制安装命令到目标服务器执行，即可接入 Agent。
+</details>
 
-更多说明见 [使用文档](https://r1172464137.github.io/qingzhou/)：[安装面板](https://r1172464137.github.io/qingzhou/guide/install) · [安装 agent](https://r1172464137.github.io/qingzhou/guide/agent) · [内核与协议](https://r1172464137.github.io/qingzhou/guide/kernels) · [新建入站](https://r1172464137.github.io/qingzhou/guide/nodes) · [对接中转](https://r1172464137.github.io/qingzhou/guide/relay) · [延迟与回程](https://r1172464137.github.io/qingzhou/guide/latency) · [订阅](https://r1172464137.github.io/qingzhou/guide/subscription) · [升级](https://r1172464137.github.io/qingzhou/guide/upgrade) · [常见问题](https://r1172464137.github.io/qingzhou/guide/faq)
+<details>
+<summary><b>把订阅分给成员</b>　同一组节点，每人一条独立链接</summary>
 
-## 本地开发
+在「订阅管理 → 节点组」选好节点。到「用户管理」新建账号，点用户名，选择「添加订阅」。管理员自用时直接选本人。
 
-构建一体版可在 `panel` 下运行 `make allinone`，生成 `./qingzhou`。分开调试时按下面的步骤启动。
+在「策略管理」给成员分配出口和分流规则。只有能识别成员的托管入口支持按人分流和独立计量。客户端规则随订阅下发，在「订阅管理」中配置。
 
-从仓库根目录打开两个终端。以下命令使用 Bash、Go 1.25 或更高版本、Node.js 和 pnpm。后端首次启动会在 `~/.local/share/qingzhou-dev` 中创建 SQLite 数据库和登录密钥。
+[用户管理](https://r1172464137.github.io/qingzhou/guide/subscription-users) · [分流策略](https://r1172464137.github.io/qingzhou/guide/policies) · [客户端导入](https://r1172464137.github.io/qingzhou/guide/subscription) · [查看统计](https://r1172464137.github.io/qingzhou/guide/statistics)
+
+</details>
+
+## 开发与部署
+
+| 目录 | 用途 |
+| --- | --- |
+| [panel/](panel) · [web/](web) | Go 面板、管理界面和状态页 |
+| [agent/](agent) | 安装在托管服务器上的 Agent |
+| [deploy/](deploy) · [tests/](tests) | 安装脚本、双容器配置与测试 |
+| [doc/](doc) · [design/](design) | 使用文档、规格和实施计划 |
+| [skills/](skills) | 青舟 API 技能 |
+
+<details>
+<summary><b>本地构建与调试</b></summary>
+
+使用 Go 1.25、Node.js 22 和 pnpm 10。在 `panel/` 运行 `make panel` 构建含管理界面的 `./qingzhou`，`make build` 只构建独立后端 `./paneld`。
+
+从项目根目录打开两个终端，分开调试后端和管理界面。
 
 ```bash
 cd panel
 data_dir="$HOME/.local/share/qingzhou-dev"
-mkdir -p "$data_dir/logs"
-SERVER_ADDR=127.0.0.1:6365 DB_PATH="$data_dir/qingzhou.db" LOG_DIR="$data_dir/logs" go run ./cmd/paneld
+mkdir -p "$data_dir"
+SERVER_ADDR=127.0.0.1:6365 DB_PATH="$data_dir/qingzhou.db" go run ./cmd/paneld
 ```
-
-在另一个终端启动前端。
 
 ```bash
 cd web
@@ -73,11 +75,13 @@ pnpm install --frozen-lockfile
 VITE_API_BASE=http://127.0.0.1:6365 pnpm run dev --host 127.0.0.1
 ```
 
-访问 [本地面板](http://127.0.0.1:3000)。新数据库的初始账号和密码都是 `admin_user`。首次登录后修改账号和密码，在 **用户管理** 新建账号，在 **策略管理** 分配出口。详见[配置步骤与协议限制](doc/guide/subscription-users.md)。
+访问[本地面板](http://127.0.0.1:3000)。调试公开状态页时，在 `web/` 运行 `pnpm run dev:status-theme`，打开 [localhost:3001/status/](http://localhost:3001/status/)。
+
+</details>
 
 ## 许可
 
-以 GPLv3 发布，见 [LICENSE](LICENSE)；所含第三方代码的来源与许可见 [NOTICE](NOTICE)。
+青舟以 [GPLv3](LICENSE) 发布。第三方代码的来源与许可见 [NOTICE](NOTICE) 和 [LICENSE-APACHE](LICENSE-APACHE)。
 
 ## 免责声明
 

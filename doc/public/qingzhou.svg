@@ -1,0 +1,90 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 200" role="img" aria-labelledby="name">
+  <title id="name">青舟 · Qingzhou — 小团队的节点与订阅管理面板</title>
+  <style>
+    svg {--sky:#eff8f4;--silk:#fbf9f1;--mist:#e5f3ec;--pine:#07514f;--tide:#00897e;--far:#91c7b9;--hill:#459c90;--sun:#f4ac74;--wake:#fafdf6}
+    @media (prefers-color-scheme: dark) {
+      svg {--sky:#122c2e;--silk:#1d3838;--mist:#214b4e;--pine:#98e6d3;--tide:#4ccbb7;--far:#38706f;--hill:#47958d;--sun:#ffa96a;--wake:#44716c}
+    }
+  </style>
+  <defs>
+    <linearGradient id="sky" x2="1" y2=".35">
+      <stop stop-color="var(--sky)"/>
+      <stop offset=".68" stop-color="var(--silk)"/>
+      <stop offset="1" stop-color="var(--mist)"/>
+    </linearGradient>
+    <clipPath id="corners"><rect width="760" height="200" rx="16"/></clipPath>
+    <linearGradient id="veil" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="var(--far)"/><stop offset="1" stop-color="var(--mist)" stop-opacity=".3"/>
+    </linearGradient>
+    <linearGradient id="water" x1="0" y1="0" x2=".15" y2="1">
+      <stop stop-color="var(--mist)" stop-opacity=".15"/><stop offset="1" stop-color="var(--far)" stop-opacity=".5"/>
+    </linearGradient>
+    <linearGradient id="bank" x1="0" y1="1" x2="1" y2=".1">
+      <stop stop-color="var(--far)" stop-opacity=".65"/><stop offset="1" stop-color="var(--tide)" stop-opacity=".87"/>
+    </linearGradient>
+    <linearGradient id="fade">
+      <stop offset=".32" stop-color="white" stop-opacity="0"/><stop offset=".54" stop-color="white"/>
+    </linearGradient>
+    <mask id="lake-edge"><rect width="760" height="200" fill="url(#fade)"/></mask>
+    <linearGradient id="sunrise" x2="0" y2="1">
+      <stop stop-color="var(--sun)"/><stop offset="1" stop-color="var(--sun)" stop-opacity=".36"/>
+    </linearGradient>
+    <pattern id="etching" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(30)">
+      <path d="M1 0V6" stroke="var(--wake)" stroke-width=".8" stroke-opacity=".45"/>
+    </pattern>
+    <g id="pine">
+      <path d="M0 0l-.25-13 .8 0L1 0ZM.1-19l-3.4 10 2.1-1-3.7 6 2.3-1.2-3 4.1L.8-3 6-1 3-5.6l2.1 1L1.8-11 3.7-10Z" fill="currentColor"/>
+    </g>
+    <g id="gull"><path d="M-10-3Q-4-4 0 1Q3-5 10-6Q3-3 0 3Q-4-2-10-3" fill="currentColor"/></g>
+    <g id="boat">
+      <path fill="var(--tide)" d="M32.9 3.9c1.3-1.1 3-.1 2.7 1.6L29.1 36c-6.1-1.6-12.3-3.1-20.5-2 4.7-10.3 13.1-21.6 24.3-30.1Z"/>
+      <path fill="var(--hill)" d="M39.3 11.6c7.1 5.9 12.7 14.7 14.4 22.7-5.7 1.8-11.8 3-19.8 2.3l5.4-25Z"/>
+      <path fill="var(--pine)" d="M3.1 39.2C20 34.7 32.3 48.4 59.5 37c1.4-.6 2.5.7 1.6 2-5.4 8.3-12 12.6-22.1 12-10.1-.6-16.9-7.4-28.9-3.6l-7.4-6.1c-.9-.8-.7-1.8.4-2.1Z"/>
+      <path fill="var(--tide)" d="M7.1 55.1c15.1-12.4 29.5 6.9 48.3-2.7-15.8 17.7-30.8-1.8-47.6 4.5-1.4.5-1.9-.9-.7-1.8Z"/>
+    </g>
+  </defs>
+  <g clip-path="url(#corners)">
+    <rect width="760" height="200" fill="url(#sky)"/>
+    <g mask="url(#lake-edge)">
+      <circle cx="649" cy="57" r="29" fill="url(#sunrise)"/>
+      <g fill="none" stroke="var(--wake)" stroke-linecap="round" opacity=".9">
+        <path d="M623 48h43m-41 4h9m18 18h59m-85 3h36m-37 6h93m-91-16h-28m5 0h-42"/>
+      </g>
+      <path fill="url(#veil)" d="M250 130 Q288 120 357 114 T424 104 L461 94 479 96 510 86 526 88 554 80Q566 81 586 92L613 88 634 91 680 72 704 72 738 56 760 55V140Z"/>
+      <path fill="url(#veil)" opacity=".9" d="M142 145Q262 116 317 131T386 117Q406 113 436 93L463 79Q474 75 489 83T534 95Q557 96 584 109T630 123V146Z"/>
+      <path fill="var(--far)" opacity=".75" d="M335 132C380 131 397 123 407 123S454 110 466 103Q485 90 519 102L552 113Q563 118 605 131Z"/>
+      <path fill="url(#etching)" d="M393 132Q421 116 462 111L484 95Q506 111 549 115L566 132Z"/>
+      <path fill="url(#bank)" opacity=".73" d="M568 129Q597 118 621 114L646 104 657 101Q671 96 687 85L704 79 720 61Q749 50 760 42V142Z"/>
+      <path fill="url(#etching)" d="M627 125Q662 118 687 86L707 79 725 60 760 45V87L728 121Z"/>
+      <path fill="var(--mist)" opacity=".7" d="M345 133Q440 130 454 127Q506 123 542 128T624 123Q689 125 760 119V140Z"/>
+      <path fill="var(--hill)" opacity=".78" d="M643 127Q666 119 681 119Q713 95 731 96L760 84V137Z"/>
+      <path d="M206 134 Q370 129 481 132T760 129V200H150Z" fill="url(#water)"/>
+      <path fill="var(--pine)" opacity=".65" d="M631 133Q703 128 718 114L730 112Q747 103 760 102V139Z"/>
+      <g color="var(--pine)" opacity=".72">
+        <use href="#pine" transform="translate(705 124) scale(.6)"/><use href="#pine" transform="translate(712 122) scale(.45)"/>
+        <use href="#pine" transform="translate(718 119) scale(.98)"/><use href="#pine" transform="translate(727 118) scale(.67)"/>
+        <use href="#pine" transform="translate(733 115) scale(.6)"/><use href="#pine" transform="translate(744 112) scale(1.16)"/>
+        <use href="#pine" transform="translate(750 112) scale(.8)"/><use href="#pine" transform="translate(758 108) scale(1.4)"/>
+      </g>
+      <g stroke="var(--hill)" stroke-linecap="round" fill="none" stroke-width=".95" opacity=".5">
+        <path d="M274 140h52m10-2h92m-71 7h117m-8-8h37m-73 17h46m4 0h28m-148 3h36m-121 11h40m13-4h16m-45 13h120m-49 5h-31m94-1h15m74-38h28m82-4h77m-50 5h93m-116 4h57m16 0h23m-63 9h-62m-17 3h55m38-3h12m-51 8h117m-95 4h58m-277 2h55m14 3h-84m-73 6h128m-34 9h18m33 0h-7m16-8h30m81-5h53m-27 4h78m-12 5h39m-184 2h103m-70 5h-73"/>
+      </g>
+      <g fill="none" stroke="var(--wake)" stroke-linecap="round" stroke-width="1.4" opacity=".9">
+        <path d="M284 133h169m15 0h52m27 3h130m-30 10h89m-375 16h96m19-13h74m-83 11h54m60-2h87m-64 6h31m-98 3h67m-13 6h-102m40 12h87m-59 10h-72m36-4h-9m109-18h107"/>
+      </g>
+      <g fill="none" stroke="var(--sun)" stroke-width="1.3" stroke-linecap="round" opacity=".8">
+        <path d="M640 137h17m-21 3h15m-5 3h9m-26 6h21m-12 4h21m-14 7h-12m19 1h10m-36 9h23m-9 13h10"/>
+      </g>
+      <g color="var(--pine)" opacity=".84">
+        <use href="#gull" transform="translate(497 51) scale(.83) rotate(-7)"/>
+        <use href="#gull" transform="translate(521 38) scale(.55) rotate(6)"/>
+        <use href="#gull" transform="translate(470 48) scale(.46)"/>
+      </g>
+      <use href="#boat" transform="translate(521 85) scale(1.28)"/>
+      <path d="M512 164q25-3 53 0t43 0m-77 6h55m-48 5h18m2 3h21m-24 4h9m-62-20h-25" fill="none" stroke="var(--tide)" stroke-linecap="round" stroke-width="1.3" opacity=".5"/>
+    </g>
+  </g>
+  <text x="40" y="103" fill="var(--pine)" font-size="51" font-family="Songti SC,SimSun,Noto Serif CJK SC,serif" font-weight="bold">青舟</text>
+  <text x="157" y="102" fill="var(--tide)" font-size="32" font-family="Georgia,serif" font-style="italic">Qingzhou</text>
+  <text x="43" y="142" fill="var(--pine)" font-size="19" font-family="PingFang SC,Microsoft YaHei,Noto Sans CJK SC,sans-serif" letter-spacing="1">小团队的节点与订阅管理面板</text>
+</svg>
