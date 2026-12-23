@@ -7,8 +7,7 @@ const { theme } = useData<{ release: string }>();
 const version = theme.value.release;
 const release = "https://github.com/r1172464137/qingzhou/releases";
 const download = `${release}/download/${version}/`;
-const panelName = version === "0.1.1" ? "qingzhou-allinone" : "qingzhou";
-const image = `ghcr.io/r1172464137/${panelName}:latest`;
+const image = "ghcr.io/r1172464137/qingzhou:latest";
 const run = `docker run -d --name qingzhou --restart unless-stopped \\
   -p 6365:6365 -v qingzhou-data:/app/data \\
   ${image}`;
@@ -31,7 +30,7 @@ type Step = Method | "upgrade" | `upgrade-${Method}` | "connect" | "host" | "mem
 const step = ref<Step>("docker");
 const guide = ref<HTMLElement>();
 const arch = ref("amd64");
-const single = computed(() => `${panelName}-${version}-linux-${arch.value}.tar.gz`);
+const single = computed(() => `qingzhou-${version}-linux-${arch.value}.tar.gz`);
 const packages = computed(() => [
   `qingzhou-frontend-${version}.zip`,
   `qingzhou-backend-${version}-linux-${arch.value}.tar.gz`,
@@ -169,7 +168,7 @@ onUnmounted(() => window.removeEventListener("hashchange", followHash));
         <p>端口可以自定义。在面板主机上核对容器使用的镜像。</p>
         <CommandBlock :command="inspect" />
         <ul class="identify">
-          <li>镜像名为 <code>qingzhou</code> 或 <code>qingzhou-allinone</code><button @click="select('upgrade-docker')">按单容器升级 →</button></li>
+          <li>镜像名为 <code>qingzhou</code>，或使用早期单容器版<button @click="select('upgrade-docker')">按单容器升级 →</button></li>
           <li>脚本安装，使用 <code>qingzhou-panel-frontend</code> 和 <code>qingzhou-panel-backend</code><button @click="select('upgrade-compose')">按双容器升级 →</button></li>
           <li>直接运行 <code>./qingzhou</code><button @click="select('upgrade-linux')">按单文件升级 →</button></li>
           <li>单独运行 <code>./paneld</code> 并提供前端文件<button @click="select('upgrade-split')">更新前后端 →</button></li>
@@ -179,7 +178,7 @@ onUnmounted(() => window.removeEventListener("hashchange", followHash));
         <h2>保留原数据卷，更新单容器</h2>
         <p>先<a :href="withBase('/guide/backup')">备份面板</a>，核对原容器的端口、环境变量和挂载。在面板主机上拉取目标版本。</p>
         <CommandBlock :command="'docker pull ' + image" />
-        <p>沿用原配置重建容器，把原数据卷挂回 <code>/app/data</code>。如果原命令固定了 <code>:0.1.1</code>，请把运行命令也换成刚拉取的 <code>:latest</code> 或指定版本。</p>
+        <p>把原启动命令的镜像地址改为 <code>{{ image }}</code>，保留端口、环境变量和挂载在 <code>/app/data</code> 的原数据卷。若指定版本，拉取和启动时请用同一个版本号。</p>
         <details>
           <summary>默认安装的重建命令</summary>
           <p>仅适用于容器名、端口、环境变量和挂载都未改过的默认安装。拉取成功后替换容器，保留原卷。</p>

@@ -4,16 +4,16 @@
 
 | 当前部署 | 升级方法 |
 | --- | --- |
-| Docker 单容器，镜像名 `qingzhou` 或 `qingzhou-allinone` | [拉取新镜像并重建容器](./install.md#upgrade-docker)，保留原挂载、端口和环境变量 |
+| Docker 单容器，界面和后端在同一容器内运行 | [拉取新镜像并重建容器](./install.md#upgrade-docker)，保留原挂载、端口和环境变量 |
 | Linux 单文件，运行 `./qingzhou` | [替换主程序](./install.md#upgrade-linux)，保留启动目录中的 `data/` |
 | 双容器，运行过 `panel_install.sh` | [在面板内或用脚本更新](./install.md#upgrade-compose)，保留前后端两个服务 |
 | 单独运行 `./paneld` 并提供前端静态文件 | [同时更新前后端](./install.md#upgrade-split)，两个包使用相同版本 |
 
 ## 单容器和独立程序 {#一体版和独立程序}
 
-在 **系统设置 → 系统与升级 → 版本与更新** 检查版本，实际更新在面板主机上完成。`0.1.1` 安装的单容器也可继续使用 `qingzhou-allinone`。新旧镜像名提供同一份双架构构建。
+在 **系统设置 → 系统与升级 → 版本与更新** 检查版本，实际更新在面板主机上完成。
 
-更换标签时同时修改拉取和运行命令。例如原来固定了 `:0.1.1`，只拉取 `:latest` 再按旧命令重建，仍然会运行 `0.1.1`。默认安装的数据卷是 `qingzhou-data`，容器内挂载在 `/app/data`。
+单容器已统一使用 `ghcr.io/r1172464137/qingzhou`。从旧版升级时，把拉取和启动命令中的完整镜像地址都改为 `ghcr.io/r1172464137/qingzhou:latest`。默认安装的数据卷是 `qingzhou-data`，容器内挂载在 `/app/data`。
 
 ## 双容器部署
 
