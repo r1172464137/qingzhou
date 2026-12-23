@@ -184,7 +184,7 @@ export default function ChangePasswordPage({
                   isDisabled={loading}
                   isInvalid={!!errors.newPassword}
                   label="新密码"
-                  placeholder="请输入新密码（至少6位）"
+                  placeholder="请输入新密码（6–20 个字符）"
                   type="password"
                   value={form.newPassword}
                   variant="bordered"

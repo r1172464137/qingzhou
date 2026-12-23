@@ -13,17 +13,17 @@ interface PanelAddress {
   inx: boolean;
 }
 
-const setPanelAddressesFunc = (newAddress: PanelAddress[]) => {
-  newAddress.forEach((item) => {
-    if (item.inx) {
-      baseURL = `${item.address}/api/v1/`;
-      axios.defaults.baseURL = baseURL;
-    }
-  });
-};
+function setAddresses(addresses: PanelAddress[]) {
+  const selected = addresses.find((item) => item.inx);
+
+  if (!selected) return;
+  baseURL = `${selected.address.replace(/\/+$/, "")}/api/v1/`;
+  axios.defaults.baseURL = baseURL;
+  window.dispatchEvent(new Event("configUpdated"));
+}
 
 function getWebViewPanelAddress() {
-  (window as any).setAddresses = setPanelAddressesFunc;
+  Object.assign(window, { setAddresses });
   getPanelAddresses("setAddresses");
 }
 
