@@ -1,8 +1,10 @@
+import type { LoginMethods } from "@/api";
+
 import { useSyncExternalStore } from "react";
 
 import { version } from "../../package.json";
 
-import { getConfigByName, getConfigs, getPublicConfigByName } from "@/api";
+import { getConfigByName, getConfigs, getPublicBootstrap } from "@/api";
 import { isAdmin } from "@/utils/auth";
 
 export type SiteConfig = typeof siteConfig;
@@ -89,31 +91,23 @@ const readAllCachedSafeConfigs = () => {
   return cachedConfigs;
 };
 
-const fetchPublicBrandConfigs = async (): Promise<Record<string, string>> => {
-  const publicConfigMap: Record<string, string> = {};
+let loginMethods: LoginMethods | "unavailable" | null = null;
 
-  await Promise.all(
-    PUBLIC_BRAND_CONFIG_KEYS.map(async (key) => {
-      try {
-        const response = await getPublicConfigByName(key);
+export const useLoginMethods = () =>
+  useSyncExternalStore(subscribeBrand, () => loginMethods);
 
-        if (
-          response.code === 0 &&
-          response.data &&
-          typeof response.data.value === "string"
-        ) {
-          const value = response.data.value;
+const fetchPublicBrandConfigs = async () => {
+  const response = await getPublicBootstrap();
 
-          publicConfigMap[key] = value;
-          configCache.set(key, value);
-        }
-      } catch {
-        // ignore single key fetch error
-      }
-    }),
-  );
+  if (response.code !== 0) {
+    loginMethods = "unavailable";
 
-  return publicConfigMap;
+    return readCachedConfigs(PUBLIC_BRAND_CONFIG_KEYS).cachedConfigs;
+  }
+
+  loginMethods = response.data.methods;
+
+  return response.data.brand;
 };
 
 const getInitialConfig = () => {
@@ -366,7 +360,7 @@ const updateDocumentFavicon = (faviconUrl: string) => {
 
 // 动态更新网站配置
 export const updateSiteConfig = async (configMap?: Record<string, string>) => {
-  const resolvedConfigMap = configMap ?? (await getCachedConfigs());
+  const resolvedConfigMap = configMap ?? (await fetchPublicBrandConfigs());
 
   Object.entries(resolvedConfigMap).forEach(([key, value]) => {
     const normalizedKey = key.trim().toLowerCase();
@@ -468,8 +462,5 @@ if (typeof window !== "undefined") {
   }
   updateDocumentFavicon(siteConfig.app_favicon);
 
-  // 延迟执行，避免阻塞初始渲染
-  setTimeout(() => {
-    void updateSiteConfig();
-  }, 50);
+  if (isStatusTheme) void updateSiteConfig();
 }

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import toast from "react-hot-toast";
 import { Turnstile } from "@marsidev/react-turnstile";
@@ -9,10 +9,10 @@ import { Button } from "@/shadcn-bridge/heroui/button";
 import {
   APP_TITLE,
   DEFAULT_APP_NAME,
-  siteConfig,
+  updateSiteConfig,
   useBrandValue,
+  useLoginMethods,
 } from "@/config/site";
-import { VersionFooter } from "@/components/version-footer";
 import { BrandLogo } from "@/components/brand-logo";
 import { useThemeContext } from "@/themes/context";
 import {
@@ -20,11 +20,8 @@ import {
   LoginData,
   checkCaptcha,
   getPublicConfigByName,
-  getPasskeyStatus,
   beginPasskeyLogin,
   finishPasskeyLogin,
-  getGithubStatus,
-  getLoginMethods,
   beginGithubLogin,
 } from "@/api";
 import { writeLoginSession } from "@/utils/session";
@@ -48,31 +45,20 @@ export default function IndexPage() {
   const [errors, setErrors] = useState<Partial<LoginForm>>({});
   const [showCaptcha, setShowCaptcha] = useState(false);
   const [siteKey, setSiteKey] = useState("");
-  const [passkeyEnabled, setPasskeyEnabled] = useState(false);
-  const [githubEnabled, setGithubEnabled] = useState(false);
+  const methods = useLoginMethods();
   const statusPageEnabled = useBrandValue("status_page_enabled");
-  // null until known, so the password form does not flash in and out.
-  const [passwordAllowed, setPasswordAllowed] = useState<boolean | null>(null);
+  const available = methods === "unavailable" ? null : methods;
+  const passwordAllowed = available?.password;
+  const passkeyEnabled =
+    available?.passkey &&
+    window.isSecureContext &&
+    typeof window.PublicKeyCredential !== "undefined";
   const navigate = useNavigate();
   const isWebView = useWebViewMode();
   const appName = useBrandValue("name");
   const { activeTheme, effectiveMode, setMode } = useThemeContext();
 
-  // The app's WebView can't come back from GitHub, so no button there.
-  useEffect(() => {
-    if (isWebView) return;
-    getGithubStatus()
-      .then((res) => setGithubEnabled(res.code === 0 && res.data.enabled))
-      .catch(() => setGithubEnabled(false));
-  }, [isWebView]);
-
-  useEffect(() => {
-    getLoginMethods()
-      .then((res) =>
-        setPasswordAllowed(res.code !== 0 || res.data?.password !== false),
-      )
-      .catch(() => setPasswordAllowed(true));
-  }, []);
+  const githubEnabled = available?.github && !isWebView;
 
   const handleGithubLogin = async () => {
     setLoading(true);
@@ -91,17 +77,6 @@ export default function IndexPage() {
       setLoading(false);
     }
   };
-
-  useEffect(() => {
-    if (
-      window.isSecureContext &&
-      typeof window.PublicKeyCredential !== "undefined"
-    ) {
-      getPasskeyStatus()
-        .then((res) => setPasskeyEnabled(res.code === 0 && res.data.enabled))
-        .catch(() => setPasskeyEnabled(false));
-    }
-  }, []);
 
   const handlePasskeyLogin = async () => {
     setLoading(true);
@@ -337,13 +312,6 @@ export default function IndexPage() {
                 <ArrowRight size={13} />
               </a>
             ) : null}
-            <VersionFooter
-              containerClassName="text-right"
-              poweredClassName="hidden"
-              updateBadgeClassName="ml-1.5 text-primary"
-              version={isWebView ? siteConfig.app_version : siteConfig.version}
-              versionClassName="font-mono text-xs text-default-400"
-            />
           </div>
         </section>
 
@@ -377,6 +345,11 @@ export default function IndexPage() {
             </div>
 
             <div className="flex flex-col gap-4">
+              {methods === "unavailable" && (
+                <Button onPress={() => void updateSiteConfig()}>
+                  无法获取登录方式，点击重试
+                </Button>
+              )}
               {passwordAllowed && (
                 <>
                   <Input

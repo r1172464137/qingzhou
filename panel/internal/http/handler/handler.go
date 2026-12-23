@@ -208,6 +208,7 @@ func (h *Handler) GetUserAuthState(userID int64) (*auth.UserAuthState, error) {
 func (h *Handler) Register(mux *http.ServeMux) {
 	mux.HandleFunc("/api/v1/user/login", h.login)
 	mux.HandleFunc("/api/v1/user/login/methods", h.loginMethods)
+	mux.HandleFunc("/api/v1/public/bootstrap", h.loginMethods)
 	mux.HandleFunc("/api/v1/user/passkey/status", h.passkeyStatus)
 	mux.HandleFunc("/api/v1/user/passkey/login/begin", h.passkeyLoginBegin)
 	mux.HandleFunc("/api/v1/user/passkey/login/finish", h.passkeyLoginFinish)

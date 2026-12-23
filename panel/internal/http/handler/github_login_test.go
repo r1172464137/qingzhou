@@ -59,6 +59,29 @@ func githubPost(t *testing.T, router http.Handler, token, path, body string) res
 	return out
 }
 
+func TestPublicBootstrapOnlyIncludesBrandAndMethods(t *testing.T) {
+	router, r := setupConfigAccessTestRouter(t)
+	seedConfigValue(t, r, "app_name", "小组面板")
+	seedConfigValue(t, r, "github_oauth_secret", "private-client-key")
+	seedConfigValue(t, r, "github_token", "private-access-key")
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/public/bootstrap", nil))
+	var result struct {
+		Code int `json:"code"`
+		Data struct {
+			Brand   map[string]string `json:"brand"`
+			Methods map[string]bool   `json:"methods"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	if result.Code != 0 || result.Data.Brand["app_name"] != "小组面板" || !result.Data.Methods["password"] ||
+		strings.Contains(w.Body.String(), "private-") || w.Header().Get("Cache-Control") != "no-store" {
+		t.Fatal("bootstrap exposed private data or omitted public settings")
+	}
+}
+
 // stateOf pulls the state out of the authorize URL a begin call returned.
 func stateOf(t *testing.T, out response.R) string {
 	t.Helper()

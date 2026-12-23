@@ -199,11 +199,24 @@ func (h *Handler) loginMethods(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	response.WriteJSON(w, response.OK(map[string]bool{
-		"password": password,
-		"github":   github,
-		"passkey":  wa != nil,
-	}))
+	methods := map[string]bool{"password": password, "github": github, "passkey": wa != nil}
+	w.Header().Set("Cache-Control", "no-store")
+	if r.URL.Path == "/api/v1/user/login/methods" {
+		response.WriteJSON(w, response.OK(methods))
+		return
+	}
+	brand, err := h.repo.GetConfigsByNames([]string{
+		"app_name", "app_logo", "app_favicon", "app_bg_image", "app_bg_image_light",
+		"app_bg_image_dark", "hide_footer_brand", "status_page_enabled",
+	})
+	if err != nil {
+		response.WriteJSON(w, response.ErrDefault("读取公开设置失败"))
+		return
+	}
+	response.WriteJSON(w, response.OK(struct {
+		Brand   map[string]string `json:"brand"`
+		Methods map[string]bool   `json:"methods"`
+	}{brand, methods}))
 }
 
 // adminPasswordLoginDisabled reports whether the admin must log in with

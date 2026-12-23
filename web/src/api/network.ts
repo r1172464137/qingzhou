@@ -73,6 +73,20 @@ function isTokenExpired(response: ApiResponse<unknown>) {
   );
 }
 
+function authHeaders(path: string) {
+  if (
+    path.startsWith("/public/") ||
+    path.startsWith("/captcha/") ||
+    path.startsWith("/open_api/") ||
+    path === "/user/login" ||
+    /^\/user\/(github|passkey)\/(login\/|status$)/.test(path)
+  ) {
+    return {};
+  }
+
+  return { Authorization: getToken() };
+}
+
 const Network = {
   get: function <T = unknown>(
     path: string = "",
@@ -91,9 +105,7 @@ const Network = {
         .get(path, {
           params: data,
           timeout: options.timeout ?? 30000,
-          headers: {
-            Authorization: getToken(),
-          },
+          headers: authHeaders(path),
         })
         .then(function (response: AxiosResponse<ApiResponse<T>>) {
           // 检查是否token失效
@@ -145,7 +157,7 @@ const Network = {
         .post(path, data, {
           timeout: options.timeout ?? 30000,
           headers: {
-            Authorization: getToken(),
+            ...authHeaders(path),
             "Content-Type": "application/json",
           },
         })

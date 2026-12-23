@@ -115,10 +115,15 @@ export interface GithubInfo {
   createdAt?: number;
 }
 
-/** Which ways in the login page offers; no login needed. */
-export const getLoginMethods = () =>
-  Network.post<{ password: boolean; github: boolean; passkey: boolean }>(
-    "/user/login/methods",
+export interface LoginMethods {
+  password: boolean;
+  github: boolean;
+  passkey: boolean;
+}
+
+export const getPublicBootstrap = () =>
+  Network.post<{ brand: Record<string, string>; methods: LoginMethods }>(
+    "/public/bootstrap",
   );
 export const getGithubStatus = () =>
   Network.post<{ enabled: boolean }>("/user/github/status");
