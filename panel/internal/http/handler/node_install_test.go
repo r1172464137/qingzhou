@@ -7,8 +7,38 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
+
+func TestAgentInstallPanelAddress(t *testing.T) {
+	h := newOfflineNodeHandler(t)
+	var calls atomic.Int32
+	fakeGitHub(t, &atomic.Bool{}, &calls)
+	for _, addr := range []string{"https://", "https:///path", "ftp://example.com", "wss://[2001:db8::1]:8443"} {
+		if err := h.repo.UpsertConfig("ip", addr, 1); err != nil {
+			t.Fatal(err)
+		}
+		rec := postJSONToHandler(t, h.nodeInstall, map[string]int{"id": 1})
+		var result struct {
+			Code int    `json:"code"`
+			Msg  string `json:"msg"`
+			Data string `json:"data"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &result); err != nil {
+			t.Fatal(err)
+		}
+		if strings.HasPrefix(addr, "wss:") {
+			if result.Code != 0 || !strings.Contains(result.Data, " -a '"+addr+"' ") {
+				t.Fatalf("address missing or unquoted: %s", addr)
+			}
+			continue
+		}
+		if result.Code == 0 || !strings.Contains(result.Msg, "面板后端地址") || calls.Load() != 0 {
+			t.Fatalf("invalid address %q should fail before querying GitHub", addr)
+		}
+	}
+}
 
 // Execute the generated command with an isolated Docker stub: exercise shell
 // quoting, named mounts and the order of replacement operations.

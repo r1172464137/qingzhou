@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -350,13 +351,6 @@ func (h *Handler) nodeInstall(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	channel := normalizeReleaseChannel(req.Channel)
-	version, err := resolveLatestReleaseByChannel(channel)
-	if err != nil {
-		response.WriteJSON(w, response.Err(-2, fmt.Sprintf("获取最新%s失败: %v", releaseChannelLabel(channel), err)))
-		return
-	}
-
 	secret, err := h.repo.GetNodeSecret(req.ID)
 	if err != nil {
 		response.WriteJSON(w, response.ErrDefault("服务器不存在"))
@@ -371,10 +365,12 @@ func (h *Handler) nodeInstall(w http.ResponseWriter, r *http.Request) {
 		response.WriteJSON(w, response.Err(-2, err.Error()))
 		return
 	}
-	enabled, proxyURL := h.getGithubProxyConfig()
-
-	var cmd string
 	address := processServerAddress(panelAddr)
+	server, parseErr := url.Parse("//" + address)
+	if parseErr != nil || server.Hostname() == "" || server.User != nil {
+		response.WriteJSON(w, response.ErrDefault("面板后端地址格式不正确"))
+		return
+	}
 	scheme, _, hasScheme := strings.Cut(strings.ToLower(strings.TrimSpace(panelAddr)), "://")
 	if hasScheme {
 		switch scheme {
@@ -385,13 +381,21 @@ func (h *Handler) nodeInstall(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if enabled {
-		cmd = fmt.Sprintf("curl -L %s/https://github.com/%s/releases/download/%s/install.sh -o ./install.sh && chmod +x ./install.sh && PROXY_ENABLED=true PROXY_URL=%s VERSION=%s ./install.sh -a %s -s %s",
-			proxyURL, githubRepo, version, proxyURL, version, address, secret)
-	} else {
-		cmd = fmt.Sprintf("curl -L https://github.com/%s/releases/download/%s/install.sh -o ./install.sh && chmod +x ./install.sh && PROXY_ENABLED=false VERSION=%s ./install.sh -a %s -s %s",
-			githubRepo, version, version, address, secret)
+	channel := normalizeReleaseChannel(req.Channel)
+	version, err := resolveLatestReleaseByChannel(channel)
+	if err != nil {
+		response.WriteJSON(w, response.Err(-2, fmt.Sprintf("获取最新%s失败: %v", releaseChannelLabel(channel), err)))
+		return
 	}
+
+	download := fmt.Sprintf("https://github.com/%s/releases/download/%s/install.sh", githubRepo, version)
+	proxyEnv := "PROXY_ENABLED=false"
+	if enabled, proxyURL := h.getGithubProxyConfig(); enabled {
+		download = proxyURL + "/" + download
+		proxyEnv = "PROXY_ENABLED=true PROXY_URL=" + quoteInstallArg(proxyURL)
+	}
+	cmd := fmt.Sprintf("curl -fL %s -o ./install.sh && chmod +x ./install.sh && %s VERSION=%s ./install.sh -a %s -s %s",
+		quoteInstallArg(download), proxyEnv, quoteInstallArg(version), quoteInstallArg(address), quoteInstallArg(secret))
 	switch strings.ToLower(strings.TrimSpace(req.Mode)) {
 	case "docker":
 		response.WriteJSON(w, response.OK(dockerInstallCommand(version, address, secret, req.Privileged)))
@@ -418,6 +422,10 @@ type nodeInstallCommands struct {
 	DockerComposePrivileged string `json:"dockerComposePrivileged"`
 }
 
+func quoteInstallArg(value string) string {
+	return "'" + strings.ReplaceAll(value, "'", "'\"'\"'") + "'"
+}
+
 // dockerInstallCommand runs the agent image published with the release.
 // Host networking lets forwards listen on any port, NET_ADMIN is for the
 // nftables counters and whitelists, and the restart policy brings the
@@ -425,7 +433,6 @@ type nodeInstallCommands struct {
 // same name is replaced only after pulling the new image.
 func dockerInstallCommand(version, panelAddr, secret string, privileged bool) string {
 	owner := strings.ToLower(strings.SplitN(githubRepo, "/", 2)[0])
-	quote := func(value string) string { return "'" + strings.ReplaceAll(value, "'", "'\"'\"'") + "'" }
 	privilegedFlag := ""
 	if privileged {
 		privilegedFlag = " --privileged"
@@ -446,8 +453,8 @@ if [ -n "$current" ]; then docker rm -f "$name"; fi
 docker run -d --name "$name" --restart unless-stopped --network host --cap-add NET_ADMIN%s \
   -v "$data:$destination" -e QINGZHOU_AGENT_DATA_DIR="$destination" \
   -e QINGZHOU_AGENT_ADDR=%s -e QINGZHOU_AGENT_SECRET=%s "$image"`,
-		quote("ghcr.io/"+owner+"/qingzhou-agent:"+version), privilegedFlag, quote(panelAddr), quote(secret))
-	return "sh -c " + quote(script)
+		quoteInstallArg("ghcr.io/"+owner+"/qingzhou-agent:"+version), privilegedFlag, quoteInstallArg(panelAddr), quoteInstallArg(secret))
+	return "sh -c " + quoteInstallArg(script)
 }
 
 // dockerComposeInstallCommand keeps the compose file under a stable directory

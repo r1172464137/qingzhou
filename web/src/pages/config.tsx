@@ -407,10 +407,19 @@ const DEFAULT_GITHUB_PROXY = "https://gcode.hostcentral.cc";
  * over HTTPS on the same address means https.
  */
 function panelMirrorURL(ip: string): string {
-  const raw = ip.trim().replace(/\/+$/, "");
+  const address = ip.trim();
+
+  if (address.includes("://")) {
+    const match = address.match(/^(https?|wss?):\/\/([^/?#\s]+)/i);
+
+    if (!match) return "";
+    const protocol = match[1].toLowerCase().replace(/^ws/, "http");
+
+    return `${protocol}://${match[2]}/api/v1/open_api/gh`;
+  }
+  const raw = address.replace(/\/+$/, "");
 
   if (!raw) return "";
-  if (/^https?:\/\//i.test(raw)) return `${raw}/api/v1/open_api/gh`;
   const port = raw.match(/:(\d+)$/)?.[1];
   const pageHTTPS = window.location.protocol === "https:";
   const https =
@@ -1293,7 +1302,7 @@ export default function ConfigPage() {
           variant={current === mirror && mirror ? "solid" : "bordered"}
           onPress={() => {
             if (!mirror) {
-              toast.error("请先填写面板后端地址");
+              toast.error("请填写有效的面板后端地址");
 
               return;
             }
