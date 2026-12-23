@@ -1,4 +1,4 @@
-name: Deploy Docs
+name: 发布文档与演示
 on:
   push:
     branches:

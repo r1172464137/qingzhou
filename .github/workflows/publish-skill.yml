@@ -1,4 +1,4 @@
-name: Publish Skill to npm
+name: 发布 API 技能到 npm
 
 on:
   workflow_dispatch:

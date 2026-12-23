@@ -1,4 +1,4 @@
-name: CI Build Check
+name: 构建与检查
 
 on:
   push:
@@ -8,7 +8,7 @@ on:
 
 jobs:
   install-scripts:
-    name: Test Installer Scripts (systemd and Alpine OpenRC)
+    name: 安装脚本与服务管理
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -26,7 +26,7 @@ jobs:
         run: docker run --rm -v "$PWD:/workspace:ro" alpine:3.22 sh /workspace/tests/install/test-install-scripts-alpine.sh
 
   frontend:
-    name: Build Frontend
+    name: 界面、状态页与演示
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -65,7 +65,7 @@ jobs:
           node scripts/demo/check.mjs dist-demo
 
   backend:
-    name: Build and Test Go Backend
+    name: 面板后端
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -162,7 +162,7 @@ jobs:
         run: docker logs qingzhou-ci-panel 2>&1 | tail -50 || true
 
   backend-postgres-contract:
-    name: Go Backend PostgreSQL Contract
+    name: PostgreSQL 契约测试
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -199,7 +199,7 @@ jobs:
         run: go test ./tests/contract ./internal/store/repo -run '^TestPostgres' -count=1
 
   agent:
-    name: Build Agent
+    name: Agent 与协议模块
     runs-on: ubuntu-latest
     defaults:
       run:

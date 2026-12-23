@@ -1,4 +1,4 @@
-name: Build and Push Images
+name: 发布青舟
 
 env:
   REGISTRY: ghcr.io
@@ -25,7 +25,7 @@ concurrency: qingzhou-release
 
 jobs:
   check-version:
-    name: Check Version and Decide Build
+    name: 校对发布版本
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.version.outputs.version }}
@@ -55,7 +55,7 @@ jobs:
           echo "build=true" >> "$GITHUB_OUTPUT"
 
   build-gost:
-    name: Build & Compress Agent Binary
+    name: 构建 Agent 程序
     if: needs.check-version.outputs.build == 'true'
     needs: check-version
     runs-on: ubuntu-latest
@@ -137,7 +137,7 @@ jobs:
           retention-days: 1
 
   build-agent-image:
-    name: Build & Push Node Agent Image
+    name: 发布 Agent 镜像
     needs: [check-version, build-gost]
     runs-on: ubuntu-latest
     permissions:
@@ -182,7 +182,7 @@ jobs:
             ./agent/docker
 
   build-panel:
-    name: Build panel archives and images
+    name: 构建面板安装包与镜像
     needs: check-version
     if: needs.check-version.outputs.build == 'true'
     runs-on: ubuntu-latest
@@ -237,7 +237,7 @@ jobs:
           jq -e '[.manifests[].platform | select(.os == "linux") | .architecture] | sort == ["amd64", "arm64"]' panel.json
 
   create-release:
-    name: Prepare release
+    name: 发布下载文件与更新说明
     needs: [check-version, build-gost, build-agent-image, build-panel]
     runs-on: ubuntu-latest
     permissions:
@@ -261,7 +261,7 @@ jobs:
           path: ./artifacts/
           merge-multiple: true
 
-      - name: Prepare release files
+      - name: 发布下载文件与更新说明 files
         run: |
           VERSION="${{ needs.check-version.outputs.version }}"
           OWNER="${{ needs.check-version.outputs.image_owner }}"
@@ -323,7 +323,7 @@ jobs:
           gh release edit "$VERSION" --repo "$GITHUB_REPOSITORY" --draft=false --latest
 
   promote:
-    name: Promote published stable images
+    name: 更新正式版镜像
     needs: [check-version, create-release]
     if: >-
       ${{ !cancelled() && needs.check-version.result == 'success' && !inputs.draft &&
