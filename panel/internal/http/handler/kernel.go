@@ -48,6 +48,8 @@ func kernelStatusOnNode(status string, node *model.Node) string {
 
 var kernelStatusInterval = 60 * time.Second
 
+var errSubscriptionRead = errors.New("未能读取订阅或节点组，未下发配置")
+
 // kernelApplyLocks serializes renders and dispatches per kernel so two edits
 // in quick succession cannot reach the agent out of order.
 var kernelApplyLocks sync.Map
@@ -1377,7 +1379,10 @@ func (h *Handler) buildKernelApplyPayloadWith(k *model.NodeKernel, realmOverride
 	}
 	inbounds := make([]kernel.Inbound, 0, len(rows))
 	ports := make([]map[string]interface{}, 0, len(rows))
-	users := h.activeUsersByInbound(time.Now())
+	users, err := h.activeUsersByInbound(time.Now())
+	if err != nil {
+		return nil, "", fmt.Errorf("%w: %w", errSubscriptionRead, err)
+	}
 	policies, err := h.repo.ListRoutePolicies()
 	if err != nil {
 		return nil, "", err
@@ -1713,6 +1718,13 @@ func (h *Handler) applyKernelWith(kernelID int64, opts kernelApplyOptions) error
 	}
 	payload, hash, err := h.buildKernelApplyPayloadWith(k, opts.realmOverride)
 	now := time.Now().UnixMilli()
+	if errors.Is(err, errSubscriptionRead) {
+		// The desired hash is unknown. A poll reporting the old hash must not acknowledge this edit.
+		_ = h.repo.UpdateNodeKernelFields(k.ID, map[string]interface{}{
+			"config_hash": "", "status": kernelStatusPending, "last_error": errSubscriptionRead.Error(), "updated_time": now,
+		})
+		return err
+	}
 	if err != nil {
 		_ = h.repo.UpdateNodeKernelFields(k.ID, map[string]interface{}{
 			"status": kernelStatusError, "last_error": err.Error(), "updated_time": now,
@@ -1870,11 +1882,11 @@ func (h *Handler) pollNodeKernels(nodeID int64, evenIfNone bool) {
 			continue
 		}
 		s, ok := byType[k.KernelType]
-		if !ok || s.ConfigHash != k.ConfigHash {
+		if !ok || k.ConfigHash == "" || s.ConfigHash != k.ConfigHash {
 			// A failed revocation must also reach a server that never
 			// disconnected. Ordinary installation failures wait for the operator.
 			retry := k.Status == kernelStatusPending && k.CheckPending == 0
-			if k.ConfigHash == "" || k.AppliedHash != k.ConfigHash && !retry {
+			if k.ConfigHash == "" && k.AppliedHash == "" || k.AppliedHash != k.ConfigHash && !retry {
 				continue
 			}
 			go func(id int64) {

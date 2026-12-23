@@ -179,6 +179,48 @@ func TestApplySubscriptionKernelsPropagatesInboundLookupFailure(t *testing.T) {
 	}
 }
 
+func TestSubscriptionReadFailureKeepsLastAppliedConfig(t *testing.T) {
+	a := newSubscriptionRetryAgent(t, "", &atomic.Bool{})
+	h := a.h
+	k := seedChainKernel(t, h.repo, 1, "xray")
+	in := &model.NodeInbound{NodeID: 1, KernelID: k.ID, Name: "team", Protocol: "trojan", Port: 443, Settings: `{"password":"owner-pw"}`, Enabled: 1}
+	if err := h.repo.CreateNodeInbound(in); err != nil {
+		t.Fatal(err)
+	}
+	s := &model.Subscription{Name: "team", Kind: model.SubscriptionShare, Token: "share-test", Password: "member-pw", SourceAll: 1, Enabled: 1}
+	if err := h.repo.SaveSubscription(s); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.applyKernel(k.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	before, err := h.repo.GetNodeKernel(k.ID)
+	if err != nil || before.AppliedHash == "" {
+		t.Fatal("initial apply failed", err)
+	}
+	for _, table := range []string{"subscription", "node_group"} {
+		if err := h.repo.DB().Migrator().RenameTable(table, "unavailable"); err != nil {
+			t.Fatal(err)
+		}
+		if err := h.applyKernel(k.ID, false); !errors.Is(err, errSubscriptionRead) {
+			t.Fatalf("%s read: %v", table, err)
+		}
+		if err := h.repo.DB().Migrator().RenameTable("unavailable", table); err != nil {
+			t.Fatal(err)
+		}
+		got, err := h.repo.GetNodeKernel(k.ID)
+		if err != nil || got.Status != kernelStatusPending || got.ConfigHash != "" || got.AppliedHash != before.AppliedHash || len(a.commandsOfType("KernelApply")) != 1 {
+			t.Fatalf("%s read changed applied state or sent an incomplete config: %+v, %v", table, got, err)
+		}
+	}
+	if err := h.repo.DB().Where("1 = 1").Delete(&model.Subscription{}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := h.applyKernel(k.ID, false); err != nil || len(a.commandsOfType("KernelApply")) != 2 {
+		t.Fatal("an intentional empty subscription list must still revoke access", err)
+	}
+}
+
 func TestSubscriptionEditRetriesWithoutReconnect(t *testing.T) {
 	var fail atomic.Bool
 	fail.Store(true)

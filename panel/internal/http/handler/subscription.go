@@ -333,11 +333,10 @@ func kernelUser(s *model.Subscription) kernel.User {
 
 // activeUsersByInbound maps inbound ids to the share subscriptions whose
 // credentials the kernels must currently accept.
-func (h *Handler) activeUsersByInbound(now time.Time) map[int64][]kernel.User {
+func (h *Handler) activeUsersByInbound(now time.Time) (map[int64][]kernel.User, error) {
 	subs, err := h.repo.ListSubscriptions()
 	if err != nil {
-		log.Printf("subscription lookup failed: %v", err)
-		return nil
+		return nil, err
 	}
 	var c *subContext
 	out := map[int64][]kernel.User{}
@@ -348,14 +347,14 @@ func (h *Handler) activeUsersByInbound(now time.Time) map[int64][]kernel.User {
 		}
 		if c == nil {
 			if c, err = h.loadSubContext(); err != nil {
-				return nil
+				return nil, err
 			}
 		}
 		for _, id := range c.inboundIDs(s) {
 			out[id] = append(out[id], kernelUser(s))
 		}
 	}
-	return out
+	return out, nil
 }
 
 // applyKernelsForInbounds pushes the kernels serving the given inbounds,
