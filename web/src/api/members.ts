@@ -23,14 +23,18 @@ interface MemberCreate {
 
 interface MemberUpdate {
   id: number;
+  /** Only to rename the account. */
+  username?: string;
   enabled: boolean;
   password?: string;
   subscriptionIds: number[];
   original: Pick<Member, "enabled" | "subscriptionIds">;
 }
 
-export const getMembers = () => Network.post<MemberList>("/member/list");
+export const getMembers = () => Network.read<MemberList>("/member/list");
 export const createMember = (data: MemberCreate) =>
-  Network.post("/member/create", data);
+  Network.post<{ id: number }>("/member/create", data);
 export const updateMember = (data: MemberUpdate) =>
   Network.post("/member/update", data);
+export const deleteMember = (id: number) =>
+  Network.post("/member/delete", { id });

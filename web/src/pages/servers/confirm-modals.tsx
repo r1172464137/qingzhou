@@ -27,6 +27,15 @@ export function RollbackNodeModal({
   rollbackModalOpen,
   setRollbackModalOpen,
 }: RollbackNodeModalProps) {
+  const running = nodeToRollback?.version?.split(" ")[0] ?? "";
+  const previous = nodeToRollback?.previousVersion?.split(" ")[0] ?? "";
+  const server = <strong>&quot;{nodeToRollback?.name}&quot;</strong>;
+  const warning = !previous
+    ? "面板没有这台服务器的升级记录，不知道会回到哪个版本。只有从面板升级 Agent 时才会留下旧程序；没有旧程序时会拒绝回退，运行不受影响。"
+    : previous === running
+      ? "已经回退过，或者上次升级没有成功时会这样。如果之后没有手动更换过程序，回退只会让 Agent 重启一次。"
+      : "";
+
   return (
     <Modal
       classNames={{
@@ -45,11 +54,24 @@ export function RollbackNodeModal({
               <h2 className="text-xl font-bold">回退 Agent</h2>
             </ModalHeader>
             <ModalBody>
-              <p>
-                确定要将服务器{" "}
-                <strong>&quot;{nodeToRollback?.name}&quot;</strong> 上的 Agent
-                回退到上一个版本吗？
-              </p>
+              {!previous ? (
+                <p>确定要将服务器 {server} 上的 Agent 回退到上一个版本吗？</p>
+              ) : previous === running ? (
+                <p>
+                  服务器 {server} 上的 Agent 已经是上一个版本{" "}
+                  <strong>{previous}</strong>，仍要回退吗？
+                </p>
+              ) : (
+                <p>
+                  确定要将服务器 {server} 上的 Agent 从 {running} 回退到{" "}
+                  <strong>{previous}</strong> 吗？
+                </p>
+              )}
+              {warning && (
+                <p className="rounded-lg bg-warning-50 p-3 text-sm text-warning-700 dark:bg-warning-500/10 dark:text-warning-400">
+                  {warning}
+                </p>
+              )}
               <p className="text-small text-default-500">
                 Agent 会自动重启，期间面板将短暂显示服务器离线。
               </p>

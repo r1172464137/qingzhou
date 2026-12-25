@@ -1,16 +1,9 @@
 import { useEffect, useState } from "react";
 
+import { getSystemUpgradeVersion } from "@/api";
 import { DEFAULT_APP_NAME, siteConfig, useBrandValue } from "@/config/site";
-import {
-  UPDATE_CHANNEL_CHANGED_EVENT,
-  type UpdateReleaseChannel,
-  formatVersion,
-  getLatestVersionByChannel,
-  getUpdateReleaseChannel,
-  hasVersionUpdate,
-} from "@/utils/version-update";
-
-const FALLBACK_GITHUB_REPO = "https://github.com/r1172464137/qingzhou";
+import { isAdmin } from "@/utils/auth";
+import { formatVersion } from "@/utils/version-update";
 
 interface VersionFooterProps {
   version: string;
@@ -28,77 +21,39 @@ export function VersionFooter({
   updateBadgeClassName,
 }: VersionFooterProps) {
   const hideBrand = useBrandValue("hide_footer_brand");
-  const [channel, setChannel] = useState<UpdateReleaseChannel>(
-    getUpdateReleaseChannel(),
-  );
-  const [updateAvailable, setUpdateAvailable] = useState(false);
-  const [latestUpdateVersion, setLatestUpdateVersion] = useState<string | null>(
-    null,
-  );
+  const [update, setUpdate] = useState("");
 
   useEffect(() => {
-    const handleChannelChange = () => {
-      setChannel(getUpdateReleaseChannel());
-    };
-
-    window.addEventListener(UPDATE_CHANNEL_CHANGED_EVENT, handleChannelChange);
-    window.addEventListener("storage", handleChannelChange);
-
-    return () => {
-      window.removeEventListener(
-        UPDATE_CHANNEL_CHANGED_EVENT,
-        handleChannelChange,
-      );
-      window.removeEventListener("storage", handleChannelChange);
-    };
-  }, []);
-
-  useEffect(() => {
-    if (!/^v?\d/i.test(version)) return;
+    // Only for those who can upgrade. The panel asks GitHub: a request from
+    // here would name this project to anyone looking at the page's traffic.
+    if (!/^v?\d/i.test(version) || !isAdmin()) return;
 
     let active = true;
 
-    const checkUpdate = async () => {
-      const latestVersion = await getLatestVersionByChannel(
-        channel,
-        siteConfig.github_repo || FALLBACK_GITHUB_REPO,
-      );
-
-      if (!active) {
-        return;
-      }
-
-      if (!latestVersion) {
-        setUpdateAvailable(false);
-        setLatestUpdateVersion(null);
-
-        return;
-      }
-
-      const hasUpdate = hasVersionUpdate(version, latestVersion);
-
-      setUpdateAvailable(hasUpdate);
-      setLatestUpdateVersion(hasUpdate ? latestVersion : null);
-    };
-
-    void checkUpdate();
+    getSystemUpgradeVersion()
+      .then(({ code, data }) => {
+        if (active && code === 0) {
+          setUpdate(data?.hasUpdate ? data.latestVersion : "");
+        }
+      })
+      .catch(() => undefined);
 
     return () => {
       active = false;
     };
-  }, [channel, version]);
+  }, [version]);
 
   return (
     <div className={containerClassName}>
       <p className={versionClassName}>
         {formatVersion(version)}
-        {updateAvailable && latestUpdateVersion && (
+        {update && (
           <span
             className={updateBadgeClassName}
             role="status"
-            title={`有新版本 ${latestUpdateVersion}`}
+            title={`有新版本 ${update}`}
           >
-            可升级 {latestUpdateVersion}
+            可升级 {update}
           </span>
         )}
       </p>

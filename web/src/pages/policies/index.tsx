@@ -1,15 +1,17 @@
-import type { Member } from "@/api/members";
 import type {
+  OverriddenExit,
   PolicyEntry,
   RoutePolicy,
   SplitHit,
 } from "@/api/routing-policies";
-import type { InboundApiItem, SplitCategory, SplitRule } from "@/api/types";
+import type { SplitRule } from "@/api/types";
 
 import { useEffect, useState } from "react";
 import toast from "react-hot-toast";
+import { useLocation, useNavigate } from "react-router-dom";
 import { ChevronRight, Copy, Pencil, Plus, Trash2, Users } from "lucide-react";
 
+import { type PolicyData, rulesForMembers, toPolicyData } from "./policy-data";
 import { PolicyTrial } from "./policy-trial";
 
 import { getInboundList, getKernelCapabilities } from "@/api";
@@ -23,6 +25,9 @@ import {
 import { AnimatedPage } from "@/components/animated-page";
 import { EmptyHint, PageHeader } from "@/components/page-kit";
 import { PageLoadingState } from "@/components/page-state";
+import { markPageCached, useCachedState } from "@/hooks/use-cached-state";
+import { useLatestRequest } from "@/hooks/use-latest-request";
+import { useVisiblePolling } from "@/hooks/use-visible-polling";
 import { SplitRulesEditor } from "@/pages/nodes/split-rules";
 import { TargetButton, TargetPicker } from "@/pages/nodes/target-picker";
 import { policyField, policyModal } from "@/pages/nodes/split-targets";
@@ -36,13 +41,8 @@ import {
   ModalHeader,
 } from "@/shadcn-bridge/heroui/modal";
 
-interface PolicyData {
-  policies: RoutePolicy[];
-  members: Member[];
-  targets: InboundApiItem[];
-  entries: PolicyEntry[];
-  categories: SplitCategory[];
-}
+const PAGE = "policies";
+
 type Dialog = "new" | "edit" | "copy" | "assign" | "delete";
 type Save = (
   p: RoutePolicy,
@@ -102,31 +102,11 @@ function PolicyDialog({
   const assigned = data.members.filter(
     (m) => base.memberIds.includes(m.id) && m.enabled,
   );
-  const skipped: string[] = [];
-  const changes: string[] = [];
-  const remaining: SplitRule[] = [];
-
-  base.splitRules.forEach((rule, i) => {
-    if (rule.memberScope !== "selected") {
-      remaining.push(rule);
-
-      return;
-    }
-    const memberIds = (rule.memberIds ?? []).filter((id) => ids.includes(id));
-    const title = `第 ${i + 1} 条${rule.remark ? "「" + rule.remark + "」" : ""}${rule.disabled ? "（已停用）" : ""}`;
-
-    skipped.push(title);
-    if (memberIds.length !== rule.memberIds?.length) {
-      const rest = data.members
-        .filter((m) => memberIds.includes(m.id))
-        .map((m) => m.username);
-
-      changes.push(
-        title + (rest.length ? " · 仅保留 " + rest.join("、") : " · 删除规则"),
-      );
-    }
-    if (memberIds.length) remaining.push({ ...rule, memberIds });
-  });
+  const {
+    named: skipped,
+    changes,
+    remaining,
+  } = rulesForMembers(base.splitRules, ids, data.members);
   const canDelete = base.memberIds.length === 0;
   const submit = async () => {
     setError("");
@@ -347,16 +327,27 @@ function PolicyDialog({
 }
 
 export function RoutingPolicies() {
-  const [data, setData] = useState<PolicyData>();
+  // A revisit shows the last data at once and reloads in the background.
+  const [data, setData] = useCachedState<PolicyData | undefined>(
+    PAGE,
+    "data",
+    undefined,
+  );
   const [loadError, setLoadError] = useState("");
-  const [selectedId, setSelectedId] = useState<number>();
+  const location = useLocation();
+  const navigate = useNavigate();
+  const focus = (location.state as { policy?: number } | null)?.policy;
+  const [selectedId, setSelectedId] = useState<number | undefined>(focus);
   const [dialog, setDialog] = useState<Dialog>();
   const [busy, setBusy] = useState(false);
   const [sorting, setSorting] = useState(false);
   const [hits, setHits] = useState<SplitHit[]>([]);
   const locked = busy || sorting;
 
-  const load = async (id?: number) => {
+  const beginLoad = useLatestRequest(PAGE);
+  const load = async () => {
+    const isLatest = beginLoad();
+
     setLoadError("");
     const [policies, members, inbounds, caps, entries] = await Promise.all([
       getRoutePolicies(),
@@ -365,6 +356,9 @@ export function RoutingPolicies() {
       getKernelCapabilities(),
       getPolicyEntries(),
     ]);
+
+    // Asked again after an edit: this may be from before it.
+    if (!isLatest()) return;
     const failure = [policies, members, inbounds, caps, entries].find(
       (res) => res.code !== 0,
     );
@@ -374,29 +368,55 @@ export function RoutingPolicies() {
 
       return;
     }
-    setData({
-      policies: (Array.isArray(policies.data) ? policies.data : []).map(
-        (p) => ({
-          ...p,
-          memberIds: p.memberIds ?? [],
-          splitRules: p.splitRules ?? [],
-        }),
-      ),
-      members: Array.isArray(members.data?.items) ? members.data.items : [],
-      targets: Array.isArray(inbounds.data) ? inbounds.data : [],
-      entries: Array.isArray(entries.data) ? entries.data : [],
-      categories: Array.isArray(caps.data?.splitCategories)
-        ? caps.data.splitCategories
-        : [],
-    });
-    setSelectedId(id);
-    setSorting(false);
-    setHits([]);
+    setData(
+      toPolicyData({
+        policies: policies.data,
+        members: members.data,
+        inbounds: inbounds.data,
+        caps: caps.data,
+        entries: entries.data,
+      }),
+    );
+    markPageCached(PAGE);
   };
 
   useEffect(() => {
     void load();
   }, []);
+  // Exits go down and come back while the page is open. Nothing else is taken
+  // over: it may be in the middle of an edit.
+  useVisiblePolling(
+    async () => {
+      const res = await getRoutePolicies();
+
+      if (res.code !== 0) return;
+      setData(
+        (prev) =>
+          prev && {
+            ...prev,
+            policies: prev.policies.map((p) => {
+              const now = res.data.find((v) => v.id === p.id);
+
+              if (now?.updatedTime !== p.updatedTime) return p;
+
+              return {
+                ...p,
+                exitProblems: now?.exitProblems,
+                overridden: now?.overridden,
+              };
+            }),
+          },
+      );
+    },
+    15_000,
+    !!data && !dialog && !locked,
+  );
+  useEffect(() => {
+    if (!focus) return;
+    setSelectedId(focus);
+    setHits([]);
+    navigate(location.pathname, { replace: true });
+  }, [focus, location.pathname, navigate]);
   const save: Save = async (input, confirmRemoval) => {
     setBusy(true);
     const res = await saveRoutePolicy(input, confirmRemoval);
@@ -409,7 +429,8 @@ export function RoutingPolicies() {
     if (res.msg && res.msg !== "操作成功") toast(res.msg, { duration: 8000 });
     if (!res.msg || res.msg === "操作成功") toast.success("已保存策略");
     setDialog(undefined);
-    await load(res.data.id);
+    await load();
+    setSelectedId(res.data.id);
     setBusy(false);
   };
   const remove = async (p: RoutePolicy) => {
@@ -426,19 +447,14 @@ export function RoutingPolicies() {
     await load();
     setBusy(false);
   };
+  const failed = loadError && (
+    <EmptyHint
+      action={{ key: "reload", label: "重新加载", onPress: () => void load() }}
+      text={loadError}
+    />
+  );
 
-  if (loadError)
-    return (
-      <EmptyHint
-        action={{
-          key: "reload",
-          label: "重新加载",
-          onPress: () => load(selectedId),
-        }}
-        text={loadError}
-      />
-    );
-  if (!data) return <PageLoadingState message="正在加载策略…" />;
+  if (!data) return failed || <PageLoadingState message="正在加载策略…" />;
   const { policies, members, targets, entries, categories } = data;
   const policy = policies.find((p) => p.id === selectedId) ?? policies[0];
   const assigned = members.filter((m) => policy?.memberIds.includes(m.id));
@@ -446,10 +462,32 @@ export function RoutingPolicies() {
   const entryName = (entry: PolicyEntry) =>
     targets.find((t) => t.id === entry.id)?.name || "#" + entry.id;
   const defaultHit = hits.some((h) => !h.position);
+  const exitDown = policy?.exitProblems?.find((p) => p.default);
+  const keepExit = async (o: OverriddenExit) => {
+    const splitRules = policy.splitRules.slice();
+    const own: SplitRule = {
+      allTargets: true,
+      memberScope: "all",
+      inboundScope: "selected",
+      inboundIds: [o.id],
+      action: "proxy",
+      outboundId: o.exitId,
+      remark: `「${o.name}」沿用节点自己的出口`,
+    };
+    // 0 is the default: the new rule goes to the end. A rule for this entry
+    // alone gets the other exit, one for several gets the new one before it.
+    const at = o.rule ? o.rule - 1 : splitRules.length;
+    const alone = o.rule > 0 && splitRules[at].inboundIds?.length === 1;
+
+    splitRules.splice(at, alone ? 1 : 0, own);
+    const message = await save({ ...policy, splitRules });
+
+    if (message) toast.error(message, { duration: 8000 });
+  };
 
   return (
     <AnimatedPage className="px-4 py-5 lg:px-7 lg:py-6">
-      <div className="mx-auto max-w-5xl">
+      <div>
         <PageHeader
           primary={{
             key: "new",
@@ -460,6 +498,7 @@ export function RoutingPolicies() {
           }}
           title="策略管理"
         />
+        {failed && <div className="mb-4">{failed}</div>}
         {!policy ? (
           <EmptyHint text="还没有策略，成员当前按各节点的规则连接。" />
         ) : (
@@ -480,6 +519,7 @@ export function RoutingPolicies() {
                 {policies.map((p) => (
                   <option key={p.id} value={p.id}>
                     {p.name}
+                    {p.exitProblems?.length ? "（出口不可用）" : ""}
                   </option>
                 ))}
               </select>
@@ -583,6 +623,30 @@ export function RoutingPolicies() {
                   独立入口只使用此策略，未命中时走默认去向。
                 </p>
               )}
+              {!!assigned.length &&
+                policy.overridden?.map((o) => (
+                  <div
+                    key={o.id}
+                    className="mt-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-2 rounded-lg bg-warning/10 px-3 py-2 text-xs leading-5"
+                  >
+                    <span className="min-w-0 flex-1 basis-64 break-all">
+                      「{o.name}」设了出口「{o.exitName}
+                      」，对这些成员不生效：
+                      {o.rule ? `第 ${o.rule} 条规则` : "本策略的默认去向"}
+                      {o.goes === "拦截"
+                        ? "拦截了它的流量。"
+                        : `让它的流量走「${o.goes}」。`}
+                    </span>
+                    <Button
+                      isDisabled={locked}
+                      size="sm"
+                      variant="bordered"
+                      onPress={() => void keepExit(o)}
+                    >
+                      保留节点的出口
+                    </Button>
+                  </div>
+                ))}
             </section>
             {!sorting && (
               <PolicyTrial
@@ -601,6 +665,7 @@ export function RoutingPolicies() {
               categories={categories}
               hits={hits}
               policyId={policy.id}
+              problems={policy.exitProblems}
               rules={policy.splitRules}
               scope={{ members: assigned, entries }}
               targets={targets}
@@ -620,8 +685,11 @@ export function RoutingPolicies() {
               {defaultHit && (
                 <span className="text-xs text-default-500">试算结果</span>
               )}
-              <span className="ml-auto break-all text-right font-medium text-primary">
+              <span
+                className={`ml-auto break-all text-right font-medium ${exitDown ? "text-danger" : "text-primary"}`}
+              >
                 {policy.outboundId ? (exit?.name ?? "出口缺失") : "直连"}
+                {exitDown && ` · ${exitDown.reason}`}
               </span>
               <ChevronRight className="shrink-0 text-default-400" size={15} />
             </button>

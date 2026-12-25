@@ -1,3 +1,13 @@
+import type { ForwardMutationPayload } from "@/api/types";
+import type { Forward } from "@/pages/nodes/forward/types";
+
+/** One line of an import: the rule to make, or why it cannot be made. */
+export interface ImportLine {
+  line: string;
+  rule?: ForwardMutationPayload;
+  error?: string;
+}
+
 export interface NyImportItem {
   dest: string[];
   listen_port: number | null;
@@ -10,7 +20,8 @@ export interface ParsedNyImportLine {
   error?: string;
 }
 
-const ADDRESS_PATTERN = /^[^:]+:\d+$/;
+const ADDRESS_PATTERN = /^(\[[0-9a-fA-F:.]+\]|[^:]+):\d+$/;
+const STRATEGIES = ["fifo", "round", "rand", "hash"];
 
 const getAliasField = (
   item: Record<string, unknown>,
@@ -236,5 +247,78 @@ export const convertNyItemToForwardInput = (item: NyImportItem) => {
     inPort: item.listen_port,
     remoteAddr: item.dest.join(","),
     strategy: "fifo" as const,
+  };
+};
+
+/** The fields of a line of the export. */
+export const RULE_LINE =
+  "目标地址|规则名称|入口端口|负载策略|监听IP|Proxy Protocol 接收|Proxy Protocol 发送";
+
+/**
+ * A rule as such a line. Defaults at the end are left out, so a plain rule
+ * looks as it always did. A | in a name becomes \|.
+ */
+export const formatRuleLine = (rule: Forward): string =>
+  [
+    rule.remoteAddr,
+    rule.name.replace(/\|/g, "\\|"),
+    rule.inPort,
+    rule.strategy === "fifo" ? "" : rule.strategy,
+    rule.listenIp,
+    rule.proxyProtocolReceive || "",
+    rule.proxyProtocolSend || "",
+  ]
+    .join("|")
+    .replace(/\|+$/, "");
+
+/** Reads such a line, of which only the target and the name have to be there. */
+export const parseRuleLine = (line: string): ImportLine => {
+  // \uE000 stands in for a | that belongs to the name.
+  const [
+    remoteAddr,
+    name,
+    inPort,
+    strategy = "fifo",
+    inIp,
+    receive = "0",
+    send = "0",
+  ] = line
+    .replace(/\\\|/g, "\uE000")
+    .split("|")
+    .map((field) => field.replace(/\uE000/g, "|").trim() || undefined);
+  const port = normalizeListenPort(inPort);
+
+  if (!remoteAddr || !name) {
+    return { line, error: "格式错误：至少要有目标地址和规则名称" };
+  }
+  if (!remoteAddr.split(",").every((a) => ADDRESS_PATTERN.test(a.trim()))) {
+    return {
+      line,
+      error:
+        "目标地址格式错误，应为 地址:端口，IPv6 写成 [地址]:端口，多个用逗号分隔",
+    };
+  }
+  if (port !== null && !isValidListenPort(port)) {
+    return { line, error: "入口端口格式错误，应为1-65535之间的数字" };
+  }
+  if (!STRATEGIES.includes(strategy)) {
+    return { line, error: "负载策略应为 fifo、round、rand 或 hash" };
+  }
+  if (!/^[012]{2}$/.test(receive + send)) {
+    return { line, error: "Proxy Protocol 应为 0、1 或 2" };
+  }
+
+  return {
+    line,
+    rule: {
+      name,
+      remoteAddr,
+      inPort: port,
+      strategy,
+      inIp,
+      proxyProtocol: Number(send),
+      proxyProtocolReceive: Number(receive),
+      proxyProtocolSend: Number(send),
+    },
   };
 };

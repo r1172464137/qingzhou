@@ -16,6 +16,17 @@ import { Alert } from "@/shadcn-bridge/heroui/alert";
 import { Radio, RadioGroup } from "@/shadcn-bridge/heroui/radio";
 import { Tunnel, TunnelDeleteAction } from "@/pages/nodes/tunnel/types";
 
+/** Names the nodes that lose a relay line together with the rules. */
+function LostRelayLines({ nodes }: { nodes: string[] }) {
+  return nodes.length > 0 ? (
+    <Alert
+      color="warning"
+      description={`这些规则里有中转线路，删除后节点「${nodes.join("」「")}」会失去经过这里的线路。`}
+      variant="flat"
+    />
+  ) : null;
+}
+
 export interface DeleteTunnelModalProps {
   confirmDelete: () => Promise<void>;
   deleteAction: TunnelDeleteAction;
@@ -196,6 +207,12 @@ export function DeleteTunnelModal({
                         关联规则会迁移到这里，当前要删除的隧道不会出现在可选项里。
                       </p>
                     </div>
+                  ) : null}
+
+                  {deleteAction === "delete_forwards" ? (
+                    <LostRelayLines
+                      nodes={tunnelDeletePreview?.relayNodes ?? []}
+                    />
                   ) : null}
                 </>
               ) : (
@@ -419,6 +436,18 @@ export function BatchDeleteTunnelsModal({
                         所有关联规则都会迁移到这里，删除列表中的隧道不会出现在可选项里。
                       </p>
                     </div>
+                  ) : null}
+
+                  {batchDeleteAction === "delete_forwards" ? (
+                    <LostRelayLines
+                      nodes={Array.from(
+                        new Set(
+                          batchDeleteDependentItems.flatMap(
+                            (item) => item.relayNodes ?? [],
+                          ),
+                        ),
+                      )}
+                    />
                   ) : null}
                 </>
               ) : (

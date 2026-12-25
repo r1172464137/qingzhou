@@ -143,7 +143,7 @@ export default function ChangePasswordPage({
               </h1>
               {!voluntary && (
                 <p className="text-small text-default-500 mt-2 text-center">
-                  检测到您使用的是默认账号密码，为了您的账户安全，请立即修改
+                  检测到您使用的是初始密码，为了您的账户安全，请立即修改
                 </p>
               )}
             </CardHeader>
@@ -229,9 +229,18 @@ export default function ChangePasswordPage({
                     保存后请重新登录
                   </p>
                 ) : (
-                  <div className="bg-warning-50 border border-warning-200 text-warning-700 px-3 py-2 rounded-lg text-sm text-center">
-                    ⚠️ 注意：修改账号密码后需要重新登录
-                  </div>
+                  <>
+                    <div className="bg-warning-50 border border-warning-200 text-warning-700 px-3 py-2 rounded-lg text-sm text-center">
+                      ⚠️ 注意：修改账号密码后需要重新登录
+                    </div>
+                    <Button
+                      isDisabled={loading}
+                      variant="light"
+                      onPress={safeLogout}
+                    >
+                      退出登录
+                    </Button>
+                  </>
                 )}
               </div>
             </CardBody>

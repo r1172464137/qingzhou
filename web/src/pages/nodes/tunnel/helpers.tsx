@@ -177,7 +177,7 @@ export const PageShell = ({
   embedded ? (
     <div>{children}</div>
   ) : (
-    <AnimatedPage className="px-4 py-6 lg:px-10 lg:py-8">
+    <AnimatedPage className="px-4 py-5 lg:px-7 lg:py-6">
       {children}
     </AnimatedPage>
   );

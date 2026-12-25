@@ -1,12 +1,19 @@
 import ReactDOM from "react-dom/client";
-import { BrowserRouter, HashRouter } from "react-router-dom";
+import {
+  createBrowserRouter,
+  createHashRouter,
+  RouterProvider,
+} from "react-router-dom";
 import { registerSW } from "virtual:pwa-register";
 import toast from "react-hot-toast";
 
+import { installGateway } from "./api/gateway";
+import { pageOpened } from "./api/network";
 import App from "./App.tsx";
 import { ErrorBoundary, reloadOnce } from "./components/error-boundary";
 import { IS_DEMO, installDemo } from "./demo";
 import { DemoBanner } from "./demo/banner";
+import { confirmLeave } from "./hooks/use-leave-guard";
 import { Provider } from "./provider.tsx";
 import "@/styles/globals.css";
 
@@ -18,6 +25,7 @@ window.addEventListener("vite:preloadError", (event) => {
 });
 
 if (IS_DEMO) installDemo();
+else installGateway();
 
 // Browsers only look for a new service worker on navigation (and at most
 // daily), and a dashboard tab rarely navigates: after a panel upgrade the
@@ -62,10 +70,12 @@ const updateSW = registerSW({
           <div className="flex gap-2 justify-end">
             <button
               className="px-3 py-1.5 text-xs font-medium bg-primary text-primary-foreground hover:bg-primary/90 rounded-md transition-colors"
-              onClick={() => {
-                updateSW(true);
-                toast.dismiss(t.id);
-              }}
+              onClick={() =>
+                confirmLeave(() => {
+                  updateSW(true);
+                  toast.dismiss(t.id);
+                })
+              }
             >
               刷新
             </button>
@@ -84,15 +94,33 @@ const updateSW = registerSW({
 });
 
 // The demo is static files on GitHub Pages: hash routes need no server.
-const Router = IS_DEMO ? HashRouter : BrowserRouter;
+const createRouter = IS_DEMO ? createHashRouter : createBrowserRouter;
+
+// Only a data router can hold back a change of page (see useLeaveGuard). App
+// still picks the page itself, so one route takes every address.
+const router = createRouter([
+  {
+    path: "*",
+    element: (
+      <Provider>
+        <ErrorBoundary fullScreen>
+          <App />
+        </ErrorBoundary>
+        {IS_DEMO && <DemoBanner />}
+      </Provider>
+    ),
+  },
+]);
+
+let shownPath = router.state.location.pathname;
+
+// Before the page is drawn and asks for its data.
+router.subscribe(({ location }) => {
+  if (location.pathname === shownPath) return;
+  shownPath = location.pathname;
+  pageOpened();
+});
 
 ReactDOM.createRoot(document.getElementById("root")!).render(
-  <Router>
-    <Provider>
-      <ErrorBoundary fullScreen>
-        <App />
-      </ErrorBoundary>
-      {IS_DEMO && <DemoBanner />}
-    </Provider>
-  </Router>,
+  <RouterProvider router={router} />,
 );

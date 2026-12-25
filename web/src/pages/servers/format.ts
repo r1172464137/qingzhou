@@ -1,16 +1,4 @@
 import { formatTraffic } from "@/utils/traffic";
-// 格式化速度
-export const formatSpeed = (bytesPerSecond: number): string => {
-  if (bytesPerSecond === 0) return "0 B/s";
-
-  const k = 1024;
-  const sizes = ["B/s", "KB/s", "MB/s", "GB/s", "TB/s"];
-  const i = Math.floor(Math.log(bytesPerSecond) / Math.log(k));
-
-  return (
-    parseFloat((bytesPerSecond / Math.pow(k, i)).toFixed(2)) + " " + sizes[i]
-  );
-};
 
 // 格式化开机时间
 export const formatUptime = (seconds: number): string => {

@@ -1,6 +1,6 @@
 export const TUNNEL_QUALITY_INTERVAL_CONFIG_KEY =
   "monitor_tunnel_quality_interval_sec";
-export const DEFAULT_TUNNEL_QUALITY_INTERVAL_SEC = 1;
+export const DEFAULT_TUNNEL_QUALITY_INTERVAL_SEC = 10;
 export const MIN_TUNNEL_QUALITY_INTERVAL_SEC = 1;
 export const MAX_TUNNEL_QUALITY_INTERVAL_SEC = 3600;
 

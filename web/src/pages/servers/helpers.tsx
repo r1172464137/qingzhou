@@ -1,3 +1,5 @@
+import type { NodeApiItem } from "@/api/types";
+
 import { useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 
@@ -5,8 +7,10 @@ import {
   getNodeRenewalSnapshot,
   type NodeRenewalCycle,
 } from "@/pages/servers/renewal";
+import { buildNodeSystemInfo } from "@/pages/servers/system-info";
 import { Node, NodeExpiryState } from "@/pages/servers/types";
 import { latestProbe } from "@/utils/latest-probe";
+import { loadStoredOrder } from "@/utils/order-storage";
 
 /** Expiry, realtime-merge and sortable-row helpers for the node page (no React state). */
 export const EXPIRING_SOON_DAYS = 7;
@@ -64,6 +68,29 @@ export const getNodeExpiryMeta = (
   };
 };
 
+/** The panel's servers as the list keeps them. */
+export const toServerRows = (servers: NodeApiItem[]): Node[] =>
+  servers.map((server) => ({
+    ...(server as unknown as Node),
+    inx: server.inx ?? 0,
+    connectionStatus:
+      !server.syncError && server.status === 1 ? "online" : "offline",
+    syncError: server.syncError || undefined,
+    systemInfo: buildNodeSystemInfo(server.live, null),
+    copyLoading: false,
+  }));
+
+/** The order kept by the panel, else the one this browser remembers. */
+export const serverOrder = (servers: Node[]): number[] =>
+  servers.some((server) => server.inx)
+    ? [...servers]
+        .sort((a, b) => (a.inx ?? 0) - (b.inx ?? 0))
+        .map((server) => server.id)
+    : loadStoredOrder(
+        "node-order",
+        servers.map((server) => server.id),
+      );
+
 export const mergeNodeRealtimeState = (
   incomingNode: Node,
   existingNode?: Node,
@@ -71,7 +98,7 @@ export const mergeNodeRealtimeState = (
   return {
     ...incomingNode,
     latency: latestProbe(incomingNode.latency, existingNode?.latency),
-    systemInfo: existingNode?.systemInfo ?? incomingNode.systemInfo ?? null,
+    systemInfo: incomingNode.systemInfo ?? existingNode?.systemInfo ?? null,
     copyLoading: existingNode?.copyLoading ?? incomingNode.copyLoading ?? false,
     upgradeLoading:
       existingNode?.upgradeLoading ?? incomingNode.upgradeLoading ?? false,

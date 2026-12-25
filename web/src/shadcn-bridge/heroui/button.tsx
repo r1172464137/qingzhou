@@ -84,7 +84,7 @@ function mapSize(
 
 const solidColorClassMap: Partial<Record<HeroButtonColor, string>> = {
   default:
-    "bg-default/10 dark:bg-default/20 text-default-800 dark:text-default-300 hover:bg-default/20 dark:hover:bg-default/30",
+    "bg-default/10 dark:bg-default/20 text-default-800 hover:bg-default/20 dark:hover:bg-default/30",
   success:
     "bg-success/10 dark:bg-success/20 text-success-700 dark:text-success-400 hover:bg-success/20 dark:hover:bg-success/30",
   warning:
@@ -99,7 +99,7 @@ const borderedColorClassMap: Record<HeroButtonColor, string> = {
   primary:
     "border-primary text-primary hover:bg-primary-50 dark:border-primary-500/60 dark:text-primary-300 dark:hover:bg-primary-900/20",
   secondary:
-    "border-secondary text-secondary hover:bg-secondary-50 dark:border-secondary-500/60 dark:text-secondary-300 dark:hover:bg-secondary-900/20",
+    "border-secondary text-secondary hover:bg-secondary-50 dark:border-secondary-500/60 dark:hover:bg-secondary-900/20",
   success:
     "border-success text-success hover:bg-success-50 dark:border-success-500/60 dark:text-success-300 dark:hover:bg-success-900/20",
   warning:
@@ -114,7 +114,7 @@ const lightColorClassMap: Record<HeroButtonColor, string> = {
   primary:
     "text-primary hover:bg-primary-100/70 dark:text-primary-300 dark:hover:bg-primary-900/30",
   secondary:
-    "text-secondary hover:bg-secondary-100/70 dark:text-secondary-300 dark:hover:bg-secondary-900/30",
+    "text-secondary hover:bg-secondary-100/70 dark:hover:bg-secondary-900/30",
   success:
     "text-success hover:bg-success-100/70 dark:text-success-300 dark:hover:bg-success-900/30",
   warning:
@@ -125,11 +125,11 @@ const lightColorClassMap: Record<HeroButtonColor, string> = {
 
 const flatColorClassMap: Record<HeroButtonColor, string> = {
   default:
-    "bg-default/10 dark:bg-default/20 text-default-700 dark:text-default-300 hover:bg-default/20 dark:hover:bg-default/30",
+    "bg-default/10 dark:bg-default/20 text-default-700 hover:bg-default/20 dark:hover:bg-default/30",
   primary:
     "bg-primary/10 dark:bg-primary/20 text-primary-700 dark:text-primary-400 hover:bg-primary/20 dark:hover:bg-primary/30",
   secondary:
-    "bg-secondary/10 dark:bg-secondary/20 text-secondary-700 dark:text-secondary-400 hover:bg-secondary/20 dark:hover:bg-secondary/30",
+    "bg-secondary/10 dark:bg-secondary/20 text-secondary-700 hover:bg-secondary/20 dark:hover:bg-secondary/30",
   success:
     "bg-success/10 dark:bg-success/20 text-success-700 dark:text-success-400 hover:bg-success/20 dark:hover:bg-success/30",
   warning:
@@ -232,9 +232,7 @@ export const Button = React.forwardRef<
         onClick={handleClick}
         {...props}
       >
-        {isLoading ? (
-          <Loader2Icon className="mr-2 h-4 w-4 animate-spin" />
-        ) : null}
+        {isLoading ? <Loader2Icon className="h-4 w-4 animate-spin" /> : null}
         {startContent}
         {isIconOnly ? null : children}
         {isIconOnly ? children : null}

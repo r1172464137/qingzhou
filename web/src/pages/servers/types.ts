@@ -33,12 +33,16 @@ export interface Node {
   hostArch?: string;
   hostCpuName?: string;
   hostVirtualization?: string;
+  /** What 回退 Agent brings back; empty when the panel saw no upgrade. */
+  previousVersion?: string;
   http?: number; // 0 关 1 开
   tls?: number; // 0 关 1 开
   socks?: number; // 0 关 1 开
   status: number;
   isRemote?: number;
   forwardMode?: "agent" | "nftables";
+  /** In nftables mode: why the panel cannot manage the server over SSH. */
+  nftError?: string;
   sshConfig?: {
     host?: string;
     port?: number;

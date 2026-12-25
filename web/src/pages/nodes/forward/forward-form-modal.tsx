@@ -23,11 +23,13 @@ export interface ForwardFormModalProps {
   handleSubmit: () => Promise<void>;
   handleTunnelChange: (tunnelId: string) => void;
   isCurrentTunnelMultiEntrance: boolean;
+  isCurrentTunnelRealm: boolean;
   isEdit: boolean;
   modalOpen: boolean;
   setForm: Dispatch<SetStateAction<ForwardForm>>;
   setInIpTouched: Dispatch<SetStateAction<boolean>>;
   setModalOpen: Dispatch<SetStateAction<boolean>>;
+  strategy: string;
   submitLoading: boolean;
   tunnels: Tunnel[];
 }
@@ -42,11 +44,13 @@ export function ForwardFormModal({
   handleSubmit,
   handleTunnelChange,
   isCurrentTunnelMultiEntrance,
+  isCurrentTunnelRealm,
   isEdit,
   modalOpen,
   setForm,
   setInIpTouched,
   setModalOpen,
+  strategy,
   submitLoading,
   tunnels,
 }: ForwardFormModalProps) {
@@ -55,6 +59,7 @@ export function ForwardFormModal({
       classNames={{
         base: "!w-[calc(100%-32px)] !mx-auto sm:!w-full overflow-hidden",
       }}
+      isDismissable={false}
       isOpen={modalOpen}
       placement="center"
       scrollBehavior="inside"
@@ -194,10 +199,14 @@ export function ForwardFormModal({
 
                 {getAddressCount(form.remoteAddr) > 1 && (
                   <Select
-                    description="多个目标地址的负载均衡策略"
+                    description={
+                      isCurrentTunnelRealm
+                        ? "realm 只有轮询和哈希。目标连不上约 20 秒后停用，恢复约 40 秒后重新使用；每次切换会断开这台服务器上全部 realm 规则的连接"
+                        : "多个目标地址的负载均衡策略"
+                    }
                     label="负载策略"
                     placeholder="请选择负载均衡策略"
-                    selectedKeys={[form.strategy]}
+                    selectedKeys={[strategy]}
                     variant="bordered"
                     onSelectionChange={(keys) => {
                       const selectedKey = Array.from(keys)[0] as string;
@@ -205,9 +214,13 @@ export function ForwardFormModal({
                       setForm((prev) => ({ ...prev, strategy: selectedKey }));
                     }}
                   >
-                    <SelectItem key="fifo">主备模式 - 自上而下</SelectItem>
+                    {!isCurrentTunnelRealm && (
+                      <SelectItem key="fifo">主备模式 - 自上而下</SelectItem>
+                    )}
                     <SelectItem key="round">轮询模式 - 依次轮换</SelectItem>
-                    <SelectItem key="rand">随机模式 - 随机选择</SelectItem>
+                    {!isCurrentTunnelRealm && (
+                      <SelectItem key="rand">随机模式 - 随机选择</SelectItem>
+                    )}
                     <SelectItem key="hash">哈希模式 - IP哈希</SelectItem>
                   </Select>
                 )}
@@ -225,7 +238,7 @@ export function ForwardFormModal({
                     <div className="space-y-4 pb-2">
                       <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
                         <Select
-                          description="入口监听接收 PROXY protocol，用于读取上游传入的真实客户端 IP。"
+                          description="入口监听接收 PROXY protocol，用于读取上游传入的真实客户端 IP。只对 TCP 生效。"
                           label="Proxy Protocol 接收"
                           placeholder="禁用"
                           selectedKeys={[
@@ -246,7 +259,7 @@ export function ForwardFormModal({
                           <SelectItem key="2">Version 2</SelectItem>
                         </Select>
                         <Select
-                          description="连接目标地址时发送 PROXY protocol，用于向下游透传客户端真实 IP。"
+                          description="连接目标地址时发送 PROXY protocol，用于向下游透传客户端真实 IP。只对 TCP 生效。"
                           label="Proxy Protocol 发送"
                           placeholder="禁用"
                           selectedKeys={[String(form.proxyProtocolSend || 0)]}

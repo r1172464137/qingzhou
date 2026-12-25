@@ -24,6 +24,7 @@ import {
   ModalHeader,
 } from "@/shadcn-bridge/heroui/modal";
 import { RenameRules } from "@/pages/subscriptions/rename-rules";
+import { MULTI_USER_PROTOCOLS } from "@/utils/protocols";
 import {
   ChipPicker,
   EditorTabs,
@@ -31,17 +32,6 @@ import {
   Segmented,
   ToggleRow,
 } from "@/pages/subscriptions/controls";
-
-/** Protocols that can carry per-user credentials (mirrors the backend). */
-const MULTI_USER_PROTOCOLS = new Set([
-  "vless",
-  "vmess",
-  "trojan",
-  "hysteria2",
-  "tuic",
-  "anytls",
-  "naive",
-]);
 
 export const EMPTY_GROUP_OPTIONS: NodeGroupOptions = {
   lines: "",
@@ -111,7 +101,7 @@ export function groupSourceText(g: NodeGroupItem | NodeGroupDraft): string {
   if (g.sourceAll) return "全部节点";
 
   return [
-    g.inboundIds.length ? `${g.inboundIds.length} 个节点` : "",
+    g.inboundIds.length ? `手选 ${g.inboundIds.length} 个` : "",
     g.sourceIds.length ? `${g.sourceIds.length} 个订阅源` : "",
   ]
     .filter(Boolean)

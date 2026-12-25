@@ -1,13 +1,22 @@
-import { Fragment, memo, type ReactNode } from "react";
-import { GripVertical } from "lucide-react";
+import type { SheetAction } from "@/components/action-sheet";
 
+import { Fragment, memo, type ReactNode } from "react";
+import { GripVertical, MoreHorizontal } from "lucide-react";
+
+import { Button } from "@/shadcn-bridge/heroui/button";
 import { Chip } from "@/shadcn-bridge/heroui/chip";
+import {
+  Dropdown,
+  DropdownItem,
+  DropdownMenu,
+  DropdownTrigger,
+} from "@/shadcn-bridge/heroui/dropdown";
 import { LatencyCell, probePoints } from "@/components/latency-cell";
 import { ListRow } from "@/components/page-kit";
 import { getConnectionStatusMeta } from "@/pages/servers/display";
 import { Node } from "@/pages/servers/types";
 import { getNodeExpiryMeta, SortableItem } from "@/pages/servers/helpers";
-import { NodeLiveStats } from "@/pages/servers/node-live-stats";
+import { NODE_COLUMN, NodeLiveStats } from "@/pages/servers/node-live-stats";
 import { formatUptime } from "@/pages/servers/format";
 
 export interface NodeRowActions {
@@ -17,6 +26,8 @@ export interface NodeRowActions {
   setSheetNodeId: (id: number) => void;
   setRouteNode: (node: Node) => void;
   setTrendNode: (node: Node) => void;
+  /** Everything that can be done with a server, as in its dialog. */
+  listActions: (node: Node) => SheetAction[];
 }
 interface NodeRowProps {
   node: Node;
@@ -29,6 +40,53 @@ interface NodeRowProps {
   wide: boolean;
   actions: NodeRowActions;
 }
+
+/** Names of the columns above the rows (wide screens only). */
+export function NodeListHeader() {
+  return (
+    <div className="flex items-center gap-3 bg-default-50 px-4 py-2.5 text-xs font-semibold text-default-400">
+      <span className="w-1.5 shrink-0" />
+      <span className="min-w-0 flex-1">服务器</span>
+      <div className="flex shrink-0 items-center gap-3">
+        <span className={NODE_COLUMN.usage}>资源占用</span>
+        <span className={NODE_COLUMN.speed}>实时网速</span>
+        <span className={NODE_COLUMN.month}>本月流量</span>
+        <span className={NODE_COLUMN.latency}>延迟</span>
+        <span className={`${NODE_COLUMN.actions} pr-16`}>操作</span>
+      </div>
+    </div>
+  );
+}
+
+/** Rendered when the menu opens, so the actions are the current ones. */
+function MenuItems({
+  node,
+  except,
+  listActions,
+}: {
+  node: Node;
+  except: string[];
+  listActions: NodeRowActions["listActions"];
+}) {
+  return (
+    <>
+      {listActions(node)
+        .filter((a) => !except.includes(a.key))
+        .map((a) => (
+          <DropdownItem
+            key={a.key}
+            closeOnSelect
+            color={a.color === "danger" ? "danger" : "default"}
+            isDisabled={a.disabled}
+            onPress={() => setTimeout(a.onPress, 0)}
+          >
+            {a.label}
+          </DropdownItem>
+        ))}
+    </>
+  );
+}
+
 export const NodeRow = memo(function NodeRow(props: NodeRowProps) {
   return (
     <SortableItem id={props.node.id}>
@@ -56,6 +114,7 @@ const NodeRowContent = memo(function NodeRowContent({
     setSheetNodeId,
     setRouteNode,
     setTrendNode,
+    listActions,
   } = actions;
   const renderLatency = (node: Node) =>
     node.isRemote !== 1 && node.connectionStatus === "online" ? (
@@ -87,6 +146,7 @@ const NodeRowContent = memo(function NodeRowContent({
 
   const isRemoteNode = node.isRemote === 1;
   const online = node.connectionStatus === "online";
+  const nftables = node.forwardMode === "nftables";
   const expiryMeta = getNodeExpiryMeta(node.expiryTime, node.renewalCycle);
   const showExpiry = Boolean(
     node.expiryTime &&
@@ -100,13 +160,18 @@ const NodeRowContent = memo(function NodeRowContent({
   const address =
     node.serverIpV4?.trim() || node.serverIpV6?.trim() || node.serverIp.trim();
   const meta = isRemoteNode
-    ? [address, node.syncError ? "同步失败" : ""]
+    ? [address, node.syncError]
     : [
         address,
-        upgrading ? `升级中 ${progress.percent}%` : node.version || "未连接过",
+        upgrading
+          ? `升级中 ${progress.percent}%`
+          : nftables
+            ? "nftables 模式"
+            : node.version || "未连接过",
         online && node.systemInfo
           ? `已运行 ${formatUptime(node.systemInfo.uptime)}`
           : "",
+        nftables && !online ? node.nftError : "",
       ];
 
   // The machine right after the agent version, before the uptime, so a
@@ -124,13 +189,80 @@ const NodeRowContent = memo(function NodeRowContent({
     );
   }
 
+  // A server that never connected needs its install command first.
+  const shown = ["monitor", "install", "edit"].filter(
+    (key) =>
+      key !== (node.version || online ? "install" : "monitor") &&
+      listActions(node).some((a) => a.key === key),
+  );
+  const buttons = shown.map((key) => (
+    <Button
+      key={key}
+      className="px-2"
+      color={key === "edit" ? "primary" : "default"}
+      size="sm"
+      variant={key === "edit" ? "flat" : "light"}
+      onPress={() =>
+        listActions(node)
+          .find((a) => a.key === key)
+          ?.onPress()
+      }
+    >
+      {{ monitor: "监控", install: "安装命令", edit: "编辑" }[key]}
+    </Button>
+  ));
+  const handle = (
+    <span
+      className={`cursor-grab touch-none p-1 text-default-300 transition-opacity hover:text-default-500 active:cursor-grabbing sm:opacity-0 sm:group-hover:opacity-100 ${isDisplayFiltered ? "hidden xl:invisible xl:block" : ""}`}
+      title="拖动排序"
+      {...listeners}
+    >
+      <GripVertical className="h-4 w-4" />
+    </span>
+  );
+  const rowButtons = (
+    <>
+      <div className="hidden items-center gap-0.5 md:flex">
+        {buttons}
+        <Dropdown placement="bottom-end">
+          <DropdownTrigger>
+            <Button className="px-2" size="sm" variant="light">
+              更多
+            </Button>
+          </DropdownTrigger>
+          <DropdownMenu aria-label={`${node.name} 的操作`}>
+            <MenuItems except={shown} listActions={listActions} node={node} />
+          </DropdownMenu>
+        </Dropdown>
+      </div>
+      <Button
+        isIconOnly
+        aria-label={`${node.name} 的操作`}
+        className="h-8 w-8 md:hidden"
+        size="sm"
+        variant="light"
+        onPress={() => setSheetNodeId(node.id)}
+      >
+        <MoreHorizontal size={16} />
+      </Button>
+      {handle}
+    </>
+  );
+  const latency = renderLatency(node);
+
   return (
     <ListRow
+      hasActions
       badges={
         <>
           {isRemoteNode && (
             <Chip className="shrink-0" size="sm" variant="flat">
               远程
+            </Chip>
+          )}
+          {!isRemoteNode && !online && !upgrading && (
+            <Chip className="shrink-0" color="danger" size="sm" variant="flat">
+              离线
             </Chip>
           )}
           {showExpiry && (
@@ -146,12 +278,20 @@ const NodeRowContent = memo(function NodeRowContent({
         </>
       }
       footer={
-        !isRemoteNode && !wide ? (
-          <NodeLiveStats
-            info={online ? (node.systemInfo ?? null) : null}
-            month={month}
-            variant="footer"
-          />
+        !isRemoteNode && !wide && (online || month) ? (
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs tabular-nums text-default-400">
+            <NodeLiveStats
+              info={online ? (node.systemInfo ?? null) : null}
+              month={month}
+              variant="footer"
+            />
+            {latency && (
+              <span className="inline-flex items-center gap-1">
+                <span className="sm:hidden">延迟</span>
+                {latency}
+              </span>
+            )}
+          </div>
         ) : undefined
       }
       meta={metaParts.map((part, i) => (
@@ -161,28 +301,19 @@ const NodeRowContent = memo(function NodeRowContent({
         </Fragment>
       ))}
       right={
-        <>
-          {!isRemoteNode && wide && (
+        wide && !isRemoteNode ? (
+          <div className="flex items-center gap-3 text-xs tabular-nums text-default-400">
             <NodeLiveStats
               info={online ? (node.systemInfo ?? null) : null}
               month={month}
               variant="row"
             />
-          )}
-          {/* A fixed slot keeps the stats in line across rows. */}
-          <div className="contents lg:flex lg:w-56 lg:justify-end">
-            {renderLatency(node)}
+            <div className={NODE_COLUMN.latency}>{latency}</div>
+            <div className={NODE_COLUMN.actions}>{rowButtons}</div>
           </div>
-          {!isDisplayFiltered && (
-            <span
-              className="cursor-grab touch-none p-1 text-default-300 transition-opacity hover:text-default-500 active:cursor-grabbing sm:opacity-0 sm:group-hover:opacity-100"
-              title="拖动排序"
-              {...listeners}
-            >
-              <GripVertical className="h-4 w-4" />
-            </span>
-          )}
-        </>
+        ) : (
+          rowButtons
+        )
       }
       selectMode={selectMode}
       selected={selected}

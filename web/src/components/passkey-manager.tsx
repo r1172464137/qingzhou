@@ -72,8 +72,12 @@ export function PasskeyModal({
       setPassword("");
       setName("");
       onChanged();
-    } catch {
-      toast.error("绑定已取消或失败");
+    } catch (error) {
+      toast.error(
+        error instanceof DOMException && error.name === "InvalidStateError"
+          ? "这台设备已经绑定过，不用再绑定一次"
+          : "绑定已取消或失败",
+      );
     } finally {
       setBusy(false);
     }

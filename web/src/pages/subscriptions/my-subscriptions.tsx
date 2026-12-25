@@ -9,7 +9,7 @@ import { AnimatedPage } from "@/components/animated-page";
 import { EmptyHint, PageHeader } from "@/components/page-kit";
 import { PageErrorState, PageLoadingState } from "@/components/page-state";
 import { QrImage, copyText } from "@/pages/nodes/share";
-import { panelOrigin } from "@/api/network";
+import { subOrigin } from "@/api/network";
 import { SubClientGrid } from "@/pages/subscriptions/client-grid";
 import { SubTrafficStats } from "@/components/lazy-charts";
 import { Button } from "@/shadcn-bridge/heroui/button";
@@ -25,7 +25,7 @@ import { formatTraffic } from "@/utils/traffic";
 const DAY = 86400000;
 
 const link = (s: UserSubscription, format = "") =>
-  `${panelOrigin()}${s.path}${format ? `?format=${format}` : ""}`;
+  `${subOrigin()}${s.path}${format ? `?format=${format}` : ""}`;
 
 function ymd(ms: number) {
   const d = new Date(ms);
@@ -432,7 +432,7 @@ export default function MySubscriptionsPage() {
   const several = items.length > 1;
 
   return (
-    <AnimatedPage className="mx-auto max-w-[880px] px-4 py-6 sm:px-6 lg:py-8">
+    <AnimatedPage className="mx-auto max-w-[880px] px-4 py-5 lg:px-7 lg:py-6">
       {items.length !== 1 && <PageHeader title="我的订阅" />}
       {items.length === 0 ? (
         <EmptyHint text="还没有分配给你的订阅，请联系管理员" />

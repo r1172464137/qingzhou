@@ -10,6 +10,8 @@ export interface Forward {
   tunnelTrafficRatio?: number;
   inIp: string;
   inPort: number;
+  /** Address the rule listens on, "" unless one was chosen for it. */
+  listenIp: string;
   remoteAddr: string;
   interfaceName?: string;
   strategy: string;
@@ -17,7 +19,6 @@ export interface Forward {
   inFlow: number;
   outFlow: number;
   serviceRunning: boolean;
-  federationShareFlow?: number;
   createdTime: string;
   userName?: string;
   userId?: number;
@@ -32,6 +33,7 @@ export interface Tunnel {
   name: string;
   forwardMode?: "agent" | "nftables";
   type?: number;
+  engine?: string;
   inIp?: string;
   inNodeId?: Array<{ nodeId: number }>;
   inNodePortSta?: number;
@@ -47,6 +49,8 @@ export interface Tunnel {
 export interface Node {
   id: number;
   name?: string;
+  /** 1: another panel's server, shared with this one. */
+  isRemote?: number;
   serverIp?: string;
   serverIpV4?: string;
   serverIpV6?: string;
@@ -105,3 +109,9 @@ export type ForwardGroupOrderMap = Record<string, string[]>;
 export type ForwardGroupCollapsedMap = Record<string, boolean>;
 
 export type ImportFormat = "qingzhou" | "ny";
+
+export interface ImportResult {
+  line: string;
+  success: boolean;
+  message: string;
+}

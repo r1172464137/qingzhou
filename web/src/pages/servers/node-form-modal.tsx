@@ -49,6 +49,7 @@ export function NodeFormModal({
       classNames={{
         base: "!w-[calc(100%-32px)] !mx-auto sm:!w-full overflow-hidden",
       }}
+      isDismissable={false}
       isOpen={dialogVisible}
       placement="center"
       scrollBehavior="inside"
@@ -91,59 +92,58 @@ export function NodeFormModal({
                 selectedKeys={form.renewalCycle ? [form.renewalCycle] : []}
                 variant="bordered"
                 onSelectionChange={(keys) => {
-                  const selected = Array.from(keys)[0] as
-                    | NodeRenewalCycle
-                    | undefined;
+                  const selected = Array.from(keys)[0];
+                  const none = !selected || selected === "none";
 
                   setForm((prev) => ({
                     ...prev,
-                    renewalCycle: selected || "",
+                    renewalCycle: none ? "" : (selected as NodeRenewalCycle),
+                    expiryTime: none ? 0 : prev.expiryTime,
                   }));
                 }}
               >
-                <SelectItem key="month" textValue="month">
+                <SelectItem key="none" textValue="不设置">
+                  不设置
+                </SelectItem>
+                <SelectItem key="month" textValue="月付">
                   月付
                 </SelectItem>
-                <SelectItem key="quarter" textValue="quarter">
+                <SelectItem key="quarter" textValue="季付">
                   季付
                 </SelectItem>
-                <SelectItem key="year" textValue="year">
+                <SelectItem key="year" textValue="年付">
                   年付
                 </SelectItem>
               </Select>
             </div>
 
-            <Input
-              description="填写最近一次续费时间或周期起始时间，系统会按月/季/年自动推算下次续费"
-              errorMessage={errors.expiryTime}
-              isInvalid={!!errors.expiryTime}
-              label="续费基准时间"
-              max="9999-12-31"
-              type="date"
-              value={
-                form.expiryTime > 0
-                  ? new Date(form.expiryTime).toISOString().slice(0, 10)
-                  : ""
-              }
-              variant="bordered"
-              onChange={(e) =>
-                setForm((prev) => ({
-                  ...prev,
-                  expiryTime: e.target.value
-                    ? new Date(e.target.value).getTime()
-                    : 0,
-                }))
-              }
-            />
-
-            <Alert
-              color="primary"
-              description="例如选择月付并填写 2026-03-01，系统会自动按每月同日推算下次续费时间。"
-              variant="flat"
-            />
+            {form.renewalCycle && (
+              <Input
+                description="最近一次续费的日期。例如月付填 2026-03-01，续费日就是每月 1 日"
+                errorMessage={errors.expiryTime}
+                isInvalid={!!errors.expiryTime}
+                label="续费基准时间"
+                max="9999-12-31"
+                type="date"
+                value={
+                  form.expiryTime
+                    ? new Date(form.expiryTime).toISOString().slice(0, 10)
+                    : ""
+                }
+                variant="bordered"
+                onChange={(e) =>
+                  setForm((prev) => ({
+                    ...prev,
+                    expiryTime: e.target.value
+                      ? new Date(e.target.value).getTime()
+                      : 0,
+                  }))
+                }
+              />
+            )}
 
             <Input
-              description="可选：不带协议、不带端口。建议在 IPv4 和 IPv6 都未填写时使用。至少填写一个 IPv4/IPv6 域名"
+              description="没有固定 IP 时填写，不带协议和端口。IP 和域名只填一种"
               errorMessage={errors.serverHost}
               isInvalid={!!errors.serverHost}
               label="域名/主机名"
@@ -225,7 +225,7 @@ export function NodeFormModal({
             {form.forwardMode === "nftables" ? (
               <Alert
                 color="warning"
-                description="nftables 模式仅支持纯转发，不支持隧道、流量控制和 Agent 安装，规则将由面板通过 SSH 下发。"
+                description="nftables 模式不装 Agent，只能做端口转发的入口，规则由面板通过 SSH 下发。SSH 登录信息填在下面的「高级配置」里，保存时会测试连接。"
                 variant="flat"
               />
             ) : (
@@ -497,7 +497,7 @@ export function NodeFormModal({
                   />
 
                   <Input
-                    description="多IP服务器可填写额外IP地址，逗号分隔"
+                    description="这台服务器连接其他服务器时用到的其他地址（内网、组网等），逗号分隔。出口节点的白名单会放行它们"
                     label="额外IP地址"
                     placeholder="例如: 192.168.1.100, 10.0.0.5"
                     value={form.extraIPs}

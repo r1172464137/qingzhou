@@ -44,7 +44,7 @@ const SESSIONS: Record<"admin", Record<string, string>> = {
  * last path segment tells them apart ("latest-results" is a read).
  */
 const WRITE_WORDS = new Set(
-  "create save update delete remove assign reset toggle import install control regenerate pause resume redeploy batch force run refresh split rollback test dismiss restore export reconcile clear login register finish begin verify".split(
+  "create save update delete remove assign reset toggle import install control regenerate pause resume redeploy batch force run refresh split rollback test dismiss restore export reconcile clear login logout register finish begin verify".split(
     " ",
   ),
 );
@@ -114,20 +114,6 @@ const loadFixtures = async (): Promise<Fixtures> =>
     ? ((await import("./fixtures.json")).default as Fixtures)
     : { recordedAt: 0, admin: {} };
 
-/**
- * The latest release as the recording saw it. The demo's update hint reads
- * this instead of asking GitHub, so it matches the settings page (which
- * also answers from the recording).
- */
-export async function demoLatestVersion(): Promise<string | null> {
-  fixtures ??= await loadFixtures();
-  const data = fixtures.admin["system/version"]?.[0]?.res.data as
-    | { latestVersion?: string }
-    | undefined;
-
-  return data?.latestVersion || null;
-}
-
 let lastNotice = 0;
 
 async function answer(config: InternalAxiosRequestConfig) {
@@ -154,7 +140,7 @@ async function answer(config: InternalAxiosRequestConfig) {
   }
   if (bare === "dashboard") {
     const inbounds = book["inbound/list"][0].res.data as {
-      probe?: { ok: boolean; skipped?: boolean };
+      probe?: { ok: boolean; skipped?: boolean; error?: string };
     }[];
     const relays = book["inbound/relay/list"].find(
       (entry) => JSON.parse(entry.key).inboundId === 0,
@@ -172,6 +158,7 @@ async function answer(config: InternalAxiosRequestConfig) {
           inbounds: inbounds.map((item) => ({
             ...item,
             probeDown: item.probe && !item.probe.skipped && !item.probe.ok,
+            probeError: item.probe?.error,
           })),
           relays: relays.length,
           activeRelays: relays.filter(
@@ -279,7 +266,7 @@ async function answer(config: InternalAxiosRequestConfig) {
       lastNotice = Date.now();
       toast("演示站不会保存修改，刷新后还原", { icon: "ℹ️", id: "demo-write" });
     }
-    let echo: unknown = null;
+    let echo: unknown = bare.endsWith("backup/import") ? {} : null;
 
     if (/^(save|create|update)$/.test(last)) {
       try {

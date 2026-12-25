@@ -21,6 +21,7 @@ import {
   cardClass,
   dayClass,
   daysUntil,
+  expiryLabel,
   expiryText,
   fetchStatus,
   GOOD_DAY_DOWN_MIN,
@@ -306,7 +307,7 @@ function NodeCard({
             {days.length} 天
             {remaining !== null && (
               <span className={`ml-2 ${expiryText(remaining)}`}>
-                {remaining < 0 ? "已过期" : `${remaining} 天后到期`}
+                {expiryLabel(remaining)}
               </span>
             )}
           </span>

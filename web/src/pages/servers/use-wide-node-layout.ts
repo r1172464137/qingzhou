@@ -1,7 +1,8 @@
 import { useSyncExternalStore } from "react";
 
-// Match the existing lg: responsive styles; only one stats variant is mounted.
-const media = window.matchMedia("(min-width: 64rem)");
+// Columns need this much room beside the menu (Tailwind's xl); below it the
+// figures go under the name. Only one of the two variants is mounted.
+const media = window.matchMedia("(min-width: 80rem)");
 const subscribe = (onChange: () => void) => {
   media.addEventListener("change", onChange);
 

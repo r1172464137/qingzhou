@@ -12,7 +12,7 @@ import {
 } from "@/shadcn-bridge/heroui/dropdown";
 import { formatTraffic } from "@/utils/traffic";
 import { copyText } from "@/pages/nodes/share";
-import { panelOrigin } from "@/api/network";
+import { subOrigin } from "@/api/network";
 
 export function subState(s: SubscriptionItem) {
   if (!s.enabled) return "已停用";
@@ -198,9 +198,7 @@ export function SubscriptionList({
                 size="sm"
                 title="复制链接"
                 variant="light"
-                onPress={() =>
-                  copyText(panelOrigin() + s.path, "订阅链接已复制")
-                }
+                onPress={() => copyText(subOrigin() + s.path, "订阅链接已复制")}
               >
                 <Copy size={15} />
               </Button>

@@ -22,6 +22,7 @@ import {
   capacity,
   Card,
   daysUntil,
+  expiryLabel,
   expiryText,
   fetchStatus,
   getJSON,
@@ -431,7 +432,7 @@ export default function NodeDetail({ id }: { id: number }) {
       label: "到期",
       value: node.expiry,
       className: expiryText(remaining),
-      title: remaining < 0 ? "已过期" : `${remaining} 天后`,
+      title: expiryLabel(remaining),
     });
   }
 

@@ -1,4 +1,4 @@
-import type { SplitRule, SplitProtocol } from "./types";
+import type { ExitProblem, SplitRule, SplitProtocol } from "./types";
 
 import Network from "./network";
 
@@ -9,14 +9,47 @@ export interface RoutePolicy {
   outboundId: number;
   splitRules: SplitRule[];
   memberIds: number[];
+  /** Exits of the policy that cannot carry traffic now. */
+  exitProblems?: ExitProblem[];
+  /** Entries of its members with an exit of their own, which the policy
+   * replaces. */
+  overridden?: OverriddenExit[];
+}
+
+export interface OverriddenExit {
+  id: number;
+  name: string;
+  exitId: number;
+  exitName: string;
+  /** Where the policy sends the traffic instead: "直连", "拦截" or a node. */
+  goes: string;
+  /** Position of the rule that does so; 0 is the policy's default. */
+  rule: number;
 }
 
 export const getRoutePolicies = () =>
-  Network.post<RoutePolicy[]>("/route-policy/list");
-export const saveRoutePolicy = (data: RoutePolicy, confirmRemoval = false) =>
+  Network.read<RoutePolicy[]>("/route-policy/list");
+export const saveRoutePolicy = (
+  { exitProblems: _, overridden: __, ...data }: RoutePolicy,
+  confirmRemoval = false,
+) =>
   Network.post<{ id: number; updatedTime: number }>(
     "/route-policy/save",
     { ...data, confirmRemoval },
+    { timeout: 300_000 },
+  );
+/**
+ * Puts a member into a policy, or into none (0), and out of the one before in
+ * the same step. confirmRemoval: rules written for the member may change.
+ */
+export const assignRoutePolicy = (
+  userId: number,
+  policyId: number,
+  confirmRemoval = false,
+) =>
+  Network.post(
+    "/route-policy/assign",
+    { userId, policyId, confirmRemoval },
     { timeout: 300_000 },
   );
 export const deleteRoutePolicy = (p: RoutePolicy) =>
@@ -72,15 +105,15 @@ export interface TargetPreview {
   count: number;
 }
 export const getPolicyEntries = () =>
-  Network.post<PolicyEntry[]>("/route-policy/entries");
+  Network.read<PolicyEntry[]>("/route-policy/entries");
 export const parseTargets = (text: string, keyword = false) =>
-  Network.post<TargetPreview>("/route-policy/targets", { text, keyword });
+  Network.read<TargetPreview>("/route-policy/targets", { text, keyword });
 export const inspectRules = (
   rules: SplitRule[],
   source: { id?: number; inboundId?: number },
   trial?: SplitTrial,
 ) =>
-  Network.post<{ rules: SplitRule[]; issues: SplitIssue[]; hits?: SplitHit[] }>(
+  Network.read<{ rules: SplitRule[]; issues: SplitIssue[]; hits?: SplitHit[] }>(
     "/route-policy/inspect",
     { rules, ...source, trial },
   );

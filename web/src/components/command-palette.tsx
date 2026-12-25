@@ -1,6 +1,6 @@
 import type { LucideIcon } from "lucide-react";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import {
   Activity,
@@ -19,8 +19,11 @@ import {
   Users,
 } from "lucide-react";
 
+import { getDashboard } from "@/api";
+import { getMembers } from "@/api/members";
+import { statusPageUrl, withRecentReads } from "@/api/network";
+import { getRoutePolicies } from "@/api/routing-policies";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
-import { statusPageUrl } from "@/api/network";
 import { useBrandValue } from "@/config/site";
 import { useThemeContext } from "@/themes/context";
 
@@ -151,6 +154,67 @@ export function isNavItemActive(item: AdminNavItem, pathname: string): boolean {
   return item.path === pathname || Boolean(item.related?.includes(pathname));
 }
 
+/** Something of the user's own that the search can open. */
+interface Found {
+  key: string;
+  label: string;
+  sub: string;
+  icon: LucideIcon;
+  path: string;
+  state?: object;
+}
+
+async function findable(): Promise<Found[]> {
+  const [overview, policies, members] = await Promise.all([
+    getDashboard(),
+    getRoutePolicies(),
+    getMembers(),
+  ]);
+  const { nodes = [], inbounds = [], subscriptions = [] } = overview.data ?? {};
+
+  return [
+    ...nodes.map((n) => ({
+      key: `server-${n.id}`,
+      label: n.name,
+      sub: `服务器 · ${n.serverIp}${n.status === 1 ? "" : " · 离线"}`,
+      icon: Server,
+      path: "/node",
+      state: { tab: "nodes", monitor: n.id },
+    })),
+    ...inbounds.map((i) => ({
+      key: `node-${i.id}`,
+      label: i.name,
+      sub: `节点 · ${i.external ? "外部导入" : i.nodeName}${i.enabled ? "" : " · 已停用"}`,
+      icon: Globe2,
+      path: "/inbound",
+      state: { inbound: i.id },
+    })),
+    ...subscriptions.map((v) => ({
+      key: `subscription-${v.id}`,
+      label: v.name,
+      sub: `订阅 #${v.id}${v.userName ? ` · ${v.userName}` : " · 未分配"}`,
+      icon: Rss,
+      path: "/subscription",
+      state: { subscription: v.id },
+    })),
+    ...(policies.data ?? []).map((v) => ({
+      key: `policy-${v.id}`,
+      label: v.name,
+      sub: `策略 · ${v.memberIds?.length ?? 0} 名成员`,
+      icon: Route,
+      path: "/policies",
+      state: { policy: v.id },
+    })),
+    ...(members.data?.items ?? []).map((m) => ({
+      key: `member-${m.id}`,
+      label: m.username,
+      sub: `${m.roleId === 0 ? "管理员" : "成员"}${m.enabled ? "" : " · 已停用"}`,
+      icon: UserRound,
+      path: `/users?member=${m.id}`,
+    })),
+  ];
+}
+
 export function CommandPalette({
   open,
   onOpenChange,
@@ -162,7 +226,35 @@ export function CommandPalette({
   const { activeTheme, effectiveMode, setMode } = useThemeContext();
   const statusPageEnabled = useBrandValue("status_page_enabled");
   const [query, setQuery] = useState("");
+  const [found, setFound] = useState<Found[]>([]);
+  const [loading, setLoading] = useState(false);
+  /** Enter was pressed before there was anything of the user's own to open. */
+  const [chosen, setChosen] = useState(false);
+  const [active, setActive] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+
+  const load = useCallback(async (age = 0) => {
+    setLoading(true);
+    try {
+      setFound(await withRecentReads(age, findable));
+    } catch {
+      // The pages can still be searched.
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  // Soon after the page has its own data, so that the first search has these
+  // too; again on opening.
+  useEffect(() => {
+    const timer = window.setTimeout(() => void load(10_000), 2000);
+
+    return () => window.clearTimeout(timer);
+  }, [load]);
+  useEffect(() => {
+    if (open) void load();
+  }, [open, load]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -180,6 +272,7 @@ export function CommandPalette({
   useEffect(() => {
     if (!open) {
       setQuery("");
+      setChosen(false);
 
       return;
     }
@@ -234,10 +327,24 @@ export function CommandPalette({
     );
 
     if (!q) return all;
+    const own = found
+      .filter((f) => `${f.label} ${f.sub}`.toLowerCase().includes(q))
+      .slice(0, 20)
+      .map((f) => ({
+        ...f,
+        run: () => {
+          navigate(f.path, { state: f.state });
+          onOpenChange(false);
+        },
+      }));
 
-    return all.filter((c) => `${c.label} ${c.sub}`.toLowerCase().includes(q));
+    return [
+      ...own,
+      ...all.filter((c) => `${c.label} ${c.sub}`.toLowerCase().includes(q)),
+    ];
   }, [
     effectiveMode,
+    found,
     navigate,
     onOpenChange,
     query,
@@ -245,6 +352,34 @@ export function CommandPalette({
     statusPageEnabled,
     activeTheme,
   ]);
+
+  // The lists are still on their way: what matches now may not come first.
+  const waiting = loading && !found.length && !!query.trim();
+
+  useEffect(() => {
+    if (!chosen || waiting) return;
+    setChosen(false);
+    commands[0]?.run();
+  }, [chosen, waiting, commands]);
+
+  const selected = Math.min(active, commands.length - 1);
+  const onKeyDown = (e: React.KeyboardEvent) => {
+    // Enter that confirms a word of an input method is not a choice.
+    if (e.nativeEvent.isComposing) return;
+    if (e.key === "Enter") {
+      e.preventDefault();
+      if (waiting && active === 0) setChosen(true);
+      else commands[selected]?.run();
+    }
+    if (!commands.length || (e.key !== "ArrowDown" && e.key !== "ArrowUp"))
+      return;
+    e.preventDefault();
+    const step = e.key === "ArrowDown" ? 1 : -1;
+    const next = (selected + step + commands.length) % commands.length;
+
+    setActive(next);
+    listRef.current?.children[next]?.scrollIntoView({ block: "nearest" });
+  };
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -258,30 +393,57 @@ export function CommandPalette({
           <Search className="size-4 shrink-0 text-default-400" />
           <input
             ref={inputRef}
+            aria-activedescendant={
+              commands.length ? `command-${selected}` : undefined
+            }
+            aria-controls="command-list"
+            aria-expanded={commands.length > 0}
             aria-label="搜索页面或快捷操作"
             className="min-w-0 flex-1 bg-transparent text-sm text-foreground outline-none placeholder:text-default-400"
-            placeholder="搜索菜单页面、状态页或主题切换…"
+            placeholder="搜索服务器、节点、订阅、成员或页面…"
+            role="combobox"
             value={query}
-            onChange={(e) => setQuery(e.target.value)}
+            onChange={(e) => {
+              setQuery(e.target.value);
+              setActive(0);
+              setChosen(false);
+            }}
+            onKeyDown={onKeyDown}
           />
           <kbd className="rounded border border-border bg-default-100 px-1.5 py-0.5 font-mono text-[11px] text-default-500">
             ESC
           </kbd>
         </div>
         <div className="qz-scroll max-h-[340px] overflow-y-auto p-2">
-          {commands.length === 0 ? (
-            <div className="py-10 text-center text-sm text-default-400">
-              没有匹配的页面或操作
+          {waiting && (
+            <div className="px-3 py-2.5 text-sm text-default-400" role="status">
+              正在读取服务器、节点、订阅和成员…
             </div>
+          )}
+          {commands.length === 0 ? (
+            !waiting && (
+              <div className="py-10 text-center text-sm text-default-400">
+                没有匹配的内容
+              </div>
+            )
           ) : (
-            <div className="flex flex-col gap-0.5">
-              {commands.map((cmd) => {
+            <div
+              ref={listRef}
+              className="flex flex-col gap-0.5"
+              id="command-list"
+              role="listbox"
+            >
+              {commands.map((cmd, i) => {
                 const Icon = cmd.icon;
 
                 return (
                   <button
                     key={cmd.key}
-                    className="group flex w-full items-center gap-3 rounded-[10px] px-3 py-2.5 text-left transition-colors hover:bg-default-100"
+                    aria-selected={i === selected}
+                    className={`group flex w-full items-center gap-3 rounded-[10px] px-3 py-2.5 text-left transition-colors hover:bg-default-100 ${i === selected ? "bg-default-100" : ""}`}
+                    id={`command-${i}`}
+                    role="option"
+                    tabIndex={-1}
                     type="button"
                     onClick={cmd.run}
                   >

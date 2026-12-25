@@ -87,6 +87,11 @@ function applyMetric(
       udpConns: metric.udpConns ?? metric.udp_conns,
       netInSpeed: metric.netInSpeed ?? metric.net_in_speed,
       netOutSpeed: metric.netOutSpeed ?? metric.net_out_speed,
+      cpuCores: metric.cpu_cores,
+      memUsed: metric.mem_used,
+      memTotal: metric.mem_total,
+      diskUsed: metric.disk_used,
+      diskTotal: metric.disk_total,
     },
   };
 }

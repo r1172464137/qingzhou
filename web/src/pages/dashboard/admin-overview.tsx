@@ -8,7 +8,6 @@ import {
   CircleCheck,
   Globe2,
   Network,
-  Plus,
   Rss,
   Server,
 } from "lucide-react";
@@ -63,6 +62,8 @@ type IssueKind =
   | "expiring"
   | "kernel"
   | "inbound"
+  | "exit"
+  | "policyexit"
   | "probe"
   | "subflow"
   | "subexpire";
@@ -93,8 +94,18 @@ const KINDS: Record<
   },
   inbound: {
     label: (n) => `${n} 个节点未运行`,
-    hint: "内核已停止或等待下发，服务器上线后会自动补上",
+    hint: "内核已停止、等待下发，或端口被占用，点开节点查看原因",
     path: "/inbound",
+  },
+  exit: {
+    label: (n) => `${n} 个节点的出口不可用`,
+    hint: "流量走不出去，请恢复出口或换一个",
+    path: "/inbound",
+  },
+  policyexit: {
+    label: (n) => `${n} 条策略的出口不可用`,
+    hint: "策略送往这些出口的流量不通",
+    path: "/policies",
   },
   probe: {
     label: (n) => `${n} 个节点连不上`,
@@ -258,6 +269,8 @@ export function AdminOverview() {
       inbounds: [],
       relays: 0,
       activeRelays: 0,
+      brokenRelays: 0,
+      brokenExits: [],
       subscriptions: [],
     },
   );
@@ -267,6 +280,8 @@ export function AdminOverview() {
     inbounds,
     relays,
     activeRelays,
+    brokenRelays = 0,
+    brokenExits = [],
     subscriptions: subs,
   } = overview;
   const [trafficRange, setTrafficRange] = useState<SubTrafficRange>("day");
@@ -318,8 +333,12 @@ export function AdminOverview() {
     i.enabled && !i.external && i.kernelStatus !== "running";
   const probeDown = (i: DashboardInbound) =>
     i.enabled && !kernelDown(i) && i.probeDown;
-  const badInbound = (i: DashboardInbound) => kernelDown(i) || probeDown(i);
+  const exitDown = (i: DashboardInbound) =>
+    brokenExits.some((e) => e.kind === "inbound" && e.id === i.id && e.default);
+  const badInbound = (i: DashboardInbound) =>
+    kernelDown(i) || probeDown(i) || exitDown(i);
   const enabledInbounds = inbounds.filter((i) => i.enabled);
+  const chained = enabledInbounds.filter((i) => i.chained).length;
   const runningInbounds = enabledInbounds.filter((i) => !badInbound(i));
   const shares = subs.filter((s) => s.kind === "share");
   const activeSubs = subs.filter((s) => s.active);
@@ -379,9 +398,18 @@ export function AdminOverview() {
         id: i.id,
         level: "warning",
         name: i.name,
-        detail: "连不上",
+        detail: ["连不上", i.probeError].filter(Boolean).join(" · "),
       });
     }
+  }
+  for (const e of brokenExits) {
+    issues.push({
+      kind: e.kind === "policy" ? "policyexit" : "exit",
+      id: e.id,
+      level: "danger",
+      name: e.name,
+      detail: `${e.default ? "经" : "部分流量经"} ${e.exit} · ${e.reason}`,
+    });
   }
   for (const s of shares) {
     const used = s.uploadBytes + s.downloadBytes;
@@ -438,7 +466,9 @@ export function AdminOverview() {
           : { tab: "nodes", monitor: id }
         : path === "/inbound"
           ? { inbound: id }
-          : { subscription: id };
+          : path === "/policies"
+            ? { policy: id }
+            : { subscription: id };
 
     navigate(path, { state });
   };
@@ -525,7 +555,7 @@ export function AdminOverview() {
           <Button
             color="primary"
             size="sm"
-            startContent={<Plus size={14} />}
+            startContent={<Globe2 size={14} />}
             onPress={() => navigate("/inbound")}
           >
             管理节点
@@ -613,10 +643,19 @@ export function AdminOverview() {
         <KpiCard
           foot={
             relays === 0
-              ? "还没有中转"
+              ? chained > 0
+                ? `${chained} 个节点经其他节点出站`
+                : "还没有中转"
               : activeRelays === relays
                 ? "全部转发正常"
-                : `${relays - activeRelays} 条未启用`
+                : brokenRelays > 0
+                  ? `${brokenRelays} 条异常`
+                  : `${relays - activeRelays} 条未启用`
+          }
+          footRight={
+            brokenRelays > 0 && relays - activeRelays > brokenRelays
+              ? `${relays - activeRelays - brokenRelays} 条未启用`
+              : undefined
           }
           footTone={
             relays > activeRelays ? "warning" : relays ? "info" : undefined
@@ -807,45 +846,47 @@ export function AdminOverview() {
               </div>
             </div>
           ) : (
-            <div className="qz-scroll flex max-h-[300px] flex-col gap-2.5 overflow-y-auto pr-0.5">
-              {groups.map(({ kind, items }) => (
-                <div key={kind} className="space-y-1.5">
-                  <div
-                    className="px-1 text-[11.5px] font-medium text-default-400"
-                    title={KINDS[kind].hint}
-                  >
-                    {KINDS[kind].label(items.length)}
-                  </div>
-                  {items.map((issue) => (
-                    <button
-                      key={`${kind}-${issue.id}`}
-                      className="flex w-full items-center gap-2.5 rounded-[10px] border border-divider bg-default-50 px-3 py-2.5 text-left transition-all hover:border-primary/30 hover:bg-default-100"
-                      title={issue.detail}
-                      type="button"
-                      onClick={() =>
-                        focus(KINDS[kind].path, issue.id, kind === "kernel")
-                      }
+            <div className="relative flex-1 lg:min-h-[300px]">
+              <div className="qz-scroll flex max-h-[300px] flex-col gap-2.5 overflow-y-auto pr-0.5 lg:absolute lg:inset-0 lg:max-h-none">
+                {groups.map(({ kind, items }) => (
+                  <div key={kind} className="space-y-1.5">
+                    <div
+                      className="px-1 text-[11.5px] font-medium text-default-400"
+                      title={KINDS[kind].hint}
                     >
-                      <span
-                        className={`size-2 shrink-0 rounded-full ${
-                          issue.level === "danger"
-                            ? "bg-danger shadow-[0_0_0_3px_var(--danger-50)]"
-                            : "bg-warning shadow-[0_0_0_3px_var(--warning-50)]"
-                        }`}
-                      />
-                      <div className="min-w-0 flex-1">
-                        <div className="truncate text-[13px] font-semibold text-foreground">
-                          {issue.name}
+                      {KINDS[kind].label(items.length)}
+                    </div>
+                    {items.map((issue) => (
+                      <button
+                        key={`${kind}-${issue.id}`}
+                        className="flex w-full items-center gap-2.5 rounded-[10px] border border-divider bg-default-50 px-3 py-2.5 text-left transition-all hover:border-primary/30 hover:bg-default-100"
+                        title={issue.detail}
+                        type="button"
+                        onClick={() =>
+                          focus(KINDS[kind].path, issue.id, kind === "kernel")
+                        }
+                      >
+                        <span
+                          className={`size-2 shrink-0 rounded-full ${
+                            issue.level === "danger"
+                              ? "bg-danger shadow-[0_0_0_3px_var(--danger-50)]"
+                              : "bg-warning shadow-[0_0_0_3px_var(--warning-50)]"
+                          }`}
+                        />
+                        <div className="min-w-0 flex-1">
+                          <div className="truncate text-[13px] font-semibold text-foreground">
+                            {issue.name}
+                          </div>
+                          <div className="truncate text-xs text-default-400">
+                            {issue.detail}
+                          </div>
                         </div>
-                        <div className="truncate text-xs text-default-400">
-                          {issue.detail}
-                        </div>
-                      </div>
-                      <ChevronRight className="size-4 shrink-0 text-default-400" />
-                    </button>
-                  ))}
-                </div>
-              ))}
+                        <ChevronRight className="size-4 shrink-0 text-default-400" />
+                      </button>
+                    ))}
+                  </div>
+                ))}
+              </div>
             </div>
           )}
         </PanelCard>

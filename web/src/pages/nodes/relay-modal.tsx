@@ -1,6 +1,7 @@
 import type {
   InboundApiItem,
   InboundRelayApiItem,
+  RelayState,
   TunnelApiItem,
 } from "@/api/types";
 
@@ -16,6 +17,11 @@ import {
   updateInboundRelay,
 } from "@/api";
 import { RelayLatencyCell } from "@/components/relay-latency";
+import {
+  relayBroken,
+  relayExplanation,
+  relayState,
+} from "@/pages/nodes/relay-state";
 import { Button } from "@/shadcn-bridge/heroui/button";
 import { Chip } from "@/shadcn-bridge/heroui/chip";
 import { Input } from "@/shadcn-bridge/heroui/input";
@@ -27,8 +33,19 @@ import {
   ModalHeader,
 } from "@/shadcn-bridge/heroui/modal";
 import { Select, SelectItem } from "@/shadcn-bridge/heroui/select";
+import { toastWarnings } from "@/utils/warnings";
 
 const modalBase = "!w-[calc(100%-32px)] !mx-auto sm:!w-full overflow-hidden";
+
+const STATE_CHIP: Partial<
+  Record<RelayState, { label: string; color: "danger" | "warning" }>
+> = {
+  offline: { label: "服务器离线", color: "danger" },
+  unreachable: { label: "线路不通", color: "danger" },
+  partly: { label: "部分入口离线", color: "warning" },
+  paused: { label: "转发已暂停", color: "warning" },
+  deleted: { label: "转发已删除", color: "danger" },
+};
 
 function isLoopback(listen: string) {
   return listen === "::1" || listen.startsWith("127.");
@@ -185,6 +202,7 @@ export function RelayModal({
 
         return;
       }
+      toastWarnings(res.data);
       toast.success("已创建中转转发");
       setForm({ tunnelId: "", inPort: "", name: "", shareHost: "" });
       await load();
@@ -248,6 +266,7 @@ export function RelayModal({
     <>
       <Modal
         classNames={{ base: modalBase }}
+        isDismissable={false}
         isOpen={Boolean(item)}
         placement="center"
         scrollBehavior="inside"
@@ -274,8 +293,10 @@ export function RelayModal({
                         还没有对接中转。
                       </p>
                     )}
-                    {relays.map((rel) =>
-                      editing?.id === rel.id ? (
+                    {relays.map((rel) => {
+                      const chip = STATE_CHIP[relayState(rel)];
+
+                      return editing?.id === rel.id ? (
                         <div
                           key={rel.id}
                           className="space-y-3 rounded-xl border border-primary/40 px-3 py-3"
@@ -326,11 +347,11 @@ export function RelayModal({
                       ) : (
                         <div
                           key={rel.id}
-                          className="flex items-center justify-between gap-3 rounded-xl border border-divider px-3 py-2"
+                          className="flex flex-wrap items-center justify-end gap-x-3 gap-y-2 rounded-xl border border-divider px-3 py-2 sm:flex-nowrap"
                         >
-                          <div className="min-w-0 flex-1">
-                            <div className="flex min-w-0 items-center gap-2">
-                              <span className="min-w-0 font-medium truncate">
+                          <div className="w-full min-w-0 sm:w-auto sm:flex-1">
+                            <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+                              <span className="min-w-0 max-w-full font-medium truncate">
                                 {rel.name}
                               </span>
                               <Chip
@@ -342,25 +363,16 @@ export function RelayModal({
                                   ? "隧道转发"
                                   : "端口转发"}
                               </Chip>
-                              {!rel.forwardExists ? (
+                              {chip && (
                                 <Chip
                                   className="shrink-0 whitespace-nowrap"
-                                  color="danger"
+                                  color={chip.color}
                                   size="sm"
                                   variant="flat"
                                 >
-                                  转发已删除
+                                  {chip.label}
                                 </Chip>
-                              ) : rel.forwardStatus !== 1 ? (
-                                <Chip
-                                  className="shrink-0 whitespace-nowrap"
-                                  color="warning"
-                                  size="sm"
-                                  variant="flat"
-                                >
-                                  转发已暂停
-                                </Chip>
-                              ) : null}
+                              )}
                             </div>
                             <p className="text-xs text-default-500 font-mono mt-0.5 break-all">
                               {rel.tunnelName} ·{" "}
@@ -371,13 +383,13 @@ export function RelayModal({
                                 : "无入口"}{" "}
                               → {rel.remoteAddr}
                             </p>
-                            {!(rel.forwardExists && rel.forwardStatus === 1) ? (
-                              <p className="text-xs text-warning mt-0.5">
-                                {rel.forwardExists
-                                  ? "转发已暂停，这条中转暂不出现在订阅和分享链接中"
-                                  : "转发已删除，这条中转不会出现在订阅和分享链接中"}
+                            {relayState(rel) !== "ok" && (
+                              <p
+                                className={`text-xs mt-0.5 ${relayBroken(rel) ? "text-danger" : "text-warning"}`}
+                              >
+                                {relayExplanation(rel)}
                               </p>
-                            ) : null}
+                            )}
                             {rel.shareHost ? (
                               <p className="text-xs text-default-500 mt-0.5 break-all">
                                 订阅地址：
@@ -422,8 +434,8 @@ export function RelayModal({
                             删除
                           </Button>
                         </div>
-                      ),
-                    )}
+                      );
+                    })}
                   </div>
 
                   <div className="space-y-3 rounded-xl border border-divider p-3">

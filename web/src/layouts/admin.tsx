@@ -23,6 +23,7 @@ import {
 } from "@/components/command-palette";
 import { VersionFooter } from "@/components/version-footer";
 import { siteConfig, useBrandValue } from "@/config/site";
+import { confirmLeave } from "@/hooks/use-leave-guard";
 import { useH5Mode } from "@/hooks/useH5Mode";
 import { useThemeContext } from "@/themes/context";
 import { safeLogout } from "@/utils/logout";
@@ -162,7 +163,7 @@ export default function AdminLayout({ children }: { children: ReactNode }) {
               }`}
               title="退出登录"
               type="button"
-              onClick={() => safeLogout()}
+              onClick={() => confirmLeave(safeLogout)}
             >
               <LogOut className="size-[15px] shrink-0" strokeWidth={1.8} />
               {!collapsed && <span>退出登录</span>}

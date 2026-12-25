@@ -20,6 +20,7 @@ export interface ForwardBatchActionOutcome {
   resultTitle?: string;
   resultSummary?: string;
   failureDetails?: BatchOperationFailure[];
+  warnings?: string[];
   progressPercent?: number;
   progressLabel?: string;
   closeDeleteModal?: boolean;
@@ -34,6 +35,7 @@ const normalizeBatchResult = (value: unknown): BatchOperationResult => {
     successCount: Number(raw.successCount ?? 0),
     failCount: Number(raw.failCount ?? 0),
     failures: extractBatchFailures(raw),
+    warnings: raw.warnings,
   };
 };
 
@@ -210,6 +212,7 @@ export const executeForwardBatchChangeTunnel = async (
         `成功换隧道 ${summary.successCount} 项`,
         "批量换隧道结果",
       ),
+      warnings: summary.warnings,
       shouldRefresh: true,
       progressPercent: 100,
       progressLabel: `批量换隧道完成：成功 ${summary.successCount} 项`,

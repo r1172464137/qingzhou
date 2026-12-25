@@ -99,6 +99,7 @@ interface RemoteUsageNode {
   portRangeEnd: number;
   maxBandwidth: number;
   currentFlow: number;
+  expiryTime: number;
   usedPorts: number[];
   bindings: RemoteUsageBinding[];
   activeBindingNum: number;
@@ -106,6 +107,13 @@ interface RemoteUsageNode {
 }
 
 const MAX_SAFE_BANDWIDTH_MIB = Math.floor(Number.MAX_SAFE_INTEGER / MIB);
+
+/** What the other panel uses a port of a shared server for. */
+const PORT_ROLES: Record<string, string> = {
+  forward: "入口",
+  middle: "中继",
+  exit: "出口",
+};
 
 export default function PanelSharingPage() {
   const navigate = useNavigate();
@@ -144,6 +152,7 @@ export default function PanelSharingPage() {
     remoteUrl: "",
     token: "",
   });
+  const [importing, setImporting] = useState(false);
 
   const [editForm, setEditForm] = useState({
     id: 0,
@@ -234,7 +243,11 @@ export default function PanelSharingPage() {
   }, [selectedTab, loadShares, loadNodes, loadRemoteUsage]);
 
   const handleCreateShare = async () => {
-    if (!shareForm.name || !shareForm.nodeId) {
+    if (
+      !shareForm.name ||
+      !shareForm.nodeId ||
+      Number.isNaN(shareForm.expiryDays)
+    ) {
       toast.error("请填写必要信息");
 
       return;
@@ -279,7 +292,7 @@ export default function PanelSharingPage() {
         setCreateShareOpen(false);
         loadShares();
       } else {
-        toast.error(res.msg || "创建失败");
+        toast.error(res.msg || "创建失败", { duration: 8000 });
       }
     } catch {
       toast.error("网络错误");
@@ -294,7 +307,7 @@ export default function PanelSharingPage() {
         toast.success("删除成功");
         loadShares();
       } else {
-        toast.error(res.msg || "删除失败");
+        toast.error(res.msg || "删除失败", { duration: 8000 });
       }
     } catch {
       toast.error("网络错误");
@@ -376,7 +389,7 @@ export default function PanelSharingPage() {
         setEditShareOpen(false);
         loadShares();
       } else {
-        toast.error(res.msg || "编辑失败");
+        toast.error(res.msg || "编辑失败", { duration: 8000 });
       }
     } catch {
       toast.error("网络错误");
@@ -389,6 +402,7 @@ export default function PanelSharingPage() {
 
       return;
     }
+    setImporting(true);
     try {
       // Automatically add http/https if missing
       let url = importForm.remoteUrl.trim();
@@ -408,10 +422,12 @@ export default function PanelSharingPage() {
         setImportForm({ remoteUrl: "", token: "" });
         loadRemoteUsage();
       } else {
-        toast.error(res.msg || "导入失败");
+        toast.error(res.msg || "导入失败", { duration: 8000 });
       }
     } catch {
       toast.error("网络错误");
+    } finally {
+      setImporting(false);
     }
   };
 
@@ -441,18 +457,12 @@ export default function PanelSharingPage() {
   const shareStatus = (share: PeerShare): [RowStatus, string] => {
     if (share.isActive !== 1) return ["off", "已停用"];
     if (isShareExpired(share)) return ["bad", "已过期"];
+    if (share.maxBandwidth > 0 && share.currentFlow >= share.maxBandwidth) {
+      return ["bad", "流量已用完"];
+    }
 
     return ["ok", "生效中"];
   };
-
-  const formatSyncError = (syncError: string) =>
-    syncError === "provider_share_deleted"
-      ? "提供方已删除该分享"
-      : syncError === "provider_share_disabled"
-        ? "提供方已禁用该分享"
-        : syncError === "provider_share_expired"
-          ? "提供方分享已过期"
-          : `远程同步失败: ${syncError}`;
 
   const formatPortRange = (start: number, end: number) =>
     start > 0 && end > 0 ? `${start}-${end}` : "-";
@@ -478,7 +488,7 @@ export default function PanelSharingPage() {
   );
 
   return (
-    <AnimatedPage className="px-4 py-6 lg:px-10 lg:py-8">
+    <AnimatedPage className="px-4 py-5 lg:px-7 lg:py-6">
       <PageHeader
         description="分享本地服务器给其他面板，或导入别人的服务器"
         primary={
@@ -563,14 +573,13 @@ export default function PanelSharingPage() {
               <ListRow
                 key={node.nodeId}
                 meta={[
+                  ...(node.syncError ? [node.syncError] : []),
                   `绑定 ${node.activeBindingNum || 0} 条`,
                   `端口 ${formatPortRange(node.portRangeStart, node.portRangeEnd)}`,
                   formatFlowUsage(node.currentFlow, node.maxBandwidth),
                 ].join(" · ")}
                 status={node.syncError ? "warn" : "ok"}
-                statusTitle={
-                  node.syncError ? formatSyncError(node.syncError) : "同步正常"
-                }
+                statusTitle={node.syncError || "同步正常"}
                 title={node.nodeName}
                 onPress={() => setSheetRemoteId(node.nodeId)}
               />
@@ -658,7 +667,7 @@ export default function PanelSharingPage() {
                 <div className="flex flex-wrap gap-1.5">
                   {sheetShare.usedPortDetails.map((item) => (
                     <Chip key={item.runtimeId} size="sm" variant="flat">
-                      {item.port} / {item.role || "预留"}
+                      {item.port} / {PORT_ROLES[item.role] ?? "预留"}
                     </Chip>
                   ))}
                 </div>
@@ -692,7 +701,7 @@ export default function PanelSharingPage() {
           <>
             {sheetRemote.syncError && (
               <p className="rounded-lg bg-warning-50 px-2 py-1.5 text-xs text-warning-700 dark:bg-warning-100/10 dark:text-warning-400">
-                {formatSyncError(sheetRemote.syncError)}
+                {sheetRemote.syncError}
               </p>
             )}
             {renderDetails([
@@ -712,6 +721,7 @@ export default function PanelSharingPage() {
                   sheetRemote.maxBandwidth,
                 ),
               ],
+              ["到期", formatDate(sheetRemote.expiryTime, true) || "永久"],
               [
                 "已占用端口",
                 sheetRemote.usedPorts && sheetRemote.usedPorts.length > 0
@@ -744,6 +754,7 @@ export default function PanelSharingPage() {
         classNames={{
           base: "!w-[calc(100%-32px)] !mx-auto sm:!w-full overflow-hidden",
         }}
+        isDismissable={false}
         isOpen={createShareOpen}
         scrollBehavior="inside"
         onClose={() => setCreateShareOpen(false)}
@@ -857,6 +868,7 @@ export default function PanelSharingPage() {
         classNames={{
           base: "!w-[calc(100%-32px)] !mx-auto sm:!w-full overflow-hidden",
         }}
+        isDismissable={false}
         isOpen={editShareOpen}
         scrollBehavior="inside"
         onClose={() => setEditShareOpen(false)}
@@ -913,12 +925,9 @@ export default function PanelSharingPage() {
             <Input
               description="留空或清除表示永久有效"
               label="过期时间"
+              max="9999-12-31T23:59"
               type="datetime-local"
-              value={
-                editForm.expiryTime > 0
-                  ? new Date(editForm.expiryTime).toISOString().slice(0, 16)
-                  : ""
-              }
+              value={formatDate(editForm.expiryTime, true).replace(" ", "T")}
               onChange={(e) =>
                 setEditForm({
                   ...editForm,
@@ -963,6 +972,7 @@ export default function PanelSharingPage() {
         classNames={{
           base: "!w-[calc(100%-32px)] !mx-auto sm:!w-full overflow-hidden",
         }}
+        isDismissable={false}
         isOpen={importNodeOpen}
         onClose={() => setImportNodeOpen(false)}
       >
@@ -990,7 +1000,11 @@ export default function PanelSharingPage() {
             <Button variant="light" onPress={() => setImportNodeOpen(false)}>
               取消
             </Button>
-            <Button color="primary" onPress={handleImportNode}>
+            <Button
+              color="primary"
+              isLoading={importing}
+              onPress={handleImportNode}
+            >
               导入
             </Button>
           </ModalFooter>

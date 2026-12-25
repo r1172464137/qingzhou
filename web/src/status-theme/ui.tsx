@@ -52,10 +52,12 @@ export function splitFlag(name: string): [string, string, string] {
   return [m[1], code, name.slice(m[0].length) || name];
 }
 
+/** Calendar days from today: 0 on the day itself, below 0 afterwards. */
 export const daysUntil = (date: string) => {
-  const end = new Date(`${date}T23:59:59`).getTime();
+  const end = new Date(`${date}T12:00:00`).getTime();
+  const today = new Date().setHours(12, 0, 0, 0);
 
-  return Math.ceil((end - Date.now()) / 86_400_000);
+  return Math.round((end - today) / 86_400_000);
 };
 
 /** "23 天" / "5 小时" / "12 分钟": how long a server has been up. */
@@ -104,9 +106,6 @@ export const usageText = (v: number) =>
       ? "text-amber-600 dark:text-amber-400"
       : "";
 
-export const usageBar = (v: number) =>
-  v >= 90 ? "bg-red-500" : v >= 80 ? "bg-amber-500" : "bg-primary";
-
 export const latencyText = (ms: number | null) =>
   ms === null
     ? "text-red-600 dark:text-red-400"
@@ -131,6 +130,9 @@ export const availabilityText = (v: number | null | undefined) =>
       : v >= 95
         ? "text-amber-600 dark:text-amber-400"
         : "text-red-600 dark:text-red-400";
+
+export const expiryLabel = (days: number) =>
+  days < 0 ? "已过期" : days === 0 ? "今天到期" : `${days} 天后到期`;
 
 export const expiryText = (days: number) =>
   days < 7

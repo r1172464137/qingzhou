@@ -39,6 +39,7 @@ export function useDisclosure(options: DisclosureOptions = {}) {
 
 interface ModalContextValue {
   classNames?: Record<string, string>;
+  isDismissable: boolean;
   onClose: () => void;
   scrollBehavior?: "inside" | "outside";
   size?: ModalSize;
@@ -115,6 +116,10 @@ export interface ModalProps {
   children: React.ReactNode;
   className?: string;
   classNames?: Record<string, string>;
+  /**
+   * false keeps it open when somebody clicks beside it: for dialogs that
+   * edit something, where that click would throw the input away.
+   */
   isDismissable?: boolean;
   isOpen?: boolean;
   onClose?: () => void;
@@ -127,6 +132,7 @@ export interface ModalProps {
 export function Modal({
   children,
   classNames,
+  isDismissable = true,
   isOpen = false,
   onClose,
   onOpenChange,
@@ -182,6 +188,7 @@ export function Modal({
 
   const contextValue = {
     classNames,
+    isDismissable,
     onClose: () => {
       handleOpenChange(false);
     },
@@ -230,6 +237,9 @@ export function ModalContent({
         className,
       )}
       showCloseButton={false}
+      onInteractOutside={(event) => {
+        if (context?.isDismissable === false) event.preventDefault();
+      }}
       onOpenAutoFocus={(event) => {
         // Focusing the first field on open pops the native picker for a
         // select and the keyboard for an input on phones. Focus the dialog
@@ -321,9 +331,14 @@ export function ModalBody({
 }
 
 export function ModalFooter({
+  children,
   className,
+  error,
   ...props
-}: React.ComponentProps<"div">) {
+}: React.ComponentProps<"div"> & {
+  /** Why the last attempt failed, above the buttons until the next one. */
+  error?: string;
+}) {
   const context = useModalContext();
 
   return (
@@ -335,6 +350,16 @@ export function ModalFooter({
       )}
       data-slot="modal-footer"
       {...props}
-    />
+    >
+      {error && (
+        <p
+          className="max-h-24 w-full overflow-y-auto break-all text-sm text-danger"
+          role="alert"
+        >
+          {error}
+        </p>
+      )}
+      {children}
+    </div>
   );
 }
