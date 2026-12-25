@@ -104,11 +104,16 @@ with tempfile.TemporaryDirectory(prefix='qingzhou-compose-') as tmp:
   settings=after['services']['backend']['environment']
   assert settings['QINGZHOU_LEGACY_AGENT_QUERY']=='1'
   assert settings['QINGZHOU_LEGACY_USAGE_GET']=='0'
+  assert settings['QINGZHOU_PLAIN_API']=='0'
+  assert settings['QINGZHOU_TRUSTED_PROXIES']==''
   custom=render(root/name,base+'QINGZHOU_SQLITE_VOLUME=custom-volume\nPANEL_BACKEND_CONTAINER=personal\n'
-                'QINGZHOU_LEGACY_AGENT_QUERY=0\nQINGZHOU_LEGACY_USAGE_GET=1\n')
+                'QINGZHOU_LEGACY_AGENT_QUERY=0\nQINGZHOU_LEGACY_USAGE_GET=1\nQINGZHOU_PLAIN_API=1\n'
+                'QINGZHOU_TRUSTED_PROXIES=192.168.1.2,172.17.0.0/16\n')
   settings=custom['services']['backend']['environment']
   assert settings['QINGZHOU_LEGACY_AGENT_QUERY']=='0'
   assert settings['QINGZHOU_LEGACY_USAGE_GET']=='1'
+  assert settings['QINGZHOU_PLAIN_API']=='1'
+  assert settings['QINGZHOU_TRUSTED_PROXIES']=='192.168.1.2,172.17.0.0/16'
   assert custom['services']['backend']['container_name']=='personal'
   assert custom['volumes']['sqlite_data']['name']=='custom-volume'
 print('IPv4/IPv6 Compose defaults and user overrides passed')

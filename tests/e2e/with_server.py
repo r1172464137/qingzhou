@@ -243,6 +243,9 @@ def build_servers(args) -> list[ServerProcess]:
     servers = []
     root = Path(__file__).parent.parent.parent
 
+    # The API tests call /api/v1 directly; by default the panel hides it.
+    os.environ.setdefault("QINGZHOU_PLAIN_API", "1")
+
     if args.servers:
         # Custom server configuration
         for i, cmd in enumerate(args.servers):

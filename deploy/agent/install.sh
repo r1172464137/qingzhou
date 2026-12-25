@@ -238,74 +238,6 @@ delete_self() {
   rm -f "$SCRIPT_PATH" && echo "✅ 脚本文件已删除" || echo "❌ 删除脚本文件失败"
 }
 
-# 检查并安装 tcpkill
-check_and_install_tcpkill() {
-  # 检查 tcpkill 是否已安装
-  if command -v tcpkill &> /dev/null; then
-    return 0
-  fi
-  
-  # 检测操作系统类型
-  OS_TYPE=$(uname -s)
-  
-  # 检查是否需要 sudo
-  if [[ $EUID -ne 0 ]]; then
-    SUDO_CMD="sudo"
-  else
-    SUDO_CMD=""
-  fi
-  
-  if [[ "$OS_TYPE" == "Darwin" ]]; then
-    if command -v brew &> /dev/null; then
-      brew install dsniff &> /dev/null
-    fi
-    return 0
-  fi
-  
-  # 检测 Linux 发行版并安装对应的包
-  if [ -f /etc/os-release ]; then
-    . /etc/os-release
-    DISTRO=$ID
-  elif [ -f /etc/redhat-release ]; then
-    DISTRO="rhel"
-  elif [ -f /etc/debian_version ]; then
-    DISTRO="debian"
-  else
-    return 0
-  fi
-  
-  case $DISTRO in
-    ubuntu|debian)
-      $SUDO_CMD apt update &> /dev/null
-      $SUDO_CMD apt install -y dsniff &> /dev/null
-      ;;
-    centos|rhel|fedora)
-      if command -v dnf &> /dev/null; then
-        $SUDO_CMD dnf install -y dsniff &> /dev/null
-      elif command -v yum &> /dev/null; then
-        $SUDO_CMD yum install -y dsniff &> /dev/null
-      fi
-      ;;
-    alpine)
-      $SUDO_CMD apk add --no-cache dsniff &> /dev/null
-      ;;
-    arch|manjaro)
-      $SUDO_CMD pacman -S --noconfirm dsniff &> /dev/null
-      ;;
-    opensuse*|sles)
-      $SUDO_CMD zypper install -y dsniff &> /dev/null
-      ;;
-    gentoo)
-      $SUDO_CMD emerge --ask=n net-analyzer/dsniff &> /dev/null
-      ;;
-    void)
-      $SUDO_CMD xbps-install -Sy dsniff &> /dev/null
-      ;;
-  esac
-  
-  return 0
-}
-
 json_escape() {
   local value="$1"
   value=${value//\\/\\\\}
@@ -553,6 +485,24 @@ while getopts "a:s:" opt; do
   esac
 done
 
+# 下载 Agent 并确认能在本机运行。放在旁边，通过后才替换正在用的程序：
+# 下载地址失效时返回的错误页，不能顶掉还在工作的 Agent。
+download_agent() {
+  local target="$1"
+  rm -f "$target"
+  if ! curl -fL --retry 2 "$DOWNLOAD_URL" -o "$target" || [[ ! -s "$target" ]]; then
+    rm -f "$target"
+    echo "❌ 下载失败，请检查网络或下载地址: $DOWNLOAD_URL"
+    return 1
+  fi
+  chmod +x "$target"
+  if ! "$target" -V >/dev/null 2>&1; then
+    rm -f "$target"
+    echo "❌ 下载的文件无法在本机运行，请检查下载地址: $DOWNLOAD_URL"
+    return 1
+  fi
+}
+
 # 安装功能
 install_agent() {
   echo "🚀 开始安装青舟 Agent…"
@@ -562,15 +512,17 @@ install_agent() {
 
   get_config_params
 
-  # 检查并安装 tcpkill
-  check_and_install_tcpkill
   ensure_service_manager || exit 1
 
   mkdir -p "$INSTALL_DIR"
 
   local tmp_binary="$INSTALL_DIR/$AGENT_NAME.new"
 
-  # 停止并禁用已有服务
+  # 先下载，成功后再停止已有服务
+  echo "⬇️ 正在下载青舟 Agent…"
+  download_agent "$tmp_binary" || exit 1
+  echo "✅ 下载完成"
+
   if agent_service_exists; then
     echo "🔍 检测到已安装的青舟 Agent 服务"
     stop_agent_service
@@ -578,19 +530,7 @@ install_agent() {
     disable_agent_service
     echo "🚫 禁用自启"
   fi
-
-  # 下载青舟 Agent
-  echo "⬇️ 正在下载青舟 Agent…"
-  rm -f "$tmp_binary"
-  curl -L "$DOWNLOAD_URL" -o "$tmp_binary"
-  if [[ ! -f "$tmp_binary" || ! -s "$tmp_binary" ]]; then
-    rm -f "$tmp_binary"
-    echo "❌ 下载失败，请检查网络或下载链接。"
-    exit 1
-  fi
   mv "$tmp_binary" "$INSTALL_DIR/$AGENT_NAME"
-  chmod +x "$INSTALL_DIR/$AGENT_NAME"
-  echo "✅ 下载完成"
 
   # 打印版本
   echo "🔎 青舟 Agent 版本：$($INSTALL_DIR/$AGENT_NAME -V)"
@@ -646,18 +586,11 @@ update_agent() {
   
   echo "📥 使用下载地址: $DOWNLOAD_URL"
   
-  # 检查并安装 tcpkill
-  check_and_install_tcpkill
   ensure_service_manager || return 1
   
   # 先下载新版本
   echo "⬇️ 下载最新版本..."
-  rm -f "$INSTALL_DIR/$AGENT_NAME.new"
-  curl -L "$DOWNLOAD_URL" -o "$INSTALL_DIR/$AGENT_NAME.new"
-  if [[ ! -f "$INSTALL_DIR/$AGENT_NAME.new" || ! -s "$INSTALL_DIR/$AGENT_NAME.new" ]]; then
-    echo "❌ 下载失败。"
-    return 1
-  fi
+  download_agent "$INSTALL_DIR/$AGENT_NAME.new" || return 1
 
   # 停止服务
   if agent_service_exists; then
@@ -667,7 +600,6 @@ update_agent() {
 
   # 替换文件
   mv "$INSTALL_DIR/$AGENT_NAME.new" "$INSTALL_DIR/$AGENT_NAME"
-  chmod +x "$INSTALL_DIR/$AGENT_NAME"
   
   # 打印版本
   echo "🔎 新版本：$($INSTALL_DIR/$AGENT_NAME -V)"
@@ -707,6 +639,11 @@ uninstall_agent() {
     echo "🧹 删除服务文件"
   fi
 
+  # 留在内核里的规则会继续拦截或标记这些端口的流量
+  if command -v nft >/dev/null 2>&1; then
+    nft delete table inet qingzhou_kernel 2>/dev/null || true
+  fi
+
   # 删除安装目录
   if [[ -d "$INSTALL_DIR" ]]; then
     rm -rf "$INSTALL_DIR"
@@ -729,8 +666,12 @@ main() {
   # 显示交互式菜单
   while true; do
     show_menu
-    read -p "请输入选项 (1-4): " choice
-    
+    if ! read -r -p "请输入选项 (1-4): " choice; then
+      echo ""
+      echo "❌ 没有可以输入的终端。请直接带参数安装：./install.sh -a 面板地址 -s 服务器密钥"
+      exit 1
+    fi
+
     case $choice in
       1)
         get_config_params

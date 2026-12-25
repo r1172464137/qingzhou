@@ -106,9 +106,6 @@ EOF
     DOWNLOAD_URL=""
   }
 
-
-  check_and_install_tcpkill() { :; }
-
   systemctl() {
     return 0
   }
@@ -177,7 +174,6 @@ EOF
   ask_proxy_config() { :; }
   ensure_download_url_initialized() { :; }
   get_config_params() { :; }
-  check_and_install_tcpkill() { :; }
   systemctl() { return 0; }
   curl() { return 0; }
 
@@ -210,7 +206,6 @@ EOF
     PROXY_ENABLED="false"
     DOWNLOAD_URL="https://example.com/gost"
   }
-  check_and_install_tcpkill() { :; }
   systemctl() { return 0; }
   curl() { return 0; }
 
@@ -234,7 +229,6 @@ test_install_agent_writes_json_safe_config() (
   ask_proxy_config() { :; }
   ensure_download_url_initialized() { :; }
   get_config_params() { :; }
-  check_and_install_tcpkill() { :; }
   systemctl() { return 0; }
   curl() {
     local output=""
@@ -295,7 +289,6 @@ test_install_agent_uses_openrc() (
   ask_proxy_config() { :; }
   ensure_download_url_initialized() { :; }
   get_config_params() { :; }
-  check_and_install_tcpkill() { :; }
   curl() {
     local output=""
     while [[ $# -gt 0 ]]; do

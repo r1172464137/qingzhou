@@ -183,6 +183,19 @@ check_ipv6_support() {
 
 
 
+# 重启 Docker 会让这台服务器上的所有容器一起重启，有别的容器时先询问
+confirm_docker_restart() {
+  local running answer
+
+  running=$(docker ps -q 2>/dev/null | wc -l | tr -d ' ')
+  if [[ "${running:-0}" -eq 0 ]]; then
+    return 0
+  fi
+  echo "⚠️ 启用 Docker 的 IPv6 需要重启 Docker，正在运行的 $running 个容器会一起重启。"
+  read -r -p "现在修改并重启 Docker 吗？选 N 也能继续安装 (y/N): " answer || answer=""
+  [[ "$answer" == "y" || "$answer" == "Y" ]]
+}
+
 # 配置 Docker 启用 IPv6
 configure_docker_ipv6() {
   echo "🔧 配置 Docker IPv6 支持..."
@@ -211,6 +224,8 @@ configure_docker_ipv6() {
     # 检查是否已经配置了 IPv6
     if grep -q '"ipv6"' "$DOCKER_CONFIG"; then
       echo "✅ Docker 已配置 IPv6 支持"
+    elif ! confirm_docker_restart; then
+      echo "⏭️ 没有改动 Docker 配置"
     else
       echo "📝 更新 Docker 配置以启用 IPv6..."
       # 备份原配置
@@ -234,6 +249,8 @@ configure_docker_ipv6() {
       fi
       sleep 5
     fi
+  elif ! confirm_docker_restart; then
+    echo "⏭️ 没有改动 Docker 配置"
   else
     # 创建新的配置文件
     echo "📝 创建 Docker 配置文件..."
@@ -303,6 +320,16 @@ get_env_var() {
   fi
 
   grep -m1 "^${key}=" "$file" | cut -d= -f2-
+}
+
+# .env 里的端口可以带监听地址，例如 127.0.0.1:6366、[::1]:6366
+is_published_port() {
+  local port="${1##*:}" address="${1%:*}"
+
+  if [[ "$1" == *:* && ! "$address" =~ ^([0-9]{1,3}(\.[0-9]{1,3}){3}|\[[0-9a-fA-F:]+\])$ ]]; then
+    return 1
+  fi
+  [[ "$port" =~ ^[0-9]{1,5}$ && "$port" -ge 1 && "$port" -le 65535 ]]
 }
 
 get_current_db_type() {
@@ -456,11 +483,11 @@ validate_panel_update_environment() {
 
   backend_port=$(get_env_var "BACKEND_PORT" || true)
   frontend_port=$(get_env_var "FRONTEND_PORT" || true)
-  if [[ ! "$backend_port" =~ ^[0-9]+$ || "$backend_port" -lt 1 || "$backend_port" -gt 65535 ]]; then
+  if ! is_published_port "$backend_port"; then
     echo "❌ BACKEND_PORT 不是有效端口：$backend_port"
     return 1
   fi
-  if [[ ! "$frontend_port" =~ ^[0-9]+$ || "$frontend_port" -lt 1 || "$frontend_port" -gt 65535 ]]; then
+  if ! is_published_port "$frontend_port"; then
     echo "❌ FRONTEND_PORT 不是有效端口：$frontend_port"
     return 1
   fi
@@ -1044,7 +1071,11 @@ main() {
   # 显示交互式菜单
   while true; do
     show_menu
-    read -p "请输入选项 (1-5): " choice
+    if ! read -r -p "请输入选项 (1-5): " choice; then
+      echo ""
+      echo "❌ 没有可以输入的终端，请在交互式终端里运行"
+      exit 1
+    fi
 
     case $choice in
       1)

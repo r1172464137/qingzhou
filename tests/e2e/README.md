@@ -62,7 +62,7 @@ python with_server.py -- pytest -m "e2e" -v
 
 ### Manual Server Management
 
-If servers are already running:
+If servers are already running (the backend needs `QINGZHOU_PLAIN_API=1`, because the API tests call `/api/v1` directly):
 
 ```bash
 # Set environment variables
