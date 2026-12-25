@@ -1,7 +1,7 @@
 package nftables
 
 import (
-	"encoding/json"
+	"regexp"
 	"strconv"
 	"strings"
 )
@@ -48,84 +48,19 @@ func ParseCounterComment(comment string) (CounterSample, bool) {
 	}, true
 }
 
-func ParseCounterSamples(raw []byte) ([]CounterSample, error) {
-	var doc nftListTable
-	if err := json.Unmarshal(raw, &doc); err != nil {
-		return nil, err
-	}
+// countedRule finds the rules that only count in nft's listing of the table.
+var countedRule = regexp.MustCompile(`counter packets (\d+) bytes (\d+) comment "([^"]*)"`)
 
-	samples := make([]CounterSample, 0)
-	for _, item := range doc.Nftables {
-		ruleRaw, ok := item["rule"]
+func ParseCounterSamples(listing []byte) []CounterSample {
+	var samples []CounterSample
+	for _, match := range countedRule.FindAllSubmatch(listing, -1) {
+		sample, ok := ParseCounterComment(string(match[3]))
 		if !ok {
 			continue
 		}
-		var rule nftCounterRule
-		if err := json.Unmarshal(ruleRaw, &rule); err != nil {
-			return nil, err
-		}
-		if rule.Table != "qingzhou" || rule.Chain != "forward" {
-			continue
-		}
-
-		sample, ok, err := parseCounterRule(rule)
-		if err != nil {
-			return nil, err
-		}
-		if !ok {
-			continue
-		}
+		sample.Packets, _ = strconv.ParseUint(string(match[1]), 10, 64)
+		sample.Bytes, _ = strconv.ParseUint(string(match[2]), 10, 64)
 		samples = append(samples, sample)
 	}
-	return samples, nil
-}
-
-type nftListTable struct {
-	Nftables []map[string]json.RawMessage `json:"nftables"`
-}
-
-type nftCounterRule struct {
-	Table   string                       `json:"table"`
-	Chain   string                       `json:"chain"`
-	Comment string                       `json:"comment"`
-	Expr    []map[string]json.RawMessage `json:"expr"`
-}
-
-type nftCounter struct {
-	Bytes   uint64 `json:"bytes"`
-	Packets uint64 `json:"packets"`
-}
-
-func parseCounterRule(rule nftCounterRule) (CounterSample, bool, error) {
-	var (
-		counter    nftCounter
-		hasCounter bool
-		comment    = rule.Comment
-	)
-
-	for _, expr := range rule.Expr {
-		if rawCounter, ok := expr["counter"]; ok {
-			if err := json.Unmarshal(rawCounter, &counter); err != nil {
-				return CounterSample{}, false, err
-			}
-			hasCounter = true
-			continue
-		}
-		if rawComment, ok := expr["comment"]; ok && strings.TrimSpace(comment) == "" {
-			if err := json.Unmarshal(rawComment, &comment); err != nil {
-				return CounterSample{}, false, err
-			}
-		}
-	}
-	if !hasCounter {
-		return CounterSample{}, false, nil
-	}
-
-	sample, ok := ParseCounterComment(comment)
-	if !ok {
-		return CounterSample{}, false, nil
-	}
-	sample.Bytes = counter.Bytes
-	sample.Packets = counter.Packets
-	return sample, true, nil
+	return samples
 }

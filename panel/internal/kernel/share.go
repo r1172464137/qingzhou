@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -35,6 +36,11 @@ type Endpoint struct {
 	// REALITY, so Mihomo may offer it. Mihomo requires server support, so
 	// it is only set for panel-built inbounds on a new enough Xray.
 	PostQuantumReality bool
+	// Unlisted keeps a node out of the groups of a profile.
+	Unlisted bool
+	// Notice marks a placeholder that only shows its name (see
+	// sub_notice.go).
+	Notice bool
 }
 
 // hopRange is the port-hopping range clients may use for this endpoint.
@@ -57,6 +63,13 @@ const (
 
 func (e Endpoint) selfSigned() bool {
 	return e.Inbound.Security.Type == SecurityTLS && e.Inbound.Security.CertMode == CertModeSelf
+}
+
+// selfSignedPin is the SHA-256 share links name the self-signed certificate
+// by: Xray clients check it, they can no longer skip the verification.
+func (e Endpoint) selfSignedPin() string {
+	pin, _ := certSHA256(e.Inbound.Security.CertPEM)
+	return pin
 }
 
 func hostPort(host string, port int) string {
@@ -111,7 +124,7 @@ func ShareURI(e Endpoint) (string, bool) {
 				v["alpn"] = strings.Join(in.Security.ALPN, ",")
 			}
 			if e.selfSigned() {
-				v["allowInsecure"] = "1"
+				v["allowInsecure"], v["pcs"] = "1", e.selfSignedPin()
 			}
 		}
 		b, _ := json.Marshal(v)
@@ -134,6 +147,7 @@ func ShareURI(e Endpoint) (string, bool) {
 		q.Set("sni", in.Security.SNI)
 		if e.selfSigned() {
 			q.Set("insecure", "1")
+			q.Set("pinSHA256", e.selfSignedPin())
 		}
 		if lo, hi := e.hopRange(); lo > 0 {
 			q.Set("mport", fmt.Sprintf("%d-%d", lo, hi)) // v2rayN / NekoBox convention
@@ -249,6 +263,7 @@ func addSecurityQuery(q url.Values, e Endpoint) {
 		}
 		if e.selfSigned() {
 			q.Set("allowInsecure", "1")
+			q.Set("pcs", e.selfSignedPin())
 		}
 	}
 }
@@ -355,14 +370,6 @@ func ClashProxy(e Endpoint) (yamlNode, bool) {
 	return p, true
 }
 
-// SingboxOutbounds renders the sing-box client outbounds (1.11+ schema) for
-// an endpoint. The first one carries the endpoint's tag; ShadowTLS adds a
-// second outbound the first detours through. Snell is left out: only
-// sing-box 1.14+ has it (see singboxOutbounds).
-func SingboxOutbounds(e Endpoint) ([]map[string]interface{}, bool) {
-	return singboxOutbounds(e, false)
-}
-
 // singboxOutbounds is SingboxOutbounds; snell includes built Snell inbounds
 // for sing-box 1.14+.
 func singboxOutbounds(e Endpoint, snell bool) ([]map[string]interface{}, bool) {
@@ -401,6 +408,10 @@ func singboxOutbounds(e Endpoint, snell bool) ([]map[string]interface{}, bool) {
 	return []map[string]interface{}{o}, true
 }
 
+// singboxVMessCipher stands in for "auto": over TLS sing-box reads that as
+// "zero", no encryption of its own, and Xray drops such connections.
+const singboxVMessCipher = "aes-128-gcm"
+
 func singboxOutbound(e Endpoint) (map[string]interface{}, bool) {
 	in := e.Inbound
 	if in.Transport.Type == TransportXHTTP {
@@ -424,7 +435,7 @@ func singboxOutbound(e Endpoint) (map[string]interface{}, bool) {
 	case ProtocolVMess:
 		o["type"] = "vmess"
 		o["uuid"] = in.Settings.UUID
-		o["security"] = "auto"
+		o["security"] = singboxVMessCipher
 	case ProtocolTrojan:
 		o["type"] = "trojan"
 		o["password"] = in.Settings.Password
@@ -536,7 +547,7 @@ func SurgeLine(e Endpoint) (string, bool) {
 	if in.Security.Type == SecurityReality || in.Transport.Type == TransportGRPC || in.Transport.Type == TransportXHTTP {
 		return "", false
 	}
-	name := strings.NewReplacer(",", " ", "=", " ", "\n", " ").Replace(e.Name)
+	name := lineName(e.Name)
 	host := strings.Trim(e.Host, "[]")
 	parts := []string{}
 	shadowTLS := func() []string {
@@ -611,9 +622,9 @@ func SurgeLine(e Endpoint) (string, bool) {
 
 var singboxUAVersion = regexp.MustCompile(`sing-box[ /]v?(\d+)\.(\d+)`)
 
-// SingboxClientHasSnell reports whether a client UA names sing-box 1.14 or
-// later, e.g. "SFA (sing-box 1.14.3; language zh_CN)".
-func SingboxClientHasSnell(ua string) bool {
+// SingboxClient114 reports whether a client UA names sing-box 1.14 or later,
+// e.g. "SFA (sing-box 1.14.3; language zh_CN)".
+func SingboxClient114(ua string) bool {
 	m := singboxUAVersion.FindStringSubmatch(strings.ToLower(ua))
 	if m == nil {
 		return false
@@ -655,9 +666,22 @@ func Subscription(format string, endpoints []Endpoint, opts SubOptions) (string,
 			opts.Templates = mergeTemplates(opts.Templates, TemplateStash, tpl)
 		}
 	}
+	nodes := ApplySubOptions(endpoints, opts)
+	if write := nodeNames[format]; write != nil {
+		for i := range nodes {
+			nodes[i].Name = write(nodes[i].Name)
+		}
+	}
+	usable := len(nodes) > 0
+	if text := unusableNotice(format, nodes, opts); text != "" {
+		usable = false
+		opts.Notices = append(slices.Clone(opts.Notices), text)
+	}
+	notices := noticeEndpoints(opts.Notices)
 	if slot := templateFor(format); slot != "" && strings.TrimSpace(opts.Templates[slot]) != "" {
 		tpl, kind := opts.Templates[slot], TemplateKindOf(slot)
-		endpoints = uniqueNamesExcept(withNotices(ApplySubOptions(endpoints, opts), opts), templateGroupNames(kind, tpl))
+		// Notices last: a group that takes every node must not start with one.
+		endpoints = uniqueNamesExcept(append(nodes, notices...), templateGroupNames(kind, tpl))
 		body, err := templateProfile(slot, tpl, endpoints, opts)
 		if err != nil {
 			return "", "", fmt.Errorf("订阅模板出错：%v", err)
@@ -666,8 +690,12 @@ func Subscription(format string, endpoints []Endpoint, opts SubOptions) (string,
 			TemplateSingbox: "application/json; charset=utf-8", TemplateSurge: "text/plain; charset=utf-8"}[kind]
 		return body, contentType, nil
 	}
-	endpoints = uniqueNames(withNotices(ApplySubOptions(endpoints, opts), opts), opts.Rules)
-	groups := opts.RegionGroups || opts.Rules
+	if !usable && (format == FormatClash || format == FormatStash || format == FormatSingbox) {
+		// Their rules need a node: it loads the rule sets, without which
+		// sing-box does not start, and resolves the names.
+		opts.Rules = false
+	}
+	endpoints = uniqueNames(append(notices, nodes...), opts.Rules)
 	switch format {
 	case FormatBase64:
 		lines := make([]string, 0, len(endpoints))
@@ -678,9 +706,9 @@ func Subscription(format string, endpoints []Endpoint, opts SubOptions) (string,
 		}
 		return base64.StdEncoding.EncodeToString([]byte(strings.Join(lines, "\n"))), "text/plain; charset=utf-8", nil
 	case FormatClash:
-		return clashProfile(endpoints, groups, opts, false), "text/yaml; charset=utf-8", nil
+		return clashProfile(endpoints, opts, false), "text/yaml; charset=utf-8", nil
 	case FormatStash:
-		return clashProfile(endpoints, groups, opts, true), "text/yaml; charset=utf-8", nil
+		return clashProfile(endpoints, opts, true), "text/yaml; charset=utf-8", nil
 	case FormatShadowrocket:
 		if opts.Rules {
 			return shadowrocketConfig(endpoints, opts), "text/yaml; charset=utf-8", nil
@@ -697,71 +725,69 @@ func Subscription(format string, endpoints []Endpoint, opts SubOptions) (string,
 		}
 		return qxList(endpoints), "text/plain; charset=utf-8", nil
 	case FormatSingbox:
-		body, err := singboxProfile(endpoints, groups, opts)
+		body, err := singboxProfile(endpoints, opts)
 		return body, "application/json; charset=utf-8", err
 	case FormatSurge:
-		lines := []string{"[Proxy]"}
-		names := []string{}
-		var rendered []Endpoint
-		var proxyLines []string
-		for _, e := range endpoints {
-			if line, ok := SurgeLine(e); ok {
-				proxyLines = append(proxyLines, line)
-				e.Name = strings.SplitN(line, " = ", 2)[0]
-				rendered = append(rendered, e)
-			}
-		}
-		landing, relay, chain := chainGroups(rendered)
-		for i, line := range proxyLines {
-			if chain && rendered[i].ChainRole == ChainRoleLanding {
-				line += ", underlying-proxy=" + ChainRelayGroup
-			}
-			lines = append(lines, line)
-			if listed(rendered[i], chain, opts) {
-				names = append(names, rendered[i].Name)
-			}
-		}
-		lines = append(lines, "", "[Proxy Group]")
-		var regionLines []string
-		var regionNames []string
-		choices := names
-		if groups {
-			for _, g := range regionGroups(names) {
-				regionNames = append(regionNames, g.name)
-				regionLines = append(regionLines, g.name+" = url-test, "+strings.Join(g.members, ", ")+
-					", url=http://www.gstatic.com/generate_204, interval=300")
-			}
-			choices = append(regionNames, names...)
-		}
-		if chain {
-			choices = append([]string{ChainLandingGroup}, choices...)
-		}
-		if len(choices) > 0 {
-			lines = append(lines, "节点选择 = select, "+strings.Join(choices, ", "))
-		} else {
-			lines = append(lines, "节点选择 = select, DIRECT")
-		}
-		if chain {
-			lines = append(lines, ChainLandingGroup+" = select, "+strings.Join(landing, ", "),
-				ChainRelayGroup+" = select, "+strings.Join(relay, ", "))
-		}
-		rules := []string{"GEOIP,LAN,DIRECT", "FINAL,节点选择"}
-		if opts.Rules {
-			for _, g := range rulePolicyGroups(opts, regionNames) {
-				lines = append(lines, g.name+" = select, "+strings.Join(g.members, ", "))
-			}
-			rules = surgeRules(opts)
-		}
-		lines = append(lines, regionLines...)
-		lines = append(append(append(lines, "", "[Rule]"), rules...), "")
-		return strings.Join(lines, "\n"), "text/plain; charset=utf-8", nil
+		return surgeProfile(endpoints, opts), "text/plain; charset=utf-8", nil
 	}
 	return "", "", fmt.Errorf("不支持的订阅格式 %s", format)
 }
 
+// nodeNames are the formats that cannot hold every node name, with how they
+// write one. That comes before names are made unique: two may only differ in
+// what gets lost.
+var nodeNames = map[string]func(string) string{FormatSurge: lineName, FormatLoon: lineName, FormatQX: qxName}
+
+func surgeProfile(endpoints []Endpoint, opts SubOptions) string {
+	var rendered []Endpoint
+	var proxies []string
+	for _, e := range endpoints {
+		if line, ok := SurgeLine(e); ok {
+			rendered = append(rendered, e)
+			proxies = append(proxies, line)
+		}
+	}
+	_, _, chain := chainGroups(rendered)
+	lines := []string{"[Proxy]"}
+	for i, line := range proxies {
+		if chain && rendered[i].ChainRole == ChainRoleLanding {
+			line += ", underlying-proxy=" + ChainRelayGroup
+		}
+		lines = append(lines, line)
+	}
+	lines = append(lines, "", "[Proxy Group]")
+	for _, g := range clientGroups(rendered, opts) {
+		members := strings.Join(g.members, ", ")
+		if g.auto {
+			lines = append(lines, g.name+" = url-test, "+members+", url="+testURL+", interval=300")
+		} else {
+			lines = append(lines, g.name+" = select, "+members)
+		}
+	}
+	rules := []string{"GEOIP,LAN,DIRECT", "FINAL,节点选择"}
+	if opts.Rules {
+		rules = surgeRules(opts)
+	}
+	lines = append(append(append(lines, "", "[Rule]"), rules...), "")
+	return strings.Join(lines, "\n")
+}
+
+// yamlGroups writes groups for the clients that read Mihomo's format.
+func yamlGroups(groups []clientGroup, url string, interval int) []interface{} {
+	out := make([]interface{}, len(groups))
+	for i, g := range groups {
+		node := yamlNode{{"name", g.name}, {"type", "select"}}
+		if g.auto {
+			node = yamlNode{{"name", g.name}, {"type", "url-test"}, {"url", url}, {"interval", interval}}
+		}
+		out[i] = append(node, yamlField{"proxies", g.members})
+	}
+	return out
+}
+
 // stash writes rule sets as YAML and leaves out the Mihomo-only DNS and
 // sniffer settings.
-func clashProfile(endpoints []Endpoint, withRegions bool, opts SubOptions, stash bool) string {
+func clashProfile(endpoints []Endpoint, opts SubOptions, stash bool) string {
 	var rendered []Endpoint
 	var nodes []yamlNode
 	for _, e := range endpoints {
@@ -770,64 +796,17 @@ func clashProfile(endpoints []Endpoint, withRegions bool, opts SubOptions, stash
 			nodes = append(nodes, p)
 		}
 	}
-	landing, relay, chain := chainGroups(rendered)
+	_, _, chain := chainGroups(rendered)
 	proxies := []interface{}{}
-	names := []interface{}{}
-	var plain []string
-	for i, e := range rendered {
-		p := nodes[i]
-		if chain && e.ChainRole == ChainRoleLanding {
+	for i, p := range nodes {
+		if chain && rendered[i].ChainRole == ChainRoleLanding {
 			p = append(p, yamlField{"dialer-proxy", ChainRelayGroup})
 		}
 		proxies = append(proxies, p)
-		if listed(e, chain, opts) {
-			names = append(names, e.Name)
-			plain = append(plain, e.Name)
-		}
-	}
-	var chainNodes []interface{}
-	if chain {
-		chainNodes = []interface{}{
-			yamlNode{{"name", ChainLandingGroup}, {"type", "select"}, {"proxies", toInterfaces(landing)}},
-			yamlNode{{"name", ChainRelayGroup}, {"type", "select"}, {"proxies", toInterfaces(relay)}},
-		}
-	}
-	selectList := append([]interface{}{"自动选择"}, names...)
-	autoList := names
-	var regionNodes []interface{}
-	var regionNames []interface{}
-	var regionList []string
-	if withRegions {
-		for _, g := range regionGroups(plain) {
-			regionNames = append(regionNames, g.name)
-			regionList = append(regionList, g.name)
-			members := make([]interface{}, len(g.members))
-			for i, m := range g.members {
-				members[i] = m
-			}
-			regionNodes = append(regionNodes, yamlNode{{"name", g.name}, {"type", "url-test"},
-				{"url", "https://www.gstatic.com/generate_204"}, {"interval", 300}, {"proxies", members}})
-		}
-		selectList = append(append([]interface{}{"自动选择"}, regionNames...), names...)
-	}
-	if chain {
-		selectList = append([]interface{}{ChainLandingGroup}, selectList...)
-	}
-	if len(names) == 0 {
-		selectList = []interface{}{"DIRECT"}
-		autoList = []interface{}{"DIRECT"}
-	}
-	groups := []interface{}{
-		yamlNode{{"name", "节点选择"}, {"type", "select"}, {"proxies", selectList}},
-		yamlNode{{"name", "自动选择"}, {"type", "url-test"}, {"url", "https://www.gstatic.com/generate_204"},
-			{"interval", 300}, {"proxies", autoList}},
 	}
 	rules := []interface{}{"GEOIP,LAN,DIRECT,no-resolve", "MATCH,节点选择"}
 	var providers yamlNode
 	if opts.Rules {
-		for _, g := range rulePolicyGroups(opts, regionList) {
-			groups = append(groups, yamlNode{{"name", g.name}, {"type", "select"}, {"proxies", g.members}})
-		}
 		providers, rules = clashRules(opts, stash)
 	}
 	profile := yamlNode{
@@ -841,7 +820,7 @@ func clashProfile(endpoints []Endpoint, withRegions bool, opts SubOptions, stash
 	}
 	profile = append(profile,
 		yamlField{"proxies", proxies},
-		yamlField{"proxy-groups", append(groups, append(chainNodes, regionNodes...)...)})
+		yamlField{"proxy-groups", yamlGroups(clientGroups(rendered, opts), "https://www.gstatic.com/generate_204", 300)})
 	if opts.Rules {
 		profile = append(profile, yamlField{"rule-providers", providers})
 	}
@@ -849,20 +828,31 @@ func clashProfile(endpoints []Endpoint, withRegions bool, opts SubOptions, stash
 	return marshalYAML(profile)
 }
 
-func singboxProfile(endpoints []Endpoint, withRegions bool, opts SubOptions) (string, error) {
+func singboxProfile(endpoints []Endpoint, opts SubOptions) (string, error) {
 	var rendered []Endpoint
 	var obsList [][]map[string]interface{}
 	for _, e := range endpoints {
-		if obs, ok := singboxOutbounds(e, opts.SingboxSnell); ok {
+		if obs, ok := singboxOutbounds(e, opts.Singbox114); ok {
 			rendered = append(rendered, e)
 			obsList = append(obsList, obs)
 		}
 	}
-	landing, relay, chain := chainGroups(rendered)
-	outbounds := []interface{}{}
-	var wgEndpoints []interface{}
-	names := []interface{}{}
-	var plain []string
+	var outbounds, wgEndpoints []interface{}
+	for _, g := range clientGroups(rendered, opts) {
+		if g.members[0] == "REJECT" {
+			continue // sing-box rejects ads in the route instead
+		}
+		members := make([]string, len(g.members))
+		for i, m := range g.members {
+			members[i] = ruleTarget(m, "direct")
+		}
+		o := map[string]interface{}{"type": "selector", "tag": g.name, "outbounds": members}
+		if g.auto {
+			o["type"], o["url"], o["interval"] = "urltest", "https://www.gstatic.com/generate_204", "5m"
+		}
+		outbounds = append(outbounds, o)
+	}
+	_, _, chain := chainGroups(rendered)
 	for i, e := range rendered {
 		for _, o := range obsList[i] {
 			// The outbound that opens the connection dials through the relay
@@ -878,57 +868,34 @@ func singboxProfile(endpoints []Endpoint, withRegions bool, opts SubOptions) (st
 			}
 			outbounds = append(outbounds, o)
 		}
-		if listed(e, chain, opts) {
-			names = append(names, e.Name)
-			plain = append(plain, e.Name)
-		}
 	}
-	var chainOutbounds []interface{}
-	if chain {
-		chainOutbounds = []interface{}{
-			map[string]interface{}{"type": "selector", "tag": ChainLandingGroup, "outbounds": landing},
-			map[string]interface{}{"type": "selector", "tag": ChainRelayGroup, "outbounds": relay},
-		}
-	}
-	selectList := append([]interface{}{"自动选择"}, names...)
-	autoList := names
-	var regionOutbounds []interface{}
-	var regionNames []interface{}
-	var regionList []string
-	if withRegions {
-		for _, g := range regionGroups(plain) {
-			regionNames = append(regionNames, g.name)
-			regionList = append(regionList, g.name)
-			regionOutbounds = append(regionOutbounds, map[string]interface{}{"type": "urltest", "tag": g.name,
-				"outbounds": g.members, "url": "https://www.gstatic.com/generate_204", "interval": "5m"})
-		}
-		selectList = append(append([]interface{}{"自动选择"}, regionNames...), names...)
-	}
-	if chain {
-		selectList = append([]interface{}{ChainLandingGroup}, selectList...)
-	}
-	if len(names) == 0 {
-		selectList = []interface{}{"direct"}
-		autoList = []interface{}{"direct"}
-	}
-	groups := []interface{}{
-		map[string]interface{}{"type": "selector", "tag": "节点选择", "outbounds": selectList},
-		map[string]interface{}{"type": "urltest", "tag": "自动选择", "outbounds": autoList,
-			"url": "https://www.gstatic.com/generate_204", "interval": "5m"},
-	}
+	outbounds = append(outbounds, map[string]interface{}{"type": "direct", "tag": "direct"})
+	var cfg map[string]interface{}
 	if opts.Rules {
-		for _, g := range rulePolicyGroups(opts, regionList) {
-			if g.members[0] == "REJECT" {
-				continue // sing-box rejects ads in the route instead
-			}
-			members := make([]string, len(g.members))
-			for i, m := range g.members {
-				members[i] = ruleTarget(m, "direct")
-			}
-			groups = append(groups, map[string]interface{}{"type": "selector", "tag": g.name, "outbounds": members})
-		}
+		rules, sets, dns := singboxRules(opts)
+		cfg = singboxClient(outbounds, rules, sets, dns, ruleFinalGroup)
+	} else {
+		private := map[string]interface{}{"ip_is_private": true, "outbound": "direct"}
+		cfg = singboxClient(outbounds, []interface{}{private}, nil, nil, "节点选择")
 	}
-	groups = append(groups, append(chainOutbounds, regionOutbounds...)...)
+	if len(wgEndpoints) > 0 {
+		cfg["endpoints"] = wgEndpoints
+	}
+	return marshalSingbox(cfg, opts.Singbox114)
+}
+
+// singboxClient is a client profile around its outbounds and route rules; the
+// rule sets and DNS settings that go with them are nil when there are none.
+// The TUN takes the traffic of the whole device: phones have no other way in.
+func singboxClient(outbounds, rules, sets []interface{}, dns map[string]interface{}, final string) map[string]interface{} {
+	route := map[string]interface{}{
+		"auto_detect_interface": true,
+		"final":                 final,
+		"rules": append([]interface{}{
+			map[string]interface{}{"action": "sniff"},
+			map[string]interface{}{"protocol": "dns", "action": "hijack-dns"},
+		}, rules...),
+	}
 	cfg := map[string]interface{}{
 		"log": map[string]interface{}{"level": "warn"},
 		"inbounds": []interface{}{
@@ -936,34 +903,27 @@ func singboxProfile(endpoints []Endpoint, withRegions bool, opts SubOptions) (st
 				"auto_route": true, "strict_route": true},
 			map[string]interface{}{"type": "mixed", "tag": "mixed-in", "listen": "127.0.0.1", "listen_port": 2080},
 		},
-		"outbounds": append(append(groups, outbounds...), map[string]interface{}{"type": "direct", "tag": "direct"}),
-		"route": map[string]interface{}{
-			"auto_detect_interface": true,
-			"final":                 "节点选择",
-			"rules": []interface{}{
-				map[string]interface{}{"action": "sniff"},
-				map[string]interface{}{"protocol": "dns", "action": "hijack-dns"},
-				map[string]interface{}{"ip_is_private": true, "outbound": "direct"},
-			},
-		},
+		"outbounds": outbounds,
+		"route":     route,
 	}
-	if opts.Rules {
-		rules, sets, dns := singboxRules(opts)
-		route := cfg["route"].(map[string]interface{})
-		route["rules"] = append(route["rules"].([]interface{})[:2], rules...)
-		route["rule_set"] = sets
-		route["final"] = ruleFinalGroup
-		route["default_domain_resolver"] = "dns-local"
-		cfg["dns"] = dns
+	if dns != nil {
+		cfg["dns"], route["rule_set"], route["default_domain_resolver"] = dns, sets, "dns-local"
 	}
-	if len(wgEndpoints) > 0 {
-		cfg["endpoints"] = wgEndpoints
+	return cfg
+}
+
+// marshalSingbox writes a client profile. The panel's rule sets are downloaded
+// through 节点选择 by download_detour, which sing-box 1.16 removes; 1.14 and
+// later get the http_client that replaces it.
+func marshalSingbox(cfg map[string]interface{}, v114 bool) (string, error) {
+	route, _ := cfg["route"].(map[string]interface{})
+	for _, s := range asSlice(route["rule_set"]) {
+		if set, _ := s.(map[string]interface{}); v114 && set["download_detour"] == "节点选择" {
+			delete(set, "download_detour")
+			set["http_client"] = map[string]interface{}{"detour": "节点选择"}
+		}
 	}
-	b, err := json.MarshalIndent(cfg, "", "  ")
-	if err != nil {
-		return "", err
-	}
-	return string(b) + "\n", nil
+	return marshalConfig(cfg)
 }
 
 // uniqueNames suffixes duplicate endpoint names; Clash proxy names and

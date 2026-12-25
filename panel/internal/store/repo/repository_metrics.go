@@ -3,7 +3,6 @@ package repo
 import (
 	"errors"
 	"fmt"
-	"sort"
 	"time"
 
 	"gorm.io/gorm"
@@ -275,7 +274,7 @@ func (r *Repository) CreateServiceMonitor(m *model.ServiceMonitor) error {
 	if r == nil || r.db == nil {
 		return nil
 	}
-	return r.db.Create(m).Error
+	return createWithFlag(r.db, m, "enabled", m.Enabled)
 }
 
 func (r *Repository) UpdateServiceMonitor(m *model.ServiceMonitor) error {
@@ -343,58 +342,18 @@ func (r *Repository) GetServiceMonitorResultsByTimeRange(monitorID int64, startM
 	return results, err
 }
 
-// GetLatestServiceMonitorResults returns the newest result per monitor_id.
-// This is intended for list rendering (avoid N+1 queries).
+// GetLatestServiceMonitorResults returns the newest result of each monitor. The
+// scheduler asks every second, so each one is looked up in the index instead
+// of ranking the whole table.
 func (r *Repository) GetLatestServiceMonitorResults() ([]model.ServiceMonitorResult, error) {
 	if r == nil || r.db == nil {
 		return nil, nil
 	}
-
+	newest := r.db.Model(&model.ServiceMonitor{}).
+		Select("(SELECT id FROM service_monitor_result WHERE monitor_id = service_monitor.id ORDER BY timestamp DESC LIMIT 1)")
 	var results []model.ServiceMonitorResult
-
-	// Prefer a window-function query (works on modern SQLite + Postgres).
-	q1 := `
-		SELECT id, monitor_id, node_id, timestamp, success, latency_ms, status_code, error_message
-		FROM (
-			SELECT *, ROW_NUMBER() OVER (PARTITION BY monitor_id ORDER BY timestamp DESC, id DESC) AS rn
-			FROM service_monitor_result
-		) t
-		WHERE rn = 1
-		ORDER BY monitor_id ASC
-	`
-	if err := r.db.Raw(q1).Scan(&results).Error; err == nil {
-		return results, nil
-	}
-
-	// Fallback: just return newest rows (best-effort). This avoids hard failure on older SQLite builds.
-	// Note: This may not include all monitors if the table is extremely large and skewed.
-	results = nil
-	q2 := `
-		SELECT id, monitor_id, node_id, timestamp, success, latency_ms, status_code, error_message
-		FROM service_monitor_result
-		ORDER BY timestamp DESC, id DESC
-		LIMIT 5000
-	`
-	err := r.db.Raw(q2).Scan(&results).Error
-	if err != nil {
-		return nil, err
-	}
-
-	seen := make(map[int64]struct{}, len(results))
-	out := make([]model.ServiceMonitorResult, 0, len(results))
-	for _, row := range results {
-		if row.MonitorID <= 0 {
-			continue
-		}
-		if _, ok := seen[row.MonitorID]; ok {
-			continue
-		}
-		seen[row.MonitorID] = struct{}{}
-		out = append(out, row)
-	}
-	// Keep response stable for the frontend.
-	sort.Slice(out, func(i, j int) bool { return out[i].MonitorID < out[j].MonitorID })
-	return out, nil
+	err := r.db.Where("id IN (?)", newest).Order("monitor_id ASC").Find(&results).Error
+	return results, err
 }
 
 func (r *Repository) PruneServiceMonitorResults(olderThanMs int64) error {

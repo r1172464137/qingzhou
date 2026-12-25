@@ -15,7 +15,7 @@ func (r *Repository) InsertTunnelQuality(q *model.TunnelQuality) error {
 	if q == nil || q.TunnelID <= 0 {
 		return nil
 	}
-	return r.db.Create(q).Error
+	return createWithFlag(r.db, q, "success", q.Success)
 }
 
 // GetTunnelQualityHistory returns quality probe results for a tunnel

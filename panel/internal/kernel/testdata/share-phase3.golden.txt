@@ -1,4 +1,4 @@
-hysteria2://hy2-secret@203.0.113.10:443/?insecure=1&sni=www.bing.com#hysteria2
+hysteria2://hy2-secret@203.0.113.10:443/?insecure=1&pinSHA256=ccf72380a62a235fbf5474c2a85f6f68d0a1398f2dada1b19df37e10d4aea723&sni=www.bing.com#hysteria2
 tuic://0b6e4c38-8f0e-4a3e-9d2d-7a1c2b3c4d5e:tuic-secret@203.0.113.10:8443?allow_insecure=1&alpn=h3&congestion_control=bbr&sni=www.bing.com&udp_relay_mode=native#tuic
 anytls://anytls-secret@203.0.113.10:9443/?allowInsecure=1&insecure=1&sni=www.bing.com#anytls
 ss://2022-blake3-aes-128-gcm:AAAAAAAAAAAAAAAAAAAAAA%3D%3D@203.0.113.10:10443?plugin=shadow-tls%3Bhost%3Dwww.microsoft.com%3Bpassword%3Dstls-secret-123%3Bversion%3D3#shadowsocks
@@ -225,7 +225,8 @@ shadowsocks = ss, 203.0.113.10, 10443, encrypt-method=2022-blake3-aes-128-gcm, p
 snell = snell, 203.0.113.10, 6160, psk=psk-cccccccc, version=5, reuse=true, tfo=true, shadow-tls-password=stls-pass-2, shadow-tls-sni=www.microsoft.com, shadow-tls-version=3
 
 [Proxy Group]
-节点选择 = select, hysteria2, tuic, anytls, shadowsocks, snell
+节点选择 = select, 自动选择, hysteria2, tuic, anytls, shadowsocks, snell
+自动选择 = url-test, hysteria2, tuic, anytls, shadowsocks, snell, url=http://www.gstatic.com/generate_204, interval=300
 
 [Rule]
 GEOIP,LAN,DIRECT

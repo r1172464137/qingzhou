@@ -1,6 +1,8 @@
 package kernel
 
 import (
+	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -98,7 +100,7 @@ func TestSplitXray(t *testing.T) {
 	got := strings.Join(ruleTargets(rules, "outboundTag"), ",")
 	want := strings.Join([]string{
 		// netflix + cn → unlock node: domains, then China IPs; users first.
-		"via-1-s1-u7(u)", "via-1-s1", "via-1-s1-u7(u)", "via-1-s1",
+		"via-1-t9-u7(u)", "via-1-t9", "via-1-t9-u7(u)", "via-1-t9",
 		// ads (domains) and BT (protocol) → block.
 		"block(u)", "block", "block(u)", "block",
 		// custom domain / IP → direct, users through their counted outbound.
@@ -124,7 +126,7 @@ func TestSplitXray(t *testing.T) {
 	if d := rules[9].(map[string]interface{})["domain"].([]interface{}); d[0] != "domain:example.com" {
 		t.Fatalf("custom domain: %v", rules[9])
 	}
-	if ob := outboundByTag(cfg, "via-1-s1-u7"); ob == nil || ob["protocol"] != "shadowsocks" {
+	if ob := outboundByTag(cfg, "via-1-t9-u7"); ob == nil || ob["protocol"] != "shadowsocks" {
 		t.Fatalf("split outbound: %v", ob)
 	}
 }
@@ -142,7 +144,7 @@ func TestSplitSingboxWithChain(t *testing.T) {
 	got := strings.Join(ruleTargets(rules, "outbound"), ",")
 	want := strings.Join([]string{
 		"sniff",
-		"via-1-s1-u7(u)", "via-1-s1", // rule sets (netflix + cn)
+		"via-1-t9-u7(u)", "via-1-t9", // rule sets (netflix + cn)
 		"reject(u)", "reject", // ads rule set
 		"reject(u)", "reject", // bt
 		"qingzhou-u7(u)", "direct", "qingzhou-u7(u)", "direct", // custom domain, IP
@@ -224,6 +226,29 @@ func TestSplitTargetDraft(t *testing.T) {
 	}
 }
 
+// The kernel drops the connections through an exit whose name changes, so a
+// member's exits keep theirs whoever else comes or goes.
+func TestMemberExitNamesDoNotDependOnOthers(t *testing.T) {
+	exit := &Endpoint{Host: "203.0.113.9", Port: 443, Inbound: Inbound{ID: 9, Protocol: ProtocolShadowsocks, Settings: Settings{Method: "aes-128-gcm", Password: "x"}}}
+	render := func(ids ...int64) string {
+		in := Inbound{ID: 1, Protocol: ProtocolVLESS, Port: 443, Transport: Transport{Type: TransportTCP}, Security: Security{Type: SecurityNone}, Settings: Settings{UUID: "11111111-1111-4111-8111-111111111111"}}
+		for _, id := range ids {
+			in.Users = append(in.Users, User{ID: id, UUID: fmt.Sprintf("11111111-1111-4111-8111-%012d", id)})
+			in.Split = append(in.Split, MemberRules(id, []SplitRule{{Domains: []string{"a.org"}, Action: SplitBlock}, {Domains: []string{"b.org"}, Action: SplitProxy, OutboundID: 9, Via: exit}}, nil)...)
+		}
+		out, err := Render(TypeXray, []Inbound{in})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out.Files[0].Content
+	}
+	for _, cfg := range []string{render(3, 5, 7), render(7)} {
+		if !strings.Contains(cfg, `"via-1-t9-u7"`) {
+			t.Fatal(cfg)
+		}
+	}
+}
+
 func TestSplitLimitsAndTrial(t *testing.T) {
 	for _, bad := range []SplitRule{
 		{AllTargets: true, Ports: "1-99,100-65535"},
@@ -248,6 +273,18 @@ func TestSplitLimitsAndTrial(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+	// Everything that comes in through an entry may have a way out of its own.
+	entry := SplitRule{AllTargets: true, InboundScope: ScopeSelected, InboundIDs: []int64{5}, Action: SplitProxy, OutboundID: 9}
+	perEntry, err := NormalizeSplitRules([]SplitRule{{Domains: []string{"a.org"}, Action: SplitBlock}, entry})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for inbound, want := range map[int64]int{5: 2, 6: 0} {
+		hits, err := TrySplit(perEntry, SplitTrial{MemberID: 2, InboundID: inbound, Target: "b.org", Network: "tcp", Port: 443})
+		if err != nil || len(hits) != 1 || hits[0].Position != want {
+			t.Fatalf("entry %d: %+v %v", inbound, hits, err)
+		}
 	}
 	trial := SplitTrial{MemberID: 2, InboundID: 5, Target: "a.example.org", Network: "tcp", Port: 8080}
 	hits, err := TrySplit(rules, trial)
@@ -299,9 +336,9 @@ func TestSharedMemberExitKeepsInboundIPPolicy(t *testing.T) {
 			ins = append(ins, in)
 		}
 		cfg := renderJSON(t, kind, ins)
-		assertPreferredDialer(t, kind, outboundByTag(cfg, "via-1-s1-u7"), OutboundPreferIPv4, true)
-		assertPreferredDialer(t, kind, outboundByTag(cfg, "via-2-s1-u7"), OutboundPreferIPv6, true)
-		if outboundByTag(cfg, "via-3-s1-u7") != nil || outboundByTag(cfg, "via-1-s2-u7") != nil {
+		assertPreferredDialer(t, kind, outboundByTag(cfg, "via-1-t9-u7"), OutboundPreferIPv4, true)
+		assertPreferredDialer(t, kind, outboundByTag(cfg, "via-2-t9-u7"), OutboundPreferIPv6, true)
+		if raw, _ := json.Marshal(cfg["outbounds"]); strings.Contains(string(raw), `"tag":"via-3-`) || strings.Contains(string(raw), `"tag":"via-1-s`) {
 			t.Fatal("duplicate exit", kind)
 		}
 	}

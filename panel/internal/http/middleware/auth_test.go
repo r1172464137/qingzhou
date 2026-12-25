@@ -3,8 +3,10 @@ package middleware
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -273,5 +275,36 @@ func TestJWTRejectsNonAdminToken(t *testing.T) {
 func TestShouldSkipBypassesLoginMethods(t *testing.T) {
 	if !shouldSkip("/api/v1/user/login/methods") {
 		t.Fatal("the login page reads the login methods before anyone logs in")
+	}
+}
+
+func TestStrangersCannotSendLargeBodies(t *testing.T) {
+	var read int64
+	var err error
+	wrapped := JWT(AuthOptions{JWTSecret: "s"})(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		read, err = io.Copy(io.Discard, r.Body)
+	}))
+	send := func(path, token string, size int) {
+		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(strings.Repeat("x", size)))
+		req.Header.Set("Authorization", token)
+		read, err = 0, nil
+		wrapped.ServeHTTP(httptest.NewRecorder(), req)
+	}
+	for _, path := range []string{"/api/v1/user/login", "/api/v1/captcha/verify", "/api/v1/open_api/sub_store", "/api/v1/config/get"} {
+		if send(path, "", 1<<20); read != maxStrangersBody || err == nil {
+			t.Errorf("%s: read %d bytes, %v", path, read, err)
+		}
+		if send(path, "", 1000); read != 1000 || err != nil {
+			t.Errorf("%s: read %d of 1000 bytes, %v", path, read, err)
+		}
+	}
+	token, tokenErr := auth.GenerateToken(1, "admin_user", 0, "s")
+	if tokenErr != nil {
+		t.Fatal(tokenErr)
+	}
+	for _, path := range []string{"/api/v1/backup/import", "/flow/upload/v2", "/api/v1/federation/runtime/command"} {
+		if send(path, token, 1<<20); read != 1<<20 || err != nil {
+			t.Errorf("%s: read %d bytes, %v", path, read, err)
+		}
 	}
 }

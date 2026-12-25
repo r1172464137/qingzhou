@@ -10,18 +10,6 @@ import (
 
 // ─── Node Queries ────────────────────────────────────────────────────
 
-func (r *Repository) NodeExistsBySecret(secret string) (bool, error) {
-	if r == nil || r.db == nil {
-		return false, errors.New("repository not initialized")
-	}
-	var count int64
-	err := r.db.Model(&model.Node{}).Where("secret = ?", secret).Count(&count).Error
-	if err != nil {
-		return false, err
-	}
-	return count > 0, nil
-}
-
 func (r *Repository) GetNodeBySecret(secret string) (*model.Node, error) {
 	if r == nil || r.db == nil {
 		return nil, errors.New("repository not initialized")
@@ -63,6 +51,14 @@ func (r *Repository) UpdateNodeOnline(nodeID int64, status int, version string, 
 		"status": status, "version": version, "http": httpVal, "tls": tlsVal,
 		"socks": socksVal, "updated_time": unixMilliNow(),
 	}).Error
+}
+
+// SetNodePreviousVersion notes which agent an upgrade replaced.
+func (r *Repository) SetNodePreviousVersion(nodeID int64, version string) error {
+	if r == nil || r.db == nil {
+		return errors.New("repository not initialized")
+	}
+	return r.db.Model(&model.Node{}).Where("id = ?", nodeID).Update("previous_version", version).Error
 }
 
 func (r *Repository) UpdateNodeStatus(nodeID int64, status int) error {
@@ -138,6 +134,7 @@ func (r *Repository) ListNodes() ([]map[string]interface{}, error) {
 			"hostArch":                n.HostArch,
 			"hostCpuName":             n.HostCPUName,
 			"hostVirtualization":      n.HostVirtualization,
+			"previousVersion":         n.PreviousVersion,
 		})
 	}
 	return items, nil

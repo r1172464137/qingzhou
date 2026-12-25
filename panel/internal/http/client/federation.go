@@ -1,8 +1,9 @@
 package client
 
 import (
+	"bytes"
 	"encoding/json"
-	"fmt"
+	"errors"
 	"io"
 	"net/http"
 	"strings"
@@ -25,6 +26,17 @@ type RemoteNodeInfo struct {
 	ExpiryTime     int64  `json:"expiryTime"`
 	PortRangeStart int    `json:"portRangeStart"`
 	PortRangeEnd   int    `json:"portRangeEnd"`
+	StoppedTime    int64  `json:"stoppedTime"` // 0 from older panels
+	// Services is what each has carried so far, from older panels empty.
+	Services []SharedService `json:"services"`
+}
+
+// SharedService is a service of the asking panel, under the name it gave it.
+type SharedService struct {
+	Name  string `json:"name"`
+	Since int64  `json:"since"` // the totals began at zero then
+	In    int64  `json:"in"`
+	Out   int64  `json:"out"`
 }
 
 type RemoteTunnelResponse struct {
@@ -107,250 +119,54 @@ func NewFederationClientWithTimeout(timeout time.Duration) *FederationClient {
 }
 
 func (c *FederationClient) Connect(url, token, localDomain string) (*RemoteNodeInfo, error) {
-	url = strings.TrimSuffix(url, "/")
-	req, err := http.NewRequest("POST", url+"/api/v1/federation/connect", nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Authorization", "Bearer "+token)
-	if localDomain != "" {
-		req.Header.Set("X-Panel-Domain", localDomain)
-	}
-	req.Header.Set("Content-Type", "application/json")
-
-	resp, err := c.client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != 200 {
-		body, _ := io.ReadAll(resp.Body)
-		return nil, fmt.Errorf("remote error %d: %s", resp.StatusCode, string(body))
-	}
-
-	var res struct {
-		Code int            `json:"code"`
-		Msg  string         `json:"msg"`
-		Data RemoteNodeInfo `json:"data"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&res); err != nil {
-		return nil, err
-	}
-	if res.Code != 0 {
-		return nil, fmt.Errorf("remote api error: %s", res.Msg)
-	}
-
-	return &res.Data, nil
+	return ask[RemoteNodeInfo](c, url, "connect", token, localDomain, nil)
 }
 
 func (c *FederationClient) CreateTunnel(url, token, localDomain, protocol string, remotePort int, target string) (*RemoteTunnelResponse, error) {
-	url = strings.TrimSuffix(url, "/")
-	payload := map[string]interface{}{
+	return ask[RemoteTunnelResponse](c, url, "tunnel/create", token, localDomain, map[string]interface{}{
 		"protocol":   protocol,
 		"remotePort": remotePort,
 		"target":     target,
-	}
-	bodyBytes, _ := json.Marshal(payload)
-	req, err := http.NewRequest("POST", url+"/api/v1/federation/tunnel/create", strings.NewReader(string(bodyBytes)))
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Authorization", "Bearer "+token)
-	if localDomain != "" {
-		req.Header.Set("X-Panel-Domain", localDomain)
-	}
-	req.Header.Set("Content-Type", "application/json")
-
-	resp, err := c.client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != 200 {
-		body, _ := io.ReadAll(resp.Body)
-		return nil, fmt.Errorf("remote error %d: %s", resp.StatusCode, string(body))
-	}
-
-	var res struct {
-		Code int                  `json:"code"`
-		Msg  string               `json:"msg"`
-		Data RemoteTunnelResponse `json:"data"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&res); err != nil {
-		return nil, err
-	}
-	if res.Code != 0 {
-		return nil, fmt.Errorf("remote api error: %s", res.Msg)
-	}
-
-	return &res.Data, nil
+	})
 }
 
 func (c *FederationClient) ReservePort(url, token, localDomain string, reqData RuntimeReservePortRequest) (*RuntimeReservePortResponse, error) {
-	url = strings.TrimSuffix(url, "/")
-	bodyBytes, _ := json.Marshal(reqData)
-	req, err := http.NewRequest("POST", url+"/api/v1/federation/runtime/reserve-port", strings.NewReader(string(bodyBytes)))
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Authorization", "Bearer "+token)
-	if localDomain != "" {
-		req.Header.Set("X-Panel-Domain", localDomain)
-	}
-	req.Header.Set("Content-Type", "application/json")
-
-	resp, err := c.client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != 200 {
-		body, _ := io.ReadAll(resp.Body)
-		return nil, fmt.Errorf("remote error %d: %s", resp.StatusCode, string(body))
-	}
-
-	var res struct {
-		Code int                        `json:"code"`
-		Msg  string                     `json:"msg"`
-		Data RuntimeReservePortResponse `json:"data"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&res); err != nil {
-		return nil, err
-	}
-	if res.Code != 0 {
-		return nil, fmt.Errorf("remote api error: %s", res.Msg)
-	}
-
-	return &res.Data, nil
+	return ask[RuntimeReservePortResponse](c, url, "runtime/reserve-port", token, localDomain, reqData)
 }
 
 func (c *FederationClient) ApplyRole(url, token, localDomain string, reqData RuntimeApplyRoleRequest) (*RuntimeApplyRoleResponse, error) {
-	url = strings.TrimSuffix(url, "/")
-	bodyBytes, _ := json.Marshal(reqData)
-	req, err := http.NewRequest("POST", url+"/api/v1/federation/runtime/apply-role", strings.NewReader(string(bodyBytes)))
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Authorization", "Bearer "+token)
-	if localDomain != "" {
-		req.Header.Set("X-Panel-Domain", localDomain)
-	}
-	req.Header.Set("Content-Type", "application/json")
-
-	resp, err := c.client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != 200 {
-		body, _ := io.ReadAll(resp.Body)
-		return nil, fmt.Errorf("remote error %d: %s", resp.StatusCode, string(body))
-	}
-
-	var res struct {
-		Code int                      `json:"code"`
-		Msg  string                   `json:"msg"`
-		Data RuntimeApplyRoleResponse `json:"data"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&res); err != nil {
-		return nil, err
-	}
-	if res.Code != 0 {
-		return nil, fmt.Errorf("remote api error: %s", res.Msg)
-	}
-
-	return &res.Data, nil
+	return ask[RuntimeApplyRoleResponse](c, url, "runtime/apply-role", token, localDomain, reqData)
 }
 
 func (c *FederationClient) ReleaseRole(url, token, localDomain string, reqData RuntimeReleaseRoleRequest) error {
-	url = strings.TrimSuffix(url, "/")
-	bodyBytes, _ := json.Marshal(reqData)
-	req, err := http.NewRequest("POST", url+"/api/v1/federation/runtime/release-role", strings.NewReader(string(bodyBytes)))
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Authorization", "Bearer "+token)
-	if localDomain != "" {
-		req.Header.Set("X-Panel-Domain", localDomain)
-	}
-	req.Header.Set("Content-Type", "application/json")
-
-	resp, err := c.client.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != 200 {
-		body, _ := io.ReadAll(resp.Body)
-		return fmt.Errorf("remote error %d: %s", resp.StatusCode, string(body))
-	}
-
-	var res struct {
-		Code int    `json:"code"`
-		Msg  string `json:"msg"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&res); err != nil {
-		return err
-	}
-	if res.Code != 0 {
-		return fmt.Errorf("remote api error: %s", res.Msg)
-	}
-
-	return nil
+	_, err := ask[json.RawMessage](c, url, "runtime/release-role", token, localDomain, reqData)
+	return err
 }
 
 func (c *FederationClient) Diagnose(url, token, localDomain string, reqData RuntimeDiagnoseRequest) (map[string]interface{}, error) {
-	url = strings.TrimSuffix(url, "/")
-	bodyBytes, _ := json.Marshal(reqData)
-	req, err := http.NewRequest("POST", url+"/api/v1/federation/runtime/diagnose", strings.NewReader(string(bodyBytes)))
+	result, err := ask[map[string]interface{}](c, url, "runtime/diagnose", token, localDomain, reqData)
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Authorization", "Bearer "+token)
-	if localDomain != "" {
-		req.Header.Set("X-Panel-Domain", localDomain)
+	if *result == nil {
+		return nil, errors.New("对方面板没有返回诊断结果，请稍后再试")
 	}
-	req.Header.Set("Content-Type", "application/json")
-
-	resp, err := c.client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != 200 {
-		body, _ := io.ReadAll(resp.Body)
-		return nil, fmt.Errorf("remote error %d: %s", resp.StatusCode, string(body))
-	}
-
-	var res struct {
-		Code int                    `json:"code"`
-		Msg  string                 `json:"msg"`
-		Data map[string]interface{} `json:"data"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&res); err != nil {
-		return nil, err
-	}
-	if res.Code != 0 {
-		return nil, fmt.Errorf("remote api error: %s", res.Msg)
-	}
-
-	if res.Data == nil {
-		return nil, fmt.Errorf("remote api error: empty diagnosis payload")
-	}
-
-	return res.Data, nil
+	return *result, nil
 }
 
 func (c *FederationClient) Command(url, token, localDomain string, reqData RuntimeNodeCommandRequest) (*RuntimeNodeCommandResponse, error) {
-	url = strings.TrimSuffix(url, "/")
-	bodyBytes, _ := json.Marshal(reqData)
-	req, err := http.NewRequest("POST", url+"/api/v1/federation/runtime/command", strings.NewReader(string(bodyBytes)))
+	return ask[RuntimeNodeCommandResponse](c, url, "runtime/command", token, localDomain, reqData)
+}
+
+// ask sends a request to another panel and returns the data of its answer.
+func ask[T any](c *FederationClient, url, path, token, localDomain string, request interface{}) (*T, error) {
+	var body bytes.Buffer
+	if request != nil {
+		if err := json.NewEncoder(&body).Encode(request); err != nil {
+			return nil, err
+		}
+	}
+	req, err := http.NewRequest(http.MethodPost, strings.TrimSuffix(url, "/")+"/api/v1/federation/"+path, &body)
 	if err != nil {
 		return nil, err
 	}
@@ -362,26 +178,33 @@ func (c *FederationClient) Command(url, token, localDomain string, reqData Runti
 
 	resp, err := c.client.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, unreachable(err)
 	}
 	defer resp.Body.Close()
-
-	if resp.StatusCode != 200 {
-		body, _ := io.ReadAll(resp.Body)
-		return nil, fmt.Errorf("remote error %d: %s", resp.StatusCode, string(body))
+	answer, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, unreachable(err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, notPanel(resp.StatusCode)
 	}
 
 	var res struct {
-		Code int                        `json:"code"`
-		Msg  string                     `json:"msg"`
-		Data RuntimeNodeCommandResponse `json:"data"`
+		Code int             `json:"code"`
+		Msg  string          `json:"msg"`
+		Data json.RawMessage `json:"data"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&res); err != nil {
-		return nil, err
+	if err := json.Unmarshal(answer, &res); err != nil {
+		return nil, notPanel(resp.StatusCode)
 	}
 	if res.Code != 0 {
-		return nil, fmt.Errorf("remote api error: %s", res.Msg)
+		refusal := &Refusal{Msg: res.Msg}
+		_ = json.Unmarshal(res.Data, refusal) // older panels give no reason
+		return nil, refusal
 	}
-
-	return &res.Data, nil
+	data := new(T)
+	if len(res.Data) > 0 && json.Unmarshal(res.Data, data) != nil {
+		return nil, notPanel(resp.StatusCode)
+	}
+	return data, nil
 }

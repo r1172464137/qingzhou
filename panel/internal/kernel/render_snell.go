@@ -30,11 +30,11 @@ func renderSnell(inbounds []Inbound) (Rendered, error) {
 		}
 		name := fmt.Sprintf("snell-%d", in.ID)
 		listen := net.JoinHostPort(in.Listen, strconv.Itoa(in.Port))
+		// Whether destinations may be IPv6, also behind the loopback address.
 		ipv6 := net.ParseIP(in.Listen).To4() == nil
 		front := in.Security.Type == SecurityShadowTLS
 		if front {
 			listen = net.JoinHostPort("127.0.0.1", strconv.Itoa(in.Settings.BackendPort))
-			ipv6 = false
 		}
 
 		var conf strings.Builder

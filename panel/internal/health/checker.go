@@ -221,13 +221,15 @@ func (c *Checker) runChecks(ctx context.Context) {
 
 					// Always update in-memory cache for real-time reads
 					c.mu.Lock()
+					before := c.latestResults[m.ID]
 					c.latestResults[m.ID] = result
 					c.lastRun[m.ID] = result.Timestamp
 					delete(c.inFlight, m.ID)
 
-					// Only write to DB every 30s per monitor
+					// Only write to DB every 30s per monitor, and when it goes
+					// down or comes back: an outage may be shorter than that.
 					lastWrite := c.lastDBWrite[m.ID]
-					writeToDB := ts-lastWrite >= reportIntervalMs
+					writeToDB := ts-lastWrite >= reportIntervalMs || before != nil && before.Success != result.Success
 					if writeToDB {
 						c.lastDBWrite[m.ID] = ts
 					}

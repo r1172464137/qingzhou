@@ -55,17 +55,20 @@ type RenderOptions struct {
 	// SingboxPreferGoDNS bypasses systemd-resolved DBus in local DNS
 	// resolvers; supported by sing-box 1.13+.
 	SingboxPreferGoDNS bool
+	// XrayNestedOutbounds writes chained outbounds in the old "vnext" /
+	// "servers" form, for Xray before 25.10.15.
+	XrayNestedOutbounds bool
+	// XrayPlainExits lets VLESS and Trojan exits go without encryption over
+	// the internet, which Xray refuses since 26.7.11.
+	XrayPlainExits bool
+	// XrayResolvesFirst: freedom looks a name up itself and picks one address,
+	// before the socket options get to race both families (26.5.3 to 26.9.8).
+	XrayResolvesFirst bool
 	// NoUserMarks: the server may not set socket marks (no CAP_NET_ADMIN,
 	// e.g. LXC/OpenVZ containers), where every marked dial fails with
 	// "operation not permitted". Users then share the default outbounds and
 	// their traffic is not counted per user (which needs nftables anyway).
 	NoUserMarks bool
-}
-
-// Render produces the kernel configuration for the given enabled inbounds.
-// Inbounds must already be normalized.
-func Render(kernelType string, inbounds []Inbound) (Rendered, error) {
-	return RenderWith(kernelType, inbounds, RenderOptions{})
 }
 
 // RenderWith is Render with panel settings.
@@ -87,7 +90,7 @@ func RenderWith(kernelType string, inbounds []Inbound, opts RenderOptions) (Rend
 	var out Rendered
 	switch kernelType {
 	case TypeXray:
-		content, err := renderXray(sorted)
+		content, err := renderXray(sorted, opts)
 		if err != nil {
 			return Rendered{}, err
 		}

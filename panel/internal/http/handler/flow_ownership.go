@@ -59,12 +59,20 @@ func (h *Handler) buildNodeFlowUploadBatch(nodeID int64, items []flowItem, metas
 	}
 	localItems := make([]flowItem, 0, len(items))
 	sharedUsage := make(map[int64]int64)
+	services := make(map[sharedServiceKey]flowItem)
+	countService := func(shareID int64, service string, item flowItem) {
+		key := sharedServiceKey{shareID, service}
+		total := services[key]
+		total.D, total.U = total.D+item.D, total.U+item.U
+		services[key] = total
+	}
 	for _, item := range items {
 		name := strings.TrimSpace(item.N)
 		if strings.HasPrefix(name, "peer-share-") {
-			shareID, _, ok := parsePeerShareServiceName(name)
+			shareID, original, ok := parsePeerShareServiceName(name)
 			if ok && resourceOwners[name] == shareID && item.U >= 0 && item.D >= 0 {
 				sharedUsage[shareID] += item.U + item.D
+				countService(shareID, original, item)
 			}
 			// Unknown or confirmed-deleted scoped names must never become local IDs.
 			continue
@@ -82,6 +90,7 @@ func (h *Handler) buildNodeFlowUploadBatch(nodeID int64, items []flowItem, metas
 			if len(owners) == 1 && item.U >= 0 && item.D >= 0 {
 				for shareID := range owners {
 					sharedUsage[shareID] += item.U + item.D
+					countService(shareID, name, item)
 				}
 			}
 			continue
@@ -96,23 +105,6 @@ func (h *Handler) buildNodeFlowUploadBatch(nodeID int64, items []flowItem, metas
 		localItems = append(localItems, item)
 	}
 	batch := h.buildFlowUploadBatch(localItems, metas)
-	batch.peerShareUsage = sharedUsage
+	batch.peerShareUsage, batch.peerShareServices = sharedUsage, services
 	return batch
-}
-
-func (h *Handler) addPeerShareFlow(nodeID, shareID, delta int64) {
-	if nodeID <= 0 || shareID <= 0 || delta <= 0 {
-		return
-	}
-	share, err := h.repo.GetPeerShare(shareID)
-	if err != nil || share == nil || share.NodeID != nodeID {
-		return
-	}
-	if err := h.repo.AddPeerShareCurrentFlow(shareID, delta); err != nil {
-		return
-	}
-	share, err = h.repo.GetPeerShare(shareID)
-	if err == nil && isPeerShareFlowExceeded(share) {
-		h.enforcePeerShareFlowLimit(shareID)
-	}
 }

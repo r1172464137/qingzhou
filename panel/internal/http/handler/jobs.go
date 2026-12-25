@@ -25,7 +25,7 @@ func (h *Handler) StartBackgroundJobs() {
 	h.jobsCancel = cancel
 	h.jobsCtx = ctx
 	h.jobsStarted = true
-	h.jobsWG.Add(14)
+	h.jobsWG.Add(16)
 	h.jobsMu.Unlock()
 
 	go h.runDailyMaintenanceLoop(ctx)
@@ -36,16 +36,53 @@ func (h *Handler) StartBackgroundJobs() {
 	go h.runNftablesTrafficCollectLoop(ctx)
 	go h.runFederationCleanupRetryLoop(ctx)
 	go h.runKernelStatusLoop(ctx)
+	go h.runRealmTargetLoop(ctx)
 	go h.runReachProbeLoop(ctx)
 	go h.runNotifyLoop(ctx)
 	go h.runSubscriptionLoop(ctx)
 	go h.runRemoteSourceLoop(ctx)
 	go h.runGistBackupLoop(ctx)
 	go h.runNodeUptimeLoop(ctx)
+	go h.markLostServers(ctx)
 	go func() {
 		defer h.jobsWG.Done()
 		h.runNodeReconnectProbes(ctx, queue, 5*time.Second)
 	}()
+}
+
+// agentReconnectGrace is how long agents get to come back after the panel
+// started.
+var agentReconnectGrace = 90 * time.Second
+
+// markLostServers corrects the servers whose agent did not come back after a
+// restart of the panel: the database still has them online from before.
+func (h *Handler) markLostServers(ctx context.Context) {
+	defer h.jobsWG.Done()
+	select {
+	case <-ctx.Done():
+		return
+	case <-time.After(agentReconnectGrace):
+	}
+	nodes, err := h.repo.ListNodes()
+	if err != nil {
+		log.Printf("lost servers: %v", err)
+		return
+	}
+	for _, n := range nodes {
+		// Other panels report their own servers, and nftables ones need no agent.
+		if n["status"] != 1 || n["isRemote"] == 1 || isNftablesForwardMode(asString(n["forwardMode"])) {
+			continue
+		}
+		id := n["id"].(int64)
+		online, err := h.wsServer.SyncStatus(id)
+		if err != nil {
+			log.Printf("lost servers: %v", err)
+		} else if !online {
+			// The connection that would raise the alarm ended with the old
+			// process.
+			h.notifyNodeOffline(id)
+		}
+	}
 }
 
 func (h *Handler) runFederationCleanupRetryLoop(ctx context.Context) {
@@ -61,7 +98,9 @@ func (h *Handler) runFederationCleanupRetryLoop(ctx context.Context) {
 		if err := h.retryPendingFederationRuntimeCleanup(); err != nil {
 			log.Printf("federation cleanup remains pending: %v", err)
 		}
+		h.stopUnusableShares(time.Now())
 		h.retryPendingPeerShareOperations()
+		h.followSharedServers()
 		select {
 		case <-ctx.Done():
 			return
@@ -165,19 +204,19 @@ func (h *Handler) runNftablesStartupReconcile(ctx context.Context) {
 	if h == nil || h.repo == nil {
 		return
 	}
-	nodes, err := h.repo.ListNftablesNodesForCollection()
+	nodeIDs, err := h.repo.ListNftablesNodeIDs()
 	if err != nil {
 		log.Printf("nftables startup reconcile failed op=list_nodes err=%v", err)
 		return
 	}
-	for _, node := range nodes {
+	for _, nodeID := range nodeIDs {
 		select {
 		case <-ctx.Done():
 			return
 		default:
 		}
-		if err := h.syncNftablesNode(node.NodeID); err != nil {
-			log.Printf("nftables startup reconcile failed node_id=%d err=%v", node.NodeID, err)
+		if err := h.syncNftablesNode(nodeID); err != nil {
+			log.Printf("nftables startup reconcile failed node_id=%d err=%v", nodeID, err)
 		}
 	}
 }
@@ -200,14 +239,6 @@ func (h *Handler) runDailyMaintenanceLoop(ctx context.Context) {
 		case <-ticker.C:
 		}
 	}
-}
-
-func durationUntilNextDailyMaintenance(now time.Time) time.Duration {
-	next := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 5, 0, now.Location())
-	if !next.After(now) {
-		next = next.Add(24 * time.Hour)
-	}
-	return next.Sub(now)
 }
 
 func (h *Handler) runResetAndExpiryJob(now time.Time) {

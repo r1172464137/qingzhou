@@ -380,33 +380,31 @@ func buildSingboxTemplate(b TemplateBuilder) string {
 		outbounds = append(outbounds, map[string]interface{}{"type": "selector", "tag": g.Name, "outbounds": members})
 	}
 	outbounds = append(outbounds, map[string]interface{}{"type": "direct", "tag": "direct"})
-	sets, rules := []interface{}{}, []interface{}{map[string]interface{}{"action": "sniff"}}
-	seen, categories := map[string]bool{}, builderCategories()
-	addSet := func(kind, dir, name string) string {
-		tag := ruleSetTag(kind, name)
-		if !seen[tag] {
-			seen[tag] = true
-			sets = append(sets, map[string]interface{}{"type": "remote", "tag": tag, "format": "binary",
-				"url": metaRuleURL("sing", dir, name, ".srs"), "download_detour": builderMain, "update_interval": "1d"})
+	// Names are resolved where their traffic leaves: by the device's own
+	// resolver for what goes out directly, through the nodes for the rest.
+	resolver := func(target string) string {
+		if target == "DIRECT" {
+			return "dns-local"
 		}
-		return tag
+		return "dns-remote"
 	}
+	sets, categories := newSingboxSets(), builderCategories()
+	rules, dnsRules := []interface{}{}, []interface{}{}
 	for _, r := range b.Rules {
-		r = builderRoutedRule(r, targets)
 		v := map[string]interface{}{}
+		lookup := map[string]interface{}{"server": resolver(r.Target)}
 		if r.Type == "category" {
-			tags := []string{}
 			s := categories[r.Value].set
-			for _, n := range s.sites {
-				tags = append(tags, addSet("site", "geosite", n))
-			}
-			for _, n := range s.ips {
-				tags = append(tags, addSet("ip", "geoip", n))
-			}
-			v["rule_set"] = tags
+			v["rule_set"] = append(sets.sites(s), sets.ips(s)...)
+			lookup["rule_set"] = sets.sites(s)
 		} else {
 			v[r.Type] = []string{r.Value}
+			lookup[r.Type] = []string{r.Value}
 		}
+		if r.Type != "ip_cidr" {
+			dnsRules = append(dnsRules, lookup)
+		}
+		r = builderRoutedRule(r, targets)
 		if r.Target == "REJECT" {
 			v["action"] = "reject"
 		} else {
@@ -414,14 +412,13 @@ func buildSingboxTemplate(b TemplateBuilder) string {
 		}
 		rules = append(rules, v)
 	}
-	profile := map[string]interface{}{
-		"log":          map[string]interface{}{"level": "warn"},
-		"dns":          map[string]interface{}{"servers": []interface{}{map[string]interface{}{"type": "local", "tag": "dns-local"}}, "final": "dns-local"},
-		"inbounds":     []interface{}{map[string]interface{}{"type": "mixed", "tag": "mixed-in", "listen": "127.0.0.1", "listen_port": 2080}},
-		"outbounds":    outbounds,
-		"route":        map[string]interface{}{"rules": rules, "rule_set": sets, "final": ruleTarget(builderFinal(b, targets), "direct"), "auto_detect_interface": true, "default_domain_resolver": "dns-local"},
-		"experimental": map[string]interface{}{"cache_file": map[string]interface{}{"enabled": true}},
+	dns := map[string]interface{}{
+		"servers": []interface{}{singboxRemoteDNS(), map[string]interface{}{"type": "local", "tag": "dns-local"}},
+		"rules":   dnsRules,
+		"final":   resolver(b.Final),
 	}
+	profile := singboxClient(outbounds, rules, sets.list, dns, ruleTarget(builderFinal(b, targets), "direct"))
+	profile["experimental"] = map[string]interface{}{"cache_file": map[string]interface{}{"enabled": true}}
 	text, _ := json.MarshalIndent(profile, "", "  ")
 	return string(text) + "\n"
 }

@@ -52,6 +52,12 @@ func (r *Repository) exportAll() (*model.BackupData, error) {
 		return nil, fmt.Errorf("export nodes failed: %w", err)
 	}
 	backup.Nodes = nodes
+	if err := r.db.Order("id").Find(&backup.ServiceMonitors).Error; err != nil {
+		return nil, fmt.Errorf("export service monitors failed: %w", err)
+	}
+	if backup.PeerShares, err = r.exportPeerShares(); err != nil {
+		return nil, fmt.Errorf("export peer shares failed: %w", err)
+	}
 
 	tunnels, err := r.exportTunnels()
 	if err != nil {
@@ -137,6 +143,12 @@ func (r *Repository) exportPartial(types []string) (*model.BackupData, error) {
 			return nil, fmt.Errorf("export nodes failed: %w", err)
 		}
 		backup.Nodes = v
+		if err := r.db.Order("id").Find(&backup.ServiceMonitors).Error; err != nil {
+			return nil, fmt.Errorf("export service monitors failed: %w", err)
+		}
+		if backup.PeerShares, err = r.exportPeerShares(); err != nil {
+			return nil, fmt.Errorf("export peer shares failed: %w", err)
+		}
 	}
 	if typeSet["tunnels"] {
 		v, err := r.exportTunnels()
@@ -233,7 +245,7 @@ func (r *Repository) exportUsers() ([]model.UserBackup, error) {
 			ID: u.ID, User: u.User, Pwd: u.Pwd, RoleID: u.RoleID,
 			ExpTime: u.ExpTime, Flow: u.Flow, FlowMiB: u.FlowMiB, InFlow: u.InFlow, OutFlow: u.OutFlow,
 			FlowResetTime: u.FlowResetTime, FlowResetAt: u.FlowResetAt, Num: u.Num,
-			CreatedTime: u.CreatedTime, Status: u.Status,
+			CreatedTime: u.CreatedTime, Status: u.Status, MaxConn: &u.MaxConn,
 		}
 		if quota := quotaMap[u.ID]; quota != nil {
 			b.DailyQuotaGB = quota.DailyLimitGB
@@ -263,7 +275,9 @@ func (r *Repository) exportNodes() ([]model.NodeBackup, error) {
 			CreatedTime: n.CreatedTime, Status: n.Status,
 			TCPListenAddr: n.TCPListenAddr, UDPListenAddr: n.UDPListenAddr,
 			Inx: n.Inx, IsRemote: n.IsRemote,
-			LatencyTargets: n.LatencyTargets,
+			ForwardMode:    defaultNodeForwardMode(n.ForwardMode),
+			ExtraIPs:       &n.ExtraIPs.String,
+			LatencyTargets: &n.LatencyTargets,
 			NotifyEvents:   &n.NotifyEvents,
 		}
 		if n.ExpiryTime.Valid {
@@ -298,6 +312,29 @@ func (r *Repository) exportNodes() ([]model.NodeBackup, error) {
 	return out, nil
 }
 
+func (r *Repository) exportPeerShares() ([]model.PeerShareBackup, error) {
+	var shares []model.PeerShare
+	if err := r.db.Order("id ASC").Find(&shares).Error; err != nil {
+		return nil, err
+	}
+	var lines []model.PeerShareRuntime
+	if err := r.db.Where("status = 1 AND role IN ?", []string{"middle", "exit"}).Find(&lines).Error; err != nil {
+		return nil, err
+	}
+	numbers := make(map[int64]map[string]int64)
+	for _, line := range lines {
+		if numbers[line.ShareID] == nil {
+			numbers[line.ShareID] = make(map[string]int64)
+		}
+		numbers[line.ShareID][strings.TrimPrefix(line.ResourceKey, sharedResourceKey(line.ShareID, ""))] = line.ID
+	}
+	out := make([]model.PeerShareBackup, 0, len(shares))
+	for _, s := range shares {
+		out = append(out, model.PeerShareBackup{PeerShare: s, Lines: numbers[s.ID]})
+	}
+	return out, nil
+}
+
 func (r *Repository) exportTunnels() ([]model.TunnelBackup, error) {
 	var tunnels []model.Tunnel
 	if err := r.db.Order("inx ASC, id ASC").Find(&tunnels).Error; err != nil {
@@ -311,7 +348,7 @@ func (r *Repository) exportTunnels() ([]model.TunnelBackup, error) {
 			CreatedTime: t.CreatedTime, UpdatedTime: t.UpdatedTime,
 			Status: t.Status, Inx: t.Inx, IPPreference: t.IPPreference,
 			ProbeTargetHost: t.ProbeTargetHost, ProbeTargetPort: t.ProbeTargetPort,
-			Engine: t.Engine,
+			Engine: t.Engine, EntryAddress: &t.EntryAddress,
 		}
 		if t.InIP.Valid {
 			b.InIP = t.InIP.String
@@ -348,6 +385,7 @@ func (r *Repository) exportChainTunnels(tunnelID int64) ([]model.ChainTunnelBack
 		if c.Protocol.Valid {
 			b.Protocol = c.Protocol.String
 		}
+		b.ConnectIP = &c.ConnectIP.String
 		out = append(out, b)
 	}
 	return out, nil
@@ -365,6 +403,7 @@ func (r *Repository) exportForwards() ([]model.ForwardBackup, error) {
 			TunnelID: f.TunnelID, RemoteAddr: f.RemoteAddr, Strategy: f.Strategy,
 			InFlow: f.InFlow, OutFlow: f.OutFlow, CreatedTime: f.CreatedTime,
 			UpdatedTime: f.UpdatedTime, Status: f.Status, Inx: f.Inx,
+			MaxConn:              &f.MaxConn,
 			IPMaxConn:            f.IPMaxConn,
 			ProxyProtocol:        f.ProxyProtocol,
 			ProxyProtocolReceive: f.ProxyProtocolReceive,
@@ -396,7 +435,7 @@ func (r *Repository) exportForwardPorts(forwardID int64) ([]model.ForwardPortBac
 	}
 	out := make([]model.ForwardPortBackup, 0, len(fps))
 	for _, fp := range fps {
-		out = append(out, model.ForwardPortBackup{NodeID: fp.NodeID, Port: fp.Port})
+		out = append(out, model.ForwardPortBackup{NodeID: fp.NodeID, Port: fp.Port, InIP: &fp.InIP.String})
 	}
 	return out, nil
 }
@@ -533,6 +572,12 @@ func (r *Repository) Import(backup *model.BackupData, types []string) (*model.Im
 				return fmt.Errorf("import nodes failed: %w", err)
 			}
 			result.NodesImported = count
+			if err := importServiceMonitors(tx, backup.ServiceMonitors, now); err != nil {
+				return fmt.Errorf("import service monitors failed: %w", err)
+			}
+			if err := importPeerShares(tx, backup.PeerShares, backup.ExportedAt, now); err != nil {
+				return fmt.Errorf("import peer shares failed: %w", err)
+			}
 		}
 		if typeSet["tunnels"] && len(backup.Tunnels) > 0 {
 			count, err := importTunnels(tx, backup.Tunnels, now)
@@ -590,7 +635,17 @@ func (r *Repository) Import(backup *model.BackupData, types []string) (*model.Im
 			}
 			result.ConfigsImported = count
 		}
+		if typeSet["users"] || typeSet["configs"] {
+			kept, err := (&Repository{db: tx}).keepPasswordLogin(now)
+			if err != nil {
+				return err
+			}
+			result.PasswordLoginKept = kept
+		}
 		if typeSet["inbounds"] && backup.Inbounds != nil {
+			if err := checkRestoredPorts(tx, backup.Inbounds.Inbounds); err != nil {
+				return err
+			}
 			count, err := importInbounds(tx, backup, now, result)
 			if err != nil {
 				return fmt.Errorf("import inbounds failed: %w", err)
@@ -706,6 +761,10 @@ func importUsers(tx *gorm.DB, users []model.UserBackup, now int64) (int, error) 
 		if u.RoleID == auth.RoleMember || u.RoleID == 0 {
 			columns = append(columns, "created_time")
 		}
+		if u.MaxConn != nil {
+			item.MaxConn = *u.MaxConn
+			columns = append(columns, "max_conn")
+		}
 		err = tx.Clauses(clause.OnConflict{
 			Columns:   []clause.Column{{Name: "id"}},
 			DoUpdates: clause.AssignmentColumns(columns),
@@ -782,41 +841,56 @@ func importNodes(tx *gorm.DB, nodes []model.NodeBackup, now int64) (int, error) 
 	count := 0
 	for _, n := range nodes {
 		item := model.Node{
-			ID:             n.ID,
-			Name:           n.Name,
-			Remark:         sql.NullString{String: n.Remark, Valid: n.Remark != ""},
-			ExpiryTime:     sql.NullInt64{Int64: n.ExpiryTime, Valid: n.ExpiryTime > 0},
-			RenewalCycle:   sql.NullString{String: n.RenewalCycle, Valid: n.RenewalCycle != ""},
-			Secret:         n.Secret,
-			ServerIP:       n.ServerIP,
-			ServerIPV4:     sql.NullString{String: n.ServerIPv4, Valid: true},
-			ServerIPV6:     sql.NullString{String: n.ServerIPv6, Valid: true},
-			Port:           n.Port,
-			InterfaceName:  sql.NullString{String: n.InterfaceName, Valid: true},
-			Version:        sql.NullString{String: n.Version, Valid: true},
-			HTTP:           n.HTTP,
-			TLS:            n.TLS,
-			Socks:          n.Socks,
-			CreatedTime:    n.CreatedTime,
-			UpdatedTime:    sql.NullInt64{Int64: now, Valid: true},
-			Status:         n.Status,
-			TCPListenAddr:  n.TCPListenAddr,
-			UDPListenAddr:  n.UDPListenAddr,
-			Inx:            n.Inx,
-			IsRemote:       n.IsRemote,
-			RemoteURL:      sql.NullString{String: n.RemoteURL, Valid: true},
-			RemoteToken:    sql.NullString{String: n.RemoteToken, Valid: true},
-			RemoteConfig:   sql.NullString{String: n.RemoteConfig, Valid: true},
-			LatencyTargets: n.LatencyTargets,
+			ID:            n.ID,
+			Name:          n.Name,
+			Remark:        sql.NullString{String: n.Remark, Valid: n.Remark != ""},
+			ExpiryTime:    sql.NullInt64{Int64: n.ExpiryTime, Valid: n.ExpiryTime > 0},
+			RenewalCycle:  sql.NullString{String: n.RenewalCycle, Valid: n.RenewalCycle != ""},
+			Secret:        n.Secret,
+			ServerIP:      n.ServerIP,
+			ServerIPV4:    sql.NullString{String: n.ServerIPv4, Valid: true},
+			ServerIPV6:    sql.NullString{String: n.ServerIPv6, Valid: true},
+			Port:          n.Port,
+			InterfaceName: sql.NullString{String: n.InterfaceName, Valid: true},
+			Version:       sql.NullString{String: n.Version, Valid: true},
+			HTTP:          n.HTTP,
+			TLS:           n.TLS,
+			Socks:         n.Socks,
+			CreatedTime:   n.CreatedTime,
+			UpdatedTime:   sql.NullInt64{Int64: now, Valid: true},
+			TCPListenAddr: n.TCPListenAddr,
+			UDPListenAddr: n.UDPListenAddr,
+			Inx:           n.Inx,
+			IsRemote:      n.IsRemote,
+			RemoteURL:     sql.NullString{String: n.RemoteURL, Valid: true},
+			RemoteToken:   sql.NullString{String: n.RemoteToken, Valid: true},
+			RemoteConfig:  sql.NullString{String: n.RemoteConfig, Valid: true},
+			ForwardMode:   defaultNodeForwardMode(n.ForwardMode),
 		}
 		columns := []string{
 			"name", "remark", "expiry_time", "renewal_cycle", "secret", "server_ip", "server_ip_v4", "server_ip_v6", "port", "interface_name", "version",
-			"http", "tls", "socks", "updated_time", "status", "tcp_listen_addr", "udp_listen_addr",
+			"http", "tls", "socks", "updated_time", "tcp_listen_addr", "udp_listen_addr",
 			"inx", "is_remote", "remote_url", "remote_token", "remote_config",
+		}
+		// Whether an agent is connected is not up to the backup: a server that
+		// is here keeps its status, a new one is offline until its agent comes
+		// or, in nftables mode, until it can be managed again. Shared servers
+		// have no agent here.
+		if item.IsRemote == 1 {
+			item.Status = n.Status
+			columns = append(columns, "status")
+		}
+		if n.ExtraIPs != nil {
+			item.ExtraIPs = sql.NullString{String: *n.ExtraIPs, Valid: *n.ExtraIPs != ""}
+			columns = append(columns, "extra_ips")
 		}
 		if n.NotifyEvents != nil {
 			item.NotifyEvents = *n.NotifyEvents
 			columns = append(columns, "notify_events")
+		}
+		if n.LatencyTargets != nil {
+			item.LatencyTargets = *n.LatencyTargets
+			columns = append(columns, "latency_targets")
 		}
 		err := tx.Clauses(clause.OnConflict{
 			Columns:   []clause.Column{{Name: "id"}},
@@ -828,6 +902,95 @@ func importNodes(tx *gorm.DB, nodes []model.NodeBackup, now int64) (int, error) 
 		count++
 	}
 	return count, nil
+}
+
+func importServiceMonitors(tx *gorm.DB, monitors []model.ServiceMonitor, now int64) error {
+	for _, m := range monitors {
+		if m.NodeID > 0 {
+			var server int64
+			if err := tx.Model(&model.Node{}).Where("id = ?", m.NodeID).Count(&server).Error; err != nil {
+				return err
+			}
+			if server == 0 {
+				continue
+			}
+		}
+		var existing model.ServiceMonitor
+		err := tx.Where("name = ? AND type = ? AND target = ? AND node_id = ?", m.Name, m.Type, m.Target, m.NodeID).Limit(1).Find(&existing).Error
+		if err != nil {
+			return err
+		}
+		m.ID, m.UpdatedTime = existing.ID, now
+		if m.ID != 0 {
+			err = tx.Save(&m).Error
+		} else {
+			err = createWithFlag(tx, &m, "enabled", m.Enabled)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// importPeerShares brings the shares of the servers back, recognised by their
+// token. One that is here keeps its lines, its stop time and what it has counted
+// since. Any other gets a new stop time, which tells the other panel to set up
+// its lines again (see followSharedServers).
+func importPeerShares(tx *gorm.DB, shares []model.PeerShareBackup, exportedAt, now int64) error {
+	for _, b := range shares {
+		s := b.PeerShare
+		var server int64
+		if err := tx.Model(&model.Node{}).Where("id = ?", s.NodeID).Count(&server).Error; err != nil {
+			return err
+		}
+		if server == 0 || s.Token == "" {
+			continue
+		}
+		var existing model.PeerShare
+		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("token = ?", s.Token).Limit(1).Find(&existing).Error
+		if err != nil {
+			return err
+		}
+		s.UpdatedTime = now
+		if existing.ID != 0 {
+			s.ID, s.NodeID, s.StoppedTime = existing.ID, existing.NodeID, existing.StoppedTime
+			if existing.UpdatedTime >= exportedAt { // counted or reset here since
+				s.CurrentFlow = existing.CurrentFlow
+			}
+			err = tx.Save(&s).Error
+		} else {
+			var taken int64
+			if err := tx.Model(&model.PeerShare{}).Where("id = ?", s.ID).Count(&taken).Error; err != nil {
+				return err
+			}
+			if taken > 0 {
+				s.ID = 0
+			}
+			s.StoppedTime = now
+			err = createWithFlag(tx, &s, "is_active", s.IsActive)
+		}
+		if err != nil {
+			return err
+		}
+		// The old services may still run on the server. With its old number a new
+		// one takes their place; under another name it would find the port taken.
+		for key, number := range b.Lines {
+			key, err := freeResourceKey(tx, s.ID, key)
+			if err != nil {
+				return err
+			}
+			line := model.PeerShareRuntime{ID: number, ShareID: s.ID, NodeID: s.NodeID, ReservationID: randomToken(), ResourceKey: key, CreatedTime: now, UpdatedTime: now}
+			res := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&line)
+			if res.Error == nil && res.RowsAffected > 0 {
+				res = tx.Model(&line).Update("status", 0) // not set up; the column default is 1
+			}
+			if res.Error != nil {
+				return res.Error
+			}
+		}
+	}
+	return nil
 }
 
 func importTunnels(tx *gorm.DB, tunnels []model.TunnelBackup, now int64) (int, error) {
@@ -850,14 +1013,34 @@ func importTunnels(tx *gorm.DB, tunnels []model.TunnelBackup, now int64) (int, e
 			ProbeTargetPort: t.ProbeTargetPort,
 			Engine:          t.Engine,
 		}
+		columns := []string{
+			"name", "traffic_ratio", "type", "protocol", "flow", "updated_time", "status", "in_ip", "inx", "ip_preference", "probe_target_host", "probe_target_port", "engine",
+		}
+		if t.EntryAddress != nil {
+			item.EntryAddress = *t.EntryAddress
+			columns = append(columns, "entry_address")
+		}
 		err := tx.Clauses(clause.OnConflict{
-			Columns: []clause.Column{{Name: "id"}},
-			DoUpdates: clause.AssignmentColumns([]string{
-				"name", "traffic_ratio", "type", "protocol", "flow", "updated_time", "status", "in_ip", "inx", "ip_preference", "probe_target_host", "probe_target_port", "engine",
-			}),
+			Columns:   []clause.Column{{Name: "id"}},
+			DoUpdates: clause.AssignmentColumns(columns),
 		}).Create(&item).Error
 		if err != nil {
 			return count, err
+		}
+		// The hops of the backup replace those of the tunnel, which got new ids
+		// each time it was saved since.
+		connectIP := make(map[int64]sql.NullString)
+		if len(t.ChainTunnels) > 0 {
+			var current []model.ChainTunnel
+			if err := tx.Where("tunnel_id = ?", t.ID).Find(&current).Error; err != nil {
+				return count, err
+			}
+			for _, c := range current {
+				connectIP[c.NodeID] = c.ConnectIP
+			}
+			if err := tx.Where("tunnel_id = ?", t.ID).Delete(&model.ChainTunnel{}).Error; err != nil {
+				return count, err
+			}
 		}
 		for _, ct := range t.ChainTunnels {
 			chainItem := model.ChainTunnel{
@@ -869,12 +1052,14 @@ func importTunnels(tx *gorm.DB, tunnels []model.TunnelBackup, now int64) (int, e
 				Strategy:  sql.NullString{String: ct.Strategy, Valid: true},
 				Inx:       sql.NullInt64{Int64: int64(ct.Inx), Valid: true},
 				Protocol:  sql.NullString{String: ct.Protocol, Valid: true},
+				ConnectIP: connectIP[ct.NodeID],
+			}
+			if ct.ConnectIP != nil {
+				chainItem.ConnectIP = sql.NullString{String: *ct.ConnectIP, Valid: *ct.ConnectIP != ""}
 			}
 			err = tx.Clauses(clause.OnConflict{
-				Columns: []clause.Column{{Name: "id"}},
-				DoUpdates: clause.AssignmentColumns([]string{
-					"chain_type", "node_id", "port", "strategy", "inx", "protocol",
-				}),
+				Columns:   []clause.Column{{Name: "id"}},
+				DoUpdates: clause.AssignmentColumns([]string{"chain_type", "node_id", "port", "strategy", "inx", "protocol", "connect_ip"}),
 			}).Create(&chainItem).Error
 			if err != nil {
 				return count, err
@@ -916,22 +1101,39 @@ func importForwards(tx *gorm.DB, forwards []model.ForwardBackup, now int64) (int
 			ProxyProtocolReceive: f.ProxyProtocolReceive,
 			ProxyProtocolSend:    f.ProxyProtocolSend,
 		}
+		columns := []string{
+			"user_id", "user_name", "name", "tunnel_id", "remote_addr", "strategy",
+			"in_flow", "out_flow", "updated_time", "status", "inx", "speed_id", "ip_max_conn", "ip_speed_id", "proxy_protocol", "proxy_protocol_receive", "proxy_protocol_send",
+		}
+		if f.MaxConn != nil {
+			item.MaxConn = *f.MaxConn
+			columns = append(columns, "max_conn")
+		}
 		err := tx.Clauses(clause.OnConflict{
-			Columns: []clause.Column{{Name: "id"}},
-			DoUpdates: clause.AssignmentColumns([]string{
-				"user_id", "user_name", "name", "tunnel_id", "remote_addr", "strategy",
-				"in_flow", "out_flow", "updated_time", "status", "inx", "speed_id", "ip_max_conn", "ip_speed_id", "proxy_protocol", "proxy_protocol_receive", "proxy_protocol_send",
-			}),
+			Columns:   []clause.Column{{Name: "id"}},
+			DoUpdates: clause.AssignmentColumns(columns),
 		}).Create(&item).Error
 		if err != nil {
 			return count, err
 		}
 		if f.ForwardPorts != nil {
+			var current []model.ForwardPort
+			if err := tx.Where("forward_id = ?", f.ID).Find(&current).Error; err != nil {
+				return count, err
+			}
+			listenIP := make(map[int64]sql.NullString, len(current))
+			for _, fp := range current {
+				listenIP[fp.NodeID] = fp.InIP
+			}
 			if err := tx.Where("forward_id = ?", f.ID).Delete(&model.ForwardPort{}).Error; err != nil {
 				return count, err
 			}
 			for _, fp := range *f.ForwardPorts {
-				if err := tx.Create(&model.ForwardPort{ForwardID: f.ID, NodeID: fp.NodeID, Port: fp.Port}).Error; err != nil {
+				item := model.ForwardPort{ForwardID: f.ID, NodeID: fp.NodeID, Port: fp.Port, InIP: listenIP[fp.NodeID]}
+				if fp.InIP != nil {
+					item.InIP = sql.NullString{String: *fp.InIP, Valid: *fp.InIP != ""}
+				}
+				if err := tx.Create(&item).Error; err != nil {
 					return count, err
 				}
 			}

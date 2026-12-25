@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -180,5 +181,10 @@ func TestSubscriptionTemplateStashShadowrocketContract(t *testing.T) {
 	}
 	if body := getSub(t, router, path+"?format=clash", "").Body.String(); strings.Contains(body, "🌍 落地") {
 		t.Fatalf("mihomo has no template here:\n%s", body)
+	}
+	for _, item := range post("/api/v1/subscription/template/list", `{}`).Data.([]interface{}) {
+		if view := item.(map[string]interface{}); strconv.FormatInt(int64(valueAsInt(view["id"])), 10) == clashID && valueAsInt(view["usedBy"]) != 1 {
+			t.Fatalf("one subscription uses it for two clients: %v", view)
+		}
 	}
 }

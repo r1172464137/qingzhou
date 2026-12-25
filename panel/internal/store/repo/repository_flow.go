@@ -3,6 +3,7 @@ package repo
 import (
 	"errors"
 	"go-backend/internal/store/model"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -200,6 +201,7 @@ func (r *Repository) GetTunnelRecord(tunnelID int64) (*model.TunnelRecord, error
 		ProbeTargetHost: t.ProbeTargetHost,
 		ProbeTargetPort: t.ProbeTargetPort,
 		Engine:          t.Engine,
+		EntryAddress:    t.EntryAddress,
 	}
 	if tr.Flow <= 0 {
 		tr.Flow = 1
@@ -222,6 +224,41 @@ func (r *Repository) TunnelExists(tunnelID int64) (bool, error) {
 	return count > 0, nil
 }
 
+// TunnelRunsOn: the server has one of these parts in the tunnel. A tunnel that
+// lists no servers at all counts as running, to be on the safe side.
+func (r *Repository) TunnelRunsOn(tunnelID, nodeID int64, chainTypes ...string) (bool, error) {
+	exists, err := r.TunnelExists(tunnelID)
+	if err != nil || !exists {
+		return false, err
+	}
+	var rows []model.ChainTunnel
+	if err := r.db.Select("node_id", "chain_type").Where("tunnel_id = ?", tunnelID).Find(&rows).Error; err != nil {
+		return false, err
+	}
+	return len(rows) == 0 || slices.ContainsFunc(rows, func(row model.ChainTunnel) bool {
+		return row.NodeID == nodeID && slices.Contains(chainTypes, row.ChainType)
+	}), nil
+}
+
+// ForwardRunsOn: the agent of the server has the rule, and not another server
+// or realm. A rule that lists no ports counts as there, to be on the safe side.
+func (r *Repository) ForwardRunsOn(forwardID, nodeID int64) (bool, error) {
+	exists, err := r.ForwardExists(forwardID)
+	if err != nil || !exists {
+		return false, err
+	}
+	var realm int64
+	if err := r.db.Model(&model.Forward{}).Joins("JOIN tunnel ON tunnel.id = forward.tunnel_id").
+		Where("forward.id = ? AND tunnel.engine = ?", forwardID, "realm").Count(&realm).Error; err != nil || realm > 0 {
+		return false, err
+	}
+	var nodes []int64
+	if err := r.db.Model(&model.ForwardPort{}).Where("forward_id = ?", forwardID).Pluck("node_id", &nodes).Error; err != nil {
+		return false, err
+	}
+	return len(nodes) == 0 || slices.Contains(nodes, nodeID), nil
+}
+
 func (r *Repository) ForwardExists(forwardID int64) (bool, error) {
 	if r == nil || r.db == nil {
 		return false, errors.New("repository not initialized")
@@ -232,64 +269,6 @@ func (r *Repository) ForwardExists(forwardID int64) (bool, error) {
 		return false, err
 	}
 	return count > 0, nil
-}
-
-// MapForwardIDsToTunnelIDs returns a mapping from forward.id to forward.tunnel_id.
-// Missing forward IDs are omitted from the returned map.
-func (r *Repository) MapForwardIDsToTunnelIDs(forwardIDs []int64) (map[int64]int64, error) {
-	if r == nil || r.db == nil {
-		return nil, errors.New("repository not initialized")
-	}
-	if len(forwardIDs) == 0 {
-		return map[int64]int64{}, nil
-	}
-
-	// Deduplicate and filter invalid IDs.
-	ids := make([]int64, 0, len(forwardIDs))
-	seen := make(map[int64]struct{}, len(forwardIDs))
-	for _, id := range forwardIDs {
-		if id <= 0 {
-			continue
-		}
-		if _, ok := seen[id]; ok {
-			continue
-		}
-		seen[id] = struct{}{}
-		ids = append(ids, id)
-	}
-	if len(ids) == 0 {
-		return map[int64]int64{}, nil
-	}
-
-	type row struct {
-		ID       int64 `gorm:"column:id"`
-		TunnelID int64 `gorm:"column:tunnel_id"`
-	}
-
-	out := make(map[int64]int64, len(ids))
-	const chunkSize = 500
-	for start := 0; start < len(ids); start += chunkSize {
-		end := start + chunkSize
-		if end > len(ids) {
-			end = len(ids)
-		}
-
-		var rows []row
-		if err := r.db.Model(&model.Forward{}).
-			Select("id", "tunnel_id").
-			Where("id IN ?", ids[start:end]).
-			Find(&rows).Error; err != nil {
-			return nil, err
-		}
-		for _, r := range rows {
-			if r.ID <= 0 || r.TunnelID <= 0 {
-				continue
-			}
-			out[r.ID] = r.TunnelID
-		}
-	}
-
-	return out, nil
 }
 
 func sortedFlowUploadTargetIDs(totals map[int64][2]int64) []int64 {
@@ -393,52 +372,4 @@ func applyFlowUploadDeltasTx(tx *gorm.DB, deltas []FlowUploadCounterDelta, now t
 
 // ─── Flow ────────────────────────────────────────────────────────────
 
-func (r *Repository) AddFlow(forwardID, userID int64, userTunnelID int64, inFlow, outFlow int64) error {
-	if r == nil || r.db == nil {
-		return errors.New("repository not initialized")
-	}
-	return r.db.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Model(&model.Forward{}).Where("id = ?", forwardID).
-			UpdateColumns(map[string]interface{}{
-				"in_flow":  gorm.Expr("in_flow + ?", inFlow),
-				"out_flow": gorm.Expr("out_flow + ?", outFlow),
-			}).Error; err != nil {
-			return err
-		}
-		if err := tx.Model(&model.User{}).Where("id = ?", userID).
-			UpdateColumns(map[string]interface{}{
-				"in_flow":  gorm.Expr("in_flow + ?", inFlow),
-				"out_flow": gorm.Expr("out_flow + ?", outFlow),
-			}).Error; err != nil {
-			return err
-		}
-		if userTunnelID > 0 {
-			if err := tx.Model(&model.UserTunnel{}).Where("id = ?", userTunnelID).
-				UpdateColumns(map[string]interface{}{
-					"in_flow":  gorm.Expr("in_flow + ?", inFlow),
-					"out_flow": gorm.Expr("out_flow + ?", outFlow),
-				}).Error; err != nil {
-				return err
-			}
-		}
-		return nil
-	})
-}
-
 // ─── Jobs Queries (background stats / expiry) ───────────────────────
-
-func (r *Repository) ListAllUserFlowSnapshots() ([]model.UserFlowSnapshot, error) {
-	if r == nil || r.db == nil {
-		return nil, errors.New("repository not initialized")
-	}
-	var users []model.User
-	err := r.db.Order("id ASC").Find(&users).Error
-	if err != nil {
-		return nil, err
-	}
-	out := make([]model.UserFlowSnapshot, len(users))
-	for i, u := range users {
-		out[i] = model.UserFlowSnapshot{UserID: u.ID, InFlow: u.InFlow, OutFlow: u.OutFlow}
-	}
-	return out, nil
-}

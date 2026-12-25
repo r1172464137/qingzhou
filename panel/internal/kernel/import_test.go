@@ -3,6 +3,8 @@ package kernel
 import (
 	"encoding/base64"
 	"encoding/json"
+	"maps"
+	"net/url"
 	"reflect"
 	"strings"
 	"testing"
@@ -29,6 +31,12 @@ func TestImportShareLinksRoundTrip(t *testing.T) {
 	vmess := map[string]string{"v": "2", "ps": "VM 1", "add": "vm.example.com", "port": "443", "id": "11111111-2222-3333-4444-555555555555",
 		"aid": "0", "scy": "auto", "net": "ws", "host": "cdn.example.com", "path": "/ws", "tls": "tls", "sni": "cdn.example.com"}
 	vb, _ := json.Marshal(vmess)
+	vmessLink := func(more map[string]string) string {
+		v := maps.Clone(vmess)
+		maps.Copy(v, more)
+		b, _ := json.Marshal(v)
+		return "vmess://" + base64.StdEncoding.EncodeToString(b)
+	}
 	links := []string{
 		"ss://" + base64.RawURLEncoding.EncodeToString([]byte("aes-256-gcm:pa:ss")) + "@203.0.113.5:8388#%E9%A6%99%E6%B8%AF",
 		"ss://2022-blake3-aes-128-gcm:MTIzNDU2Nzg5MDEyMzQ1Ng%3D%3D@[2001:db8::1]:9000#v6",
@@ -41,6 +49,10 @@ func TestImportShareLinksRoundTrip(t *testing.T) {
 		"tuic://11111111-2222-3333-4444-555555555555:pw@5.6.7.8:8443?sni=t.example.com&alpn=h3&congestion_control=bbr&udp_relay_mode=native#TUIC",
 		"anytls://pw@5.6.7.8:8443/?sni=a.example.com&insecure=1#AnyTLS",
 		"socks5://user:pass@5.6.7.8:1080#Socks",
+		"vless://11111111-2222-3333-4444-555555555555@1.2.3.4:443?encryption=none&security=reality&sni=www.microsoft.com&fp=chrome&pbk=PUBKEY&type=xhttp&path=%2Fx&host=cdn.example.com&mode=stream-up&extra=" + url.QueryEscape(testXHTTPExtra) + "#XHTTP",
+		"vless://11111111-2222-3333-4444-555555555555@1.2.3.4:443?encryption=none&security=tls&sni=a.example.com&type=grpc&serviceName=svc&mode=multi&authority=grpc.example.com#gRPC-multi",
+		vmessLink(map[string]string{"net": "grpc", "type": "multi", "host": "grpc.example.com", "path": "svc"}),
+		vmessLink(map[string]string{"net": "xhttp", "type": "packet-up", "extra": testXHTTPExtra}),
 	}
 	for _, link := range links {
 		n := mustImportOne(t, link)
@@ -60,6 +72,60 @@ func TestImportShareLinksRoundTrip(t *testing.T) {
 	}
 	if got := DescribeProxy(mustImportOne(t, links[4]).Proxy); got != "VLESS + Reality" {
 		t.Fatalf("describe: %q", got)
+	}
+}
+
+// Links name the self-signed certificate by its SHA-256, which importing and
+// sharing again keep and Xray checks when the node is an exit. allowInsecure
+// stays for older clients.
+func TestLinksPinSelfSignedCertificates(t *testing.T) {
+	cert, key, err := SelfSignedCert("a.example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pin, _ := certSHA256(cert)
+	settings := Settings{UUID: testUUID, Password: "secret"}
+	security := Security{Type: SecurityTLS, SNI: "a.example.com", CertMode: CertModeSelf, CertPEM: cert, KeyPEM: key}
+	for _, protocol := range []string{ProtocolVLESS, ProtocolTrojan, ProtocolVMess, ProtocolHysteria2} {
+		in := Inbound{Protocol: protocol, Settings: settings, Transport: Transport{Type: TransportTCP}, Security: security}
+		link, _ := ShareURI(Endpoint{Name: "x", Host: "203.0.113.1", Port: 443, Inbound: in})
+		n := mustImportOne(t, link)
+		if n.Proxy.str("fingerprint") != pin || !n.Proxy.flag("skip-cert-verify") {
+			t.Errorf("%s: %s gives %v", protocol, link, n.Proxy)
+		}
+		e := Endpoint{Name: "x", Host: n.Host, Port: n.Port, Proxy: n.Proxy, Direct: true}
+		again, _ := proxyURI(e)
+		if back := mustImportOne(t, again); !reflect.DeepEqual(normalized(back.Proxy), normalized(n.Proxy)) {
+			t.Errorf("%s: shared again as %s", protocol, again)
+		}
+		if protocol == ProtocolHysteria2 {
+			continue // no exit for Xray
+		}
+		ob, err := xrayChainOutbound(e, "via", false)
+		if err != nil || ob["streamSettings"].(obj)["tlsSettings"].(obj)["pinnedPeerCertSha256"] != pin {
+			t.Errorf("%s as exit: %v %v", protocol, ob, err)
+		}
+	}
+
+	// A pin alone is enough for an exit. Of a chain the server's own
+	// certificate counts; anything but a SHA-256 is left out.
+	upper := strings.ToUpper(strings.Repeat("ab:", 31) + "ab")
+	for pcs, want := range map[string]string{upper: strings.Repeat("ab", 32), pin + "," + strings.Repeat("cd", 32): pin, "chrome": "", "abcd": ""} {
+		n := mustImportOne(t, "trojan://pw@203.0.113.1:443?security=tls&sni=a.example.com&pcs="+pcs+"#x")
+		ob, err := xrayChainOutbound(Endpoint{Host: n.Host, Port: n.Port, Proxy: n.Proxy}, "via", false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, _ := ob["streamSettings"].(obj)["tlsSettings"].(obj)["pinnedPeerCertSha256"].(string)
+		if n.Proxy.str("fingerprint") != want || got != want {
+			t.Errorf("pcs=%s: %v, exit %q", pcs, n.Proxy, got)
+		}
+	}
+
+	security.CertMode = CertModeFile
+	in := Inbound{Protocol: ProtocolTrojan, Settings: settings, Transport: Transport{Type: TransportTCP}, Security: security}
+	if link, _ := ShareURI(Endpoint{Host: "203.0.113.1", Port: 443, Inbound: in}); strings.Contains(link, "pcs") || strings.Contains(link, "allowInsecure") {
+		t.Errorf("a real certificate needs neither: %s", link)
 	}
 }
 
@@ -165,11 +231,23 @@ func TestImportRejections(t *testing.T) {
 		"vless://u@1.2.3.4:443?security=reality&sni=a.com":                                                     "pbk",
 		"wireguard://x@1.2.3.4:51820": "暂不支持",
 		"hello world":                 "无法识别",
+		`{"outbounds":[{"protocol":"vless","tag":"a"},{"protocol":"freedom"}]}`: "Xray",
+		`[{"protocol":"vless","tag":"a"},` + "\n" + `{"protocol":"freedom"}]`:   "Xray",
 	}
 	for input, want := range bad {
 		_, errs := ParseImport(input)
-		if len(errs) == 0 || !strings.Contains(errs[0], want) {
+		if len(errs) != 1 || !strings.Contains(errs[0], want) {
 			t.Fatalf("%s: want %q, got %v", input, want, errs)
+		}
+	}
+}
+
+// Surge has no Reality: a line without it would only look like a node.
+func TestTrojanWithRealityIsLeftOutForSurge(t *testing.T) {
+	for security, want := range map[string]bool{"tls": true, "reality": false} {
+		node := mustImportOne(t, "trojan://pw@1.2.3.4:443?security="+security+"&sni=a.example.com&pbk=Zm9v&fp=chrome&type=tcp#t")
+		if line, ok := proxySurge(Endpoint{Name: "t", Host: "1.2.3.4", Port: 443, Proxy: node.Proxy, Direct: true}); ok != want {
+			t.Errorf("%s: %q %v", security, line, ok)
 		}
 	}
 }

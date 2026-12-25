@@ -2,6 +2,7 @@ package repo
 
 import (
 	"errors"
+	"strings"
 
 	"gorm.io/gorm"
 
@@ -40,16 +41,19 @@ func (r *Repository) GetUserByID(id int64) (*model.User, error) {
 	return &user, nil
 }
 
+// UsernameExistsExceptID ignores case: names that differ in nothing else are
+// mistaken for each other. Accounts from before this rule may keep such a name.
 func (r *Repository) UsernameExistsExceptID(username string, exceptID int64) (bool, error) {
-	if r == nil || r.db == nil {
-		return false, errors.New("repository not initialized")
-	}
-	var count int64
-	err := r.db.Model(&model.User{}).Where(`"user" = ? AND id != ?`, username, exceptID).Count(&count).Error
+	names, err := r.UserNames()
 	if err != nil {
 		return false, err
 	}
-	return count > 0, nil
+	for id, name := range names {
+		if id != exceptID && (name == username || strings.EqualFold(name, username) && names[exceptID] != username) {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func (r *Repository) UpdateUserNameAndPassword(userID int64, username, passwordMD5 string, now int64) error {
@@ -60,13 +64,24 @@ func (r *Repository) UpdateUserNameAndPassword(userID int64, username, passwordM
 		if err := tx.lockAccountWrites(); err != nil {
 			return err
 		}
-		if err := tx.checkUsername(username, userID); err != nil {
+		if err := tx.renameUser(userID, username); err != nil {
 			return err
 		}
 		return tx.db.Model(&model.User{}).Where("id = ?", userID).Updates(map[string]interface{}{
-			"user": username, "pwd": passwordMD5, "password_changed_at": now, "updated_time": now,
+			"pwd": passwordMD5, "password_changed_at": now, "updated_time": now,
 		}).Error
 	})
+}
+
+// renameUser also changes the copies of the name that forwards show.
+func (r *Repository) renameUser(id int64, name string) error {
+	if err := r.checkUsername(name, id); err != nil {
+		return err
+	}
+	if err := r.db.Model(&model.User{}).Where("id = ?", id).Update("user", name).Error; err != nil {
+		return err
+	}
+	return r.db.Model(&model.Forward{}).Where("user_id = ?", id).Update("user_name", name).Error
 }
 
 // ─── User Package Queries ────────────────────────────────────────────

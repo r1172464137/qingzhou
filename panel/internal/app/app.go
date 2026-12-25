@@ -49,7 +49,7 @@ func New(cfg config.Config) (*App, error) {
 
 	h := handler.New(r, cfg.JWTSecret)
 	h.SetStatusThemesDir(cfg.StatusThemesDir)
-	router, err := panelui.New(httpserver.NewRouter(h, cfg.JWTSecret))
+	router, err := panelui.New(httpserver.NewRouter(h, cfg.JWTSecret, httpserver.Options{PlainAPI: cfg.PlainAPI}))
 	if err != nil {
 		r.Close()
 		return nil, err

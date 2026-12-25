@@ -7,6 +7,7 @@ import (
 	"math"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	runtimenft "go-backend/internal/runtime/nftables"
@@ -30,48 +31,71 @@ func (h *Handler) runNftablesTrafficCollectJob(now time.Time) {
 	if h == nil || h.repo == nil {
 		return
 	}
-	nodes, err := h.repo.ListNftablesNodesForCollection()
+	nodeIDs, err := h.repo.ListNftablesNodeIDs()
 	if err != nil {
 		log.Printf("nftables traffic collection failed op=list_nodes err=%v", err)
 		return
 	}
-	for i := range nodes {
-		node := &nodes[i]
-		h.collectNftablesNodeTraffic(node.NodeID, &node.Config, now)
+	var wg sync.WaitGroup
+	for _, nodeID := range nodeIDs {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			h.checkNftablesNode(nodeID, now)
+		}()
 	}
+	wg.Wait()
 }
 
-func (h *Handler) collectNftablesNodeTraffic(nodeID int64, cfgModel *model.NodeSSHConfig, now time.Time) {
-	if h == nil || h.repo == nil {
-		return
+// checkNftablesNode counts the traffic of a server's rules and gives them to it
+// again when it has others or none, as after a restart. The list shows whether
+// that worked.
+func (h *Handler) checkNftablesNode(nodeID int64, now time.Time) {
+	state := h.lockNftablesNode(nodeID)
+	defer state.Unlock()
+	generation := ""
+	sshCfg, err := h.loadNftablesSSHConfig(nodeID)
+	if err == nil {
+		generation, err = h.collectNftablesNodeTraffic(nodeID, sshCfg, now)
 	}
-	if h.nftablesManager == nil {
-		log.Printf("nftables traffic collection failed op=collect node_id=%d err=%v", nodeID, "nftables manager not initialized")
-		return
+	if err == nil && (!state.synced || state.generation != generation) {
+		log.Printf("nftables rules are set up again node_id=%d", nodeID)
+		if err = h.syncNftablesNodeLocked(state, nodeID, nftablesChange{}); err != nil {
+			bindings, _ := h.repo.ListNftRuleBindingsByNode(nodeID)
+			for _, binding := range bindings {
+				_ = h.repo.MarkNftRuleBindingError(binding.ForwardID, nodeID, err.Error(), now.UnixMilli())
+			}
+		}
 	}
-	sshCfg, err := sshConfigFromModel(cfgModel)
-	if err != nil {
-		log.Printf("nftables traffic collection failed op=ssh_config node_id=%d err=%v", nodeID, err)
-		return
-	}
+	h.recordNftablesState(nodeID, err)
+}
+
+// collectNftablesNodeTraffic counts the traffic of a server's rules and returns
+// their generation, "" when it has none.
+func (h *Handler) collectNftablesNodeTraffic(nodeID int64, sshCfg runtimenft.SSHConfig, now time.Time) (string, error) {
 	sequence, err := h.repo.NextCounterSnapshot(nodeID, "nftables")
 	if err != nil {
-		log.Printf("counter sequence failed: %v", err)
-		return
+		return "", err
 	}
 	samples, err := h.nftablesManager.CollectCounters(context.Background(), sshCfg)
 	if err != nil {
-		log.Printf("nftables traffic collection failed op=collect node_id=%d err=%v", nodeID, err)
-		return
+		return "", err
 	}
 	bindings, err := h.repo.ListNftRuleBindingsByNode(nodeID)
 	if err != nil {
-		log.Printf("nftables traffic collection failed op=list_bindings node_id=%d err=%v", nodeID, err)
-		return
+		return "", err
+	}
+	epoch := ""
+	for _, sample := range samples {
+		if sample.Epoch != "" {
+			epoch = sample.Epoch
+			break
+		}
 	}
 	hashes := make(map[int64]string, len(bindings))
 	for _, binding := range bindings {
-		if strings.ToLower(strings.TrimSpace(binding.Status)) != runtimenft.StatusApplied {
+		// Without a generation only the status tells whose counters these are.
+		if epoch == "" && strings.ToLower(strings.TrimSpace(binding.Status)) != runtimenft.StatusApplied {
 			continue
 		}
 		ruleHash := strings.TrimSpace(binding.RuleHash)
@@ -79,14 +103,6 @@ func (h *Handler) collectNftablesNodeTraffic(nodeID int64, cfgModel *model.NodeS
 			continue
 		}
 		hashes[binding.ForwardID] = ruleHash
-	}
-
-	epoch := ""
-	for _, sample := range samples {
-		if sample.Epoch != "" {
-			epoch = sample.Epoch
-			break
-		}
 	}
 	// The table generation travels with the sampled counters. A concurrently
 	// updated database binding must not label an old remote snapshot as new.
@@ -97,18 +113,7 @@ func (h *Handler) collectNftablesNodeTraffic(nodeID int64, cfgModel *model.NodeS
 	}
 
 	h.accountForwardCounterSamplesOrdered(nodeID, filterNftCounterSamplesWithBinding(samples, hashes), hashes, now, "nftables", sequence, epoch)
-}
-
-// accountForwardCounterSamples turns per-forward byte counters (nftables
-// rules, realm ports) into forward traffic, quota usage and flow policies.
-// hashes identify each forward's counter generation: a change restarts it.
-func (h *Handler) accountForwardCounterSamples(nodeID int64, samples []runtimenft.CounterSample, hashes map[int64]string, now time.Time) {
-	seq, err := h.repo.NextCounterSnapshot(nodeID, "forward")
-	if err != nil {
-		log.Printf("counter sequence failed: %v", err)
-		return
-	}
-	h.accountForwardCounterSamplesOrdered(nodeID, samples, hashes, now, "forward", seq, "")
+	return epoch, nil
 }
 
 func (h *Handler) accountForwardCounterSamplesOrdered(nodeID int64, samples []runtimenft.CounterSample, hashes map[int64]string, now time.Time, source string, sequence int64, epoch string) {
@@ -300,7 +305,10 @@ func buildNftCounterDeltas(nodeID int64, samples []runtimenft.CounterSample, old
 		old, exists := oldByKey[nftCounterKey(sample.ForwardID, protocol, direction)]
 		// A managed nft generation is issued only after rebuilding the table,
 		// including the first upgrade from legacy rules without a generation.
-		knownReset := strings.HasPrefix(ruleHash, "nft:") || (strings.HasPrefix(old.RuleHash, "realm:") && strings.HasPrefix(ruleHash, "realm:"))
+		knownReset := strings.HasPrefix(ruleHash, "nft:")
+		for _, source := range []string{"realm:", "share:"} {
+			knownReset = knownReset || strings.HasPrefix(old.RuleHash, source) && strings.HasPrefix(ruleHash, source)
+		}
 		if !exists || (old.RuleHash != ruleHash && !knownReset) {
 			stateInputs = append(stateInputs, stateInput)
 			oldByKey[nftCounterKey(sample.ForwardID, protocol, direction)] = model.NftCounterState{NodeID: nodeID, ForwardID: sample.ForwardID, Protocol: protocol, Direction: direction, RuleHash: ruleHash, Bytes: int64(sample.Bytes), Packets: int64(sample.Packets)}

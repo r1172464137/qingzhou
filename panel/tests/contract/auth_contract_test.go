@@ -2,15 +2,25 @@ package contract_test
 
 import (
 	"bytes"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"go-backend/internal/auth"
+	httpserver "go-backend/internal/http"
+	"go-backend/internal/http/handler"
 	"go-backend/internal/http/middleware"
 	"go-backend/internal/http/response"
 	"go-backend/internal/security"
+	"go-backend/internal/store/repo"
 )
 
 func TestJWTMiddlewareContracts(t *testing.T) {
@@ -171,4 +181,102 @@ func assertCodeMsg(t *testing.T, rec *httptest.ResponseRecorder, expectedCode in
 	if out.Code != expectedCode || out.Msg != expectedMsg {
 		t.Fatalf("expected (%d,%q), got (%d,%q)", expectedCode, expectedMsg, out.Code, out.Msg)
 	}
+}
+
+// Signing out has to end the session on the panel, not only in the browser,
+// and only this one.
+func TestSignOutEndsOnlyThisSession(t *testing.T) {
+	path, secret := filepath.Join(t.TempDir(), "panel.db"), "contract-jwt-secret"
+	var router http.Handler
+	open := func() *repo.Repository {
+		r, err := repo.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = r.Close() })
+		router = httpserver.NewRouter(handler.New(r, secret), secret, httpserver.Options{PlainAPI: true})
+		return r
+	}
+	call := func(token, path, body string) response.R {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/"+path, strings.NewReader(body))
+		req.Header.Set("Authorization", token)
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		var out response.R
+		if err := json.NewDecoder(rec.Body).Decode(&out); err != nil {
+			t.Fatal(path, err)
+		}
+		return out
+	}
+	signIn := func(name, password string) string {
+		t.Helper()
+		out := call("", "user/login", fmt.Sprintf(`{"username":%q,"password":%q}`, name, password))
+		data, _ := out.Data.(map[string]interface{})
+		token, _ := data["token"].(string)
+		if token == "" {
+			t.Fatal(name, out)
+		}
+		return token
+	}
+	// A panel whose clock is behind gives several sign-ins the same time.
+	r := open()
+	if err := r.DB().Exec("UPDATE user SET password_changed_at = ? WHERE id = 1", time.Now().Add(time.Hour).UnixMilli()).Error; err != nil {
+		t.Fatal(err)
+	}
+	const admin, member = "member/list", "user/subscription/list"
+	first, second := signIn("admin_user", "admin_user"), signIn("admin_user", "admin_user")
+	if out := call(first, "member/create", `{"username":"alice","password":"alice-pw-1","roleId":2}`); out.Code != 0 {
+		t.Fatal(out)
+	}
+	alice := signIn("alice", "alice-pw-1")
+	for _, token := range []string{first, alice} {
+		if out := call(token, "user/logout", "{}"); out.Code != 0 {
+			t.Fatal(out)
+		}
+	}
+	check := func(when string) {
+		t.Helper()
+		for token, path := range map[string]string{first: admin, alice: member} {
+			if out := call(token, path, "{}"); out.Code != 401 || out.Msg != "无效的token或token已过期" {
+				t.Errorf("%s: %s answers to a session that has ended: %d %s", when, path, out.Code, out.Msg)
+			}
+		}
+		for _, token := range []string{second, signIn("admin_user", "admin_user")} {
+			if out := call(token, admin, "{}"); out.Code != 0 {
+				t.Errorf("%s: another session of the account: %d %s", when, out.Code, out.Msg)
+			}
+		}
+	}
+	check("at once")
+	if err := r.Close(); err != nil {
+		t.Fatal(err)
+	}
+	open()
+	check("after a restart")
+}
+
+// Tokens made before the panel numbered them keep working, and can be ended.
+func TestSignOutWithATokenOfAnOlderPanel(t *testing.T) {
+	router, _ := setupContractRouter(t, "secret")
+	old := func(at time.Time) string {
+		part := func(v string) string { return base64.RawURLEncoding.EncodeToString([]byte(v)) }
+		content := part(`{"alg":"HmacSHA256","typ":"JWT"}`) + "." + part(fmt.Sprintf(`{"sub":"1","iat":%d,"iat_ms":%d,"exp":%d,"user":"admin_user","name":"admin_user","role_id":0}`, at.Unix(), at.UnixMilli(), at.Add(time.Hour).Unix()))
+		mac := hmac.New(sha256.New, []byte("secret"))
+		mac.Write([]byte(content))
+		return content + "." + base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+	}
+	call := func(token, path string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/"+path, strings.NewReader("{}"))
+		req.Header.Set("Authorization", token)
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		return rec
+	}
+	now := time.Now()
+	ended, other := old(now), old(now.Add(time.Millisecond))
+	assertCode(t, call(ended, "member/list"), 0)
+	assertCode(t, call(ended, "user/logout"), 0)
+	assertCode(t, call(ended, "member/list"), 401)
+	assertCode(t, call(other, "member/list"), 0)
 }

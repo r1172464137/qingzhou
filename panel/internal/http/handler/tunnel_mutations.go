@@ -2,327 +2,20 @@ package handler
 
 import (
 	"context"
-	"crypto/rand"
-	"database/sql"
 	"errors"
 	"fmt"
-	"math/big"
+	"log"
 	"net/http"
-	"strconv"
 	"strings"
 	"time"
 
-	"go-backend/internal/http/client"
 	"go-backend/internal/http/response"
-	"go-backend/internal/store/model"
 	"go-backend/internal/store/repo"
-
-	"gorm.io/gorm"
 )
 
 // tunnelFlowBothDirections is what the tunnel's flow column holds now that
 // traffic is no longer billed: both directions count.
 const tunnelFlowBothDirections = 2
-
-func (h *Handler) tunnelCreate(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		response.WriteJSON(w, response.ErrDefault("请求失败"))
-		return
-	}
-	var req map[string]interface{}
-	if err := decodeJSON(r.Body, &req); err != nil {
-		response.WriteJSON(w, response.ErrDefault("请求参数错误"))
-		return
-	}
-	// No billing any more: every tunnel counts both directions, byte for byte.
-	flow, trafficRatio := int64(tunnelFlowBothDirections), 1.0
-	if err := validateTunnelConnectIPConstraints(req); err != nil {
-		response.WriteJSON(w, response.ErrDefault(err.Error()))
-		return
-	}
-	name := asString(req["name"])
-	if name == "" {
-		response.WriteJSON(w, response.ErrDefault("隧道名称不能为空"))
-		return
-	}
-	nameDup, err := h.repo.TunnelNameExists(name)
-	if err != nil {
-		response.WriteJSON(w, response.Err(-2, err.Error()))
-		return
-	}
-	if nameDup {
-		response.WriteJSON(w, response.ErrDefault("隧道名称重复"))
-		return
-	}
-
-	typeVal := asInt(req["type"], 1)
-	status := asInt(req["status"], 1)
-	inIP := asString(req["inIp"])
-	ipPreference := asString(req["ipPreference"])
-	probeTarget, probeTargetConfigured, err := parseTunnelProbeTargetFromRequest(req)
-	if err != nil {
-		response.WriteJSON(w, response.ErrDefault(err.Error()))
-		return
-	}
-	probeTargetHost := ""
-	probeTargetPort := 0
-	if probeTargetConfigured {
-		probeTargetHost = probeTarget.Host
-		probeTargetPort = probeTarget.Port
-	}
-	now := time.Now().UnixMilli()
-	inx := h.repo.NextIndex("tunnel")
-	localDomain := h.federationLocalDomain()
-
-	tx := h.repo.BeginTx()
-	if tx.Error != nil {
-		response.WriteJSON(w, response.Err(-2, tx.Error.Error()))
-		return
-	}
-	defer func() { tx.Rollback() }()
-
-	runtimeState, err := h.prepareTunnelCreateState(tx, req, typeVal, 0)
-	if err != nil {
-		response.WriteJSON(w, response.ErrDefault(err.Error()))
-		return
-	}
-	runtimeState.IPPreference = ipPreference
-	if strings.TrimSpace(inIP) == "" {
-		inIP = buildTunnelInIP(runtimeState.InNodes, runtimeState.Nodes, ipPreference)
-	}
-	entryNodeIDs := make([]int64, 0, len(runtimeState.InNodes))
-	for _, inNode := range runtimeState.InNodes {
-		if inNode.NodeID > 0 {
-			entryNodeIDs = append(entryNodeIDs, inNode.NodeID)
-		}
-	}
-	if err := h.validateNftablesTunnelStateTx(tx, entryNodeIDs); err != nil {
-		response.WriteJSON(w, response.ErrDefault(err.Error()))
-		return
-	}
-	engine, err := normalizeTunnelEngine(asString(req["engine"]))
-	if err == nil && engine == tunnelEngineRealm {
-		err = h.validateRealmTunnelTx(tx, typeVal, entryNodeIDs)
-	}
-	if err != nil {
-		response.WriteJSON(w, response.ErrDefault(err.Error()))
-		return
-	}
-	if err := validateTunnelRuntimeBeforeApply(runtimeState); err != nil {
-		response.WriteJSON(w, response.ErrDefault(err.Error()))
-		return
-	}
-
-	if len(runtimeState.InNodes) > 0 {
-		firstNodeID := runtimeState.InNodes[0].NodeID
-		isRemote, rUrl, rToken, _ := h.repo.GetNodeRemoteFieldsTx(tx, firstNodeID)
-		if isRemote == 1 {
-			fc := client.NewFederationClient()
-
-			targetProto := "tcp"
-			targetPort := 0
-			targetAddr := ""
-
-			if typeVal == 1 {
-				if len(runtimeState.OutNodes) > 0 {
-					outNode := runtimeState.OutNodes[0]
-					outNodeRec := runtimeState.Nodes[outNode.NodeID]
-					targetAddr = processServerAddress(outNodeRec.ServerIP)
-					if outNode.Port > 0 {
-						targetAddr = fmt.Sprintf("%s:%d", targetAddr, outNode.Port)
-					}
-				}
-				if len(runtimeState.InNodes) > 0 {
-					inNodesRaw := asMapSlice(req["inNodeId"])
-					if len(inNodesRaw) > 0 {
-						targetPort = asInt(inNodesRaw[0]["port"], 0)
-						targetProto = defaultString(asString(inNodesRaw[0]["protocol"]), "tcp")
-					}
-				}
-
-				if targetPort > 0 && targetAddr != "" {
-					inNodeRec := runtimeState.Nodes[firstNodeID]
-					if err := validateRemoteNodePort(inNodeRec, targetPort); err != nil {
-						response.WriteJSON(w, response.ErrDefault(err.Error()))
-						return
-					}
-					domainCfg, _ := h.repo.GetConfigByName("panel_domain")
-					localDomain := ""
-					if domainCfg != nil {
-						localDomain = domainCfg.Value
-					}
-					_, err := fc.CreateTunnel(rUrl.String, rToken.String, localDomain, targetProto, targetPort, targetAddr)
-					if err != nil {
-						response.WriteJSON(w, response.ErrDefault("Remote tunnel creation failed: "+err.Error()))
-						return
-					}
-				}
-			}
-		}
-	}
-
-	var tunnelInIP sql.NullString
-	if trimmed := strings.TrimSpace(inIP); trimmed != "" {
-		tunnelInIP = sql.NullString{String: trimmed, Valid: true}
-	}
-	tunnelProtocol := "tls"
-	if len(runtimeState.InNodes) > 0 && strings.TrimSpace(runtimeState.InNodes[0].Protocol) != "" {
-		tunnelProtocol = strings.TrimSpace(runtimeState.InNodes[0].Protocol)
-	}
-	tunnel := model.Tunnel{
-		Name:            name,
-		TrafficRatio:    trafficRatio,
-		Type:            typeVal,
-		Protocol:        tunnelProtocol,
-		Flow:            flow,
-		CreatedTime:     now,
-		UpdatedTime:     now,
-		Status:          status,
-		InIP:            tunnelInIP,
-		Inx:             inx,
-		IPPreference:    ipPreference,
-		ProbeTargetHost: probeTargetHost,
-		ProbeTargetPort: probeTargetPort,
-		Engine:          engine,
-	}
-	if err := tx.Create(&tunnel).Error; err != nil {
-		response.WriteJSON(w, response.Err(-2, err.Error()))
-		return
-	}
-	tunnelID := tunnel.ID
-	runtimeState.TunnelID = tunnelID
-	var federationBindings []repo.FederationTunnelBinding
-	var federationReleaseRefs []federationRuntimeReleaseRef
-	federationBindings, federationReleaseRefs, err = h.applyFederationRuntime(runtimeState, localDomain)
-	if err != nil {
-		tx.Rollback()
-		err = errors.Join(err, h.releaseFederationRuntimeRefs(federationReleaseRefs))
-		response.WriteJSON(w, response.ErrDefault(err.Error()))
-		return
-	}
-	applyTunnelPortsToRequest(req, runtimeState)
-	if err := h.replaceTunnelChainsTx(tx, tunnelID, req); err != nil {
-		tx.Rollback()
-		err = errors.Join(err, h.releaseFederationRuntimeRefs(federationReleaseRefs))
-		response.WriteJSON(w, response.Err(-2, err.Error()))
-		return
-	}
-	if err := h.repo.ReplaceFederationTunnelBindingsTx(tx, tunnelID, federationBindings); err != nil {
-		tx.Rollback()
-		err = errors.Join(err, h.releaseFederationRuntimeRefs(federationReleaseRefs))
-		response.WriteJSON(w, response.Err(-2, err.Error()))
-		return
-	}
-	if err := tx.Commit().Error; err != nil {
-		tx.Rollback()
-		err = errors.Join(err, h.releaseFederationRuntimeRefs(federationReleaseRefs))
-		response.WriteJSON(w, response.Err(-2, err.Error()))
-		return
-	}
-	if typeVal == 2 {
-		createdChains, createdServices, applyErr := h.applyTunnelRuntime(runtimeState)
-		if applyErr != nil {
-			h.rollbackTunnelRuntime(createdChains, createdServices, tunnelID, tunnelProtocol)
-			if cleanupErr := h.cleanupFederationRuntime(tunnelID); cleanupErr != nil {
-				applyErr = errors.Join(applyErr, cleanupErr)
-			} else {
-				_ = h.deleteTunnelByID(tunnelID)
-			}
-			response.WriteJSON(w, response.ErrDefault(applyErr.Error()))
-			return
-		}
-	}
-	response.WriteJSON(w, response.OKEmpty())
-}
-
-func (h *Handler) cleanupTunnelRuntime(tunnelID int64) {
-	tunnel, err := h.getTunnelRecord(tunnelID)
-	if err != nil || tunnel.Type != 2 {
-		return
-	}
-	chainRows, err := h.listChainNodesForTunnel(tunnelID)
-	if err != nil {
-		return
-	}
-
-	chainName := fmt.Sprintf("chains_%d", tunnelID)
-	serviceNames := tunnelRuntimeServiceNames(tunnelID)
-
-	for _, row := range chainRows {
-		if row.ChainType == 1 {
-			_, _ = h.sendNodeCommand(row.NodeID, "DeleteChains", map[string]interface{}{"chain": chainName}, false, true)
-		} else if row.ChainType == 2 {
-			_, _ = h.sendNodeCommand(row.NodeID, "DeleteChains", map[string]interface{}{"chain": chainName}, false, true)
-			_, _ = h.sendNodeCommand(row.NodeID, "DeleteService", map[string]interface{}{"services": serviceNames}, false, true)
-		} else if row.ChainType == 3 {
-			_, _ = h.sendNodeCommand(row.NodeID, "DeleteService", map[string]interface{}{"services": serviceNames}, false, true)
-		}
-	}
-}
-
-func tunnelRuntimeServiceNames(tunnelID int64) []string {
-	return []string{
-		fmt.Sprintf("tunnel_%d", tunnelID),
-		fmt.Sprintf("%d_tls", tunnelID),
-		fmt.Sprintf("%d_kcp", tunnelID),
-		fmt.Sprintf("%d_wss", tunnelID),
-		fmt.Sprintf("%d_mtls", tunnelID),
-		fmt.Sprintf("%d_mwss", tunnelID),
-		fmt.Sprintf("%d_tcp", tunnelID),
-		fmt.Sprintf("%d_mtcp", tunnelID),
-	}
-}
-
-func tunnelRuntimeNeedsChain(row chainNodeRecord) bool {
-	return row.ChainType == 1 || row.ChainType == 2
-}
-
-func tunnelRuntimeNeedsService(row chainNodeRecord) bool {
-	return row.ChainType == 2 || row.ChainType == 3
-}
-
-func removedTunnelRuntimeNodeIDs(oldRows, newRows []chainNodeRecord, needsRuntime func(chainNodeRecord) bool) []int64 {
-	if len(oldRows) == 0 || needsRuntime == nil {
-		return nil
-	}
-	newRuntimeNodes := make(map[int64]struct{}, len(newRows))
-	for _, row := range newRows {
-		if row.NodeID <= 0 || !needsRuntime(row) {
-			continue
-		}
-		newRuntimeNodes[row.NodeID] = struct{}{}
-	}
-	seen := make(map[int64]struct{}, len(oldRows))
-	removed := make([]int64, 0)
-	for _, row := range oldRows {
-		if row.NodeID <= 0 || !needsRuntime(row) {
-			continue
-		}
-		if _, ok := seen[row.NodeID]; ok {
-			continue
-		}
-		seen[row.NodeID] = struct{}{}
-		if _, stillNeeded := newRuntimeNodes[row.NodeID]; stillNeeded {
-			continue
-		}
-		removed = append(removed, row.NodeID)
-	}
-	return removed
-}
-
-func (h *Handler) cleanupObsoleteTunnelRuntime(tunnelID int64, oldRows, newRows []chainNodeRecord) {
-	if h == nil || tunnelID <= 0 || len(oldRows) == 0 {
-		return
-	}
-	chainName := fmt.Sprintf("chains_%d", tunnelID)
-	for _, nodeID := range removedTunnelRuntimeNodeIDs(oldRows, newRows, tunnelRuntimeNeedsChain) {
-		_, _ = h.sendNodeCommand(nodeID, "DeleteChains", map[string]interface{}{"chain": chainName}, false, true)
-	}
-	serviceNames := tunnelRuntimeServiceNames(tunnelID)
-	for _, nodeID := range removedTunnelRuntimeNodeIDs(oldRows, newRows, tunnelRuntimeNeedsService) {
-		_, _ = h.sendNodeCommand(nodeID, "DeleteService", map[string]interface{}{"services": serviceNames}, false, true)
-	}
-}
 
 func (h *Handler) tunnelGet(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
@@ -401,6 +94,20 @@ func (h *Handler) tunnelUpdate(w http.ResponseWriter, r *http.Request) {
 		probeTargetHost = oldTunnel.ProbeTargetHost
 		probeTargetPort = oldTunnel.ProbeTargetPort
 	}
+	name := asString(req["name"])
+	if current, _ := h.repo.GetTunnelName(id); name != current {
+		if err := h.checkNewTunnelName(name); err != nil {
+			response.WriteJSON(w, response.ErrDefault(err.Error()))
+			return
+		}
+	}
+	entryAddress := oldTunnel.EntryAddress
+	if raw, ok := req["inIp"]; ok {
+		if entryAddress, err = parseEntryAddress(asString(raw)); err != nil {
+			response.WriteJSON(w, response.ErrDefault(err.Error()))
+			return
+		}
+	}
 	oldChainRows, err := h.listChainNodesForTunnel(id)
 	if err != nil {
 		response.WriteJSON(w, response.ErrDefault(err.Error()))
@@ -431,10 +138,6 @@ func (h *Handler) tunnelUpdate(w http.ResponseWriter, r *http.Request) {
 			entryNodeIDs = append(entryNodeIDs, inNode.NodeID)
 		}
 	}
-	if err := h.validateNftablesTunnelStateTx(validationTx, entryNodeIDs); err != nil {
-		response.WriteJSON(w, response.ErrDefault(err.Error()))
-		return
-	}
 	engine := oldTunnel.Engine
 	if raw, ok := req["engine"]; ok {
 		if engine, err = normalizeTunnelEngine(asString(raw)); err != nil {
@@ -458,17 +161,15 @@ func (h *Handler) tunnelUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	inIp := buildTunnelInIP(runtimeState.InNodes, runtimeState.Nodes, ipPreference)
-
 	updateProtocol := "tls"
 	if len(runtimeState.OutNodes) > 0 && strings.TrimSpace(runtimeState.OutNodes[0].Protocol) != "" {
 		updateProtocol = strings.TrimSpace(runtimeState.OutNodes[0].Protocol)
 	} else if len(runtimeState.InNodes) > 0 && strings.TrimSpace(runtimeState.InNodes[0].Protocol) != "" {
 		updateProtocol = strings.TrimSpace(runtimeState.InNodes[0].Protocol)
 	}
-	if err := h.repo.UpdateTunnelTx(validationTx, id, asString(req["name"]), typeVal,
+	if err := h.repo.UpdateTunnelTx(validationTx, id, name, typeVal,
 		flow, trafficRatio, asInt(req["status"], 1),
-		inIp, ipPreference, updateProtocol, probeTargetHost, probeTargetPort, now); err != nil {
+		entryAddress, ipPreference, updateProtocol, probeTargetHost, probeTargetPort, now); err != nil {
 		response.WriteJSON(w, response.Err(-2, err.Error()))
 		return
 	}
@@ -480,9 +181,17 @@ func (h *Handler) tunnelUpdate(w http.ResponseWriter, r *http.Request) {
 		response.WriteJSON(w, response.Err(-2, err.Error()))
 		return
 	}
-	if err := h.cleanupFederationRuntime(id); err != nil {
+	if err := h.validateNftablesTunnelState(entryNodeIDs); err != nil {
 		response.WriteJSON(w, response.ErrDefault(err.Error()))
 		return
+	}
+	var warnings []string
+	if err := h.cleanupFederationRuntime(id); err != nil {
+		var later error
+		if warnings, later = h.releaseLater(id, func(nodeID int64) bool { return runtimeState.Nodes[nodeID] != nil }); later != nil {
+			response.WriteJSON(w, response.ErrDefault(err.Error()))
+			return
+		}
 	}
 	if oldTunnel.Type == 2 && typeVal != 2 {
 		h.cleanupTunnelRuntime(id)
@@ -510,12 +219,12 @@ func (h *Handler) tunnelUpdate(w http.ResponseWriter, r *http.Request) {
 	if err := h.repo.UpdateTunnelTx(
 		tx,
 		id,
-		asString(req["name"]),
+		name,
 		typeVal,
 		flow,
 		trafficRatio,
 		asInt(req["status"], 1),
-		inIp,
+		entryAddress,
 		ipPreference,
 		updateProtocol,
 		probeTargetHost,
@@ -579,6 +288,7 @@ func (h *Handler) tunnelUpdate(w http.ResponseWriter, r *http.Request) {
 		h.syncTunnelForwardsEntryPorts(id, newEntryNodeIDs)
 	}
 
+	rulesNeedSync := tunnelForwardRuntimeNeedsSync(oldTunnel.Type, typeVal, oldEntryNodeIDs, newEntryNodeIDs)
 	if typeVal == 2 {
 		applyRuntime := h.applyTunnelRuntime
 		if oldTunnel != nil && oldTunnel.Type == 2 {
@@ -601,42 +311,37 @@ func (h *Handler) tunnelUpdate(w http.ResponseWriter, r *http.Request) {
 			response.WriteJSON(w, response.ErrDefault(applyErr.Error()))
 			return
 		}
+		warnings = append(warnings, missedServers(runtimeState, createdChains, createdServices)...)
 		newChainRows, _ := h.listChainNodesForTunnel(id)
 		h.cleanupObsoleteTunnelRuntime(id, oldChainRows, newChainRows)
+		// The rules know how many servers there are to try.
+		rulesNeedSync = rulesNeedSync || nextHopCandidates(oldChainRows) != nextHopCandidates(newChainRows)
 	}
 
 	if engine != oldTunnel.Engine {
-		h.switchTunnelEngine(id, tunnelIsRealm(oldTunnel), oldEntryNodeIDs, newEntryNodeIDs)
-		response.WriteJSON(w, response.OKEmpty())
+		writeSaved(w, h.switchTunnelEngine(id, tunnelIsRealm(oldTunnel), oldEntryNodeIDs, newEntryNodeIDs))
 		return
 	}
 	if engine == tunnelEngineRealm {
 		// realm renders whole nodes: re-render the old and new entries
 		// (forward ports, tunnel status).
-		if _, err := h.syncRealmNodes(append(append([]int64{}, oldEntryNodeIDs...), newEntryNodeIDs...), nil); err != nil {
+		missed, err := h.syncRealmNodes(append(append([]int64{}, oldEntryNodeIDs...), newEntryNodeIDs...), nil)
+		if err != nil {
 			response.WriteJSON(w, response.ErrDefault(err.Error()))
 			return
 		}
-		response.WriteJSON(w, response.OKEmpty())
+		writeSaved(w, missed)
 		return
 	}
 
-	oldType := 0
-	if oldTunnel != nil {
-		oldType = oldTunnel.Type
-	}
-	if tunnelForwardRuntimeNeedsSync(oldType, typeVal, oldEntryNodeIDs, newEntryNodeIDs) {
-		forwards, fwdErr := h.listForwardsByTunnel(id)
-		if fwdErr != nil {
-			response.WriteJSON(w, response.OKEmpty())
-			return
-		}
-		for i := range forwards {
-			_ = h.syncForwardServices(&forwards[i], "UpdateService", true)
+	if rulesNeedSync {
+		missed, err := h.syncTunnelForwards(id)
+		warnings = append(warnings, missed...)
+		if err != nil {
+			warnings = append(warnings, err.Error())
 		}
 	}
-
-	response.WriteJSON(w, response.OKEmpty())
+	writeSaved(w, warnings)
 }
 
 func tunnelForwardRuntimeNeedsSync(oldType, newType int, oldEntryNodeIDs, newEntryNodeIDs []int64) bool {
@@ -671,19 +376,6 @@ func sameInt64Set(a, b []int64) bool {
 	return len(m) == 0
 }
 
-func pickForwardPortFromRecords(ports []forwardPortRecord) int {
-	min := 0
-	for _, fp := range ports {
-		if fp.Port <= 0 {
-			continue
-		}
-		if min == 0 || fp.Port < min {
-			min = fp.Port
-		}
-	}
-	return min
-}
-
 func forwardPortNodeIDs(ports []forwardPortRecord) []int64 {
 	ids := make([]int64, 0, len(ports))
 	for _, fp := range ports {
@@ -702,6 +394,9 @@ func (h *Handler) deleteForwardServicesOnNodeBatch(forward *forwardRecord, nodeI
 	if tunnel, err := h.getTunnelRecord(forward.TunnelID); err == nil && tunnelIsRealm(tunnel) {
 		// The forward left a realm tunnel: re-rendering drops it there.
 		_, err := h.syncRealmNodes([]int64{nodeID}, nil)
+		return err
+	}
+	if nft, err := h.leaveNftablesNode(forward.ID, nodeID); nft || err != nil {
 		return err
 	}
 	bases, err := h.forwardServiceBaseCandidates(forward)
@@ -798,67 +493,6 @@ func (h *Handler) cleanupTunnelForwardRuntimesOnRemovedEntryNodes(tunnelID int64
 	}
 }
 
-func (h *Handler) validateForwardPortAvailabilityTx(tx *gorm.DB, node *nodeRecord, port int, currentForwardID int64) error {
-	if h == nil || h.repo == nil || tx == nil || node == nil || port <= 0 {
-		return nil
-	}
-	occupied, err := h.repo.HasOtherForwardOnNodePortTx(tx, node.ID, port, currentForwardID)
-	if err != nil {
-		return err
-	}
-	if occupied {
-		return fmt.Errorf("服务器 %s 端口 %d 已被其他转发占用", node.Name, port)
-	}
-	return nil
-}
-
-func (h *Handler) validateTunnelEntryPortConflictsForNewEntriesTx(tx *gorm.DB, tunnelID int64, oldEntryNodeIDs, newEntryNodeIDs []int64) error {
-	if h == nil || h.repo == nil || tx == nil || tunnelID <= 0 {
-		return nil
-	}
-
-	addedNodeIDs := diffInt64s(newEntryNodeIDs, oldEntryNodeIDs)
-	if len(addedNodeIDs) == 0 {
-		return nil
-	}
-
-	forwards, err := h.repo.ListForwardsByTunnelTx(tx, tunnelID)
-	if err != nil {
-		return err
-	}
-	if len(forwards) == 0 {
-		return nil
-	}
-
-	for i := range forwards {
-		f := &forwards[i]
-		if f == nil {
-			continue
-		}
-		oldPorts, portsErr := h.repo.ListForwardPortsTx(tx, f.ID)
-		if portsErr != nil {
-			return portsErr
-		}
-		port := pickForwardPortFromRecords(oldPorts)
-		if port <= 0 {
-			continue
-		}
-
-		for _, nodeID := range addedNodeIDs {
-			node, nodeErr := h.repo.GetNodeRecordTx(tx, nodeID)
-			if nodeErr != nil {
-				return nodeErr
-			}
-
-			if err := h.validateForwardPortAvailabilityTx(tx, node, port, f.ID); err != nil {
-				return fmt.Errorf("转发 %s 入口端口冲突: %w", f.Name, err)
-			}
-		}
-	}
-
-	return nil
-}
-
 func (h *Handler) syncTunnelForwardsEntryPorts(tunnelID int64, entryNodeIDs []int64) {
 	if h == nil || h.repo == nil || tunnelID <= 0 {
 		return
@@ -926,70 +560,6 @@ func (h *Handler) syncTunnelForwardsEntryPorts(tunnelID int64, entryNodeIDs []in
 	}
 }
 
-// resolvePortForNewEntryNode determines the port for a forward on a newly added
-// entry node. It tries to reuse referencePort (from existing entries); if that
-// port is out of range or already occupied, it picks a random available port
-// for this specific node.
-func (h *Handler) resolvePortForNewEntryNode(nodeID int64, referencePort int, forwardID int64) int {
-	node, err := h.getNodeRecord(nodeID)
-	if err != nil {
-		return referencePort
-	}
-
-	// Check if referencePort is within the node's allowed range.
-	if validateLocalNodePort(node, referencePort) == nil &&
-		validateRemoteNodePort(node, referencePort) == nil {
-		// In range — check availability.
-		occupied, occErr := h.repo.HasOtherForwardOnNodePort(nodeID, referencePort, forwardID)
-		if occErr == nil && !occupied {
-			return referencePort
-		}
-	}
-
-	// referencePort doesn't work for this node; pick a random one.
-	newPort := h.pickRandomPortForNode(nodeID)
-	if newPort > 0 {
-		return newPort
-	}
-	return referencePort // last resort fallback
-}
-
-// pickRandomPortForNode picks a random available port from a single node's
-// port range, excluding ports already occupied by other forwards or chains.
-func (h *Handler) pickRandomPortForNode(nodeID int64) int {
-	portRange, err := h.repo.GetNodePortRange(nodeID)
-	if err != nil {
-		return 0
-	}
-	if portRange == "" {
-		portRange = "1000-65535"
-	}
-
-	nodePorts, err := parsePorts(portRange)
-	if err != nil || len(nodePorts) == 0 {
-		return 0
-	}
-
-	used, err := h.getUsedPorts(nodeID)
-	if err != nil {
-		return 0
-	}
-
-	var available []int
-	for _, p := range nodePorts {
-		if !used[p] {
-			available = append(available, p)
-		}
-	}
-
-	if len(available) == 0 {
-		return 0
-	}
-
-	idx, _ := rand.Int(rand.Reader, big.NewInt(int64(len(available))))
-	return available[idx.Int64()]
-}
-
 func (h *Handler) tunnelDelete(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		response.WriteJSON(w, response.ErrDefault("请求失败"))
@@ -1003,12 +573,46 @@ func (h *Handler) tunnelDelete(w http.ResponseWriter, r *http.Request) {
 		response.WriteJSON(w, response.ErrDefault(err.Error()))
 		return
 	}
-	h.cleanupTunnelRuntime(id)
-	if err := h.deleteTunnelByID(id); err != nil {
+	if err := h.removeTunnel(id); err != nil {
 		response.WriteJSON(w, response.Err(-2, err.Error()))
 		return
 	}
 	response.WriteJSON(w, response.OKEmpty())
+}
+
+// removeTunnel takes a tunnel and its rules off the servers and out of the
+// panel. The rules go first: they would stay on their ports, without a way out.
+func (h *Handler) removeTunnel(id int64) error {
+	nft, entries, err := h.tunnelUsesNftables(id)
+	if err != nil {
+		return err
+	}
+	if tunnel, err := h.getTunnelRecord(id); err == nil && !nft && !tunnelIsRealm(tunnel) {
+		forwards, err := h.listForwardsByTunnel(id)
+		if err != nil {
+			return err
+		}
+		for i := range forwards {
+			err := h.controlForwardServices(&forwards[i], "DeleteService", true)
+			var lost *noAnswer
+			if errors.As(err, &lost) {
+				return fmt.Errorf("规则「%s」没能从共享服务器上删掉：%w。如果对方不再恢复，请先强制删除这条规则", forwards[i].Name, err)
+			}
+			if err != nil {
+				log.Printf("rule of a deleted tunnel not removed tunnel_id=%d forward_id=%d err=%v", id, forwards[i].ID, err)
+			}
+		}
+	}
+	h.cleanupTunnelRuntime(id)
+	if err := h.deleteTunnelByID(id); err != nil {
+		return err
+	}
+	if nft && len(entries) > 0 {
+		if err := h.reconcileNftablesNodeByRequest(entries[0]); err != nil {
+			log.Printf("rules of a deleted tunnel not removed tunnel_id=%d node_id=%d err=%v", id, entries[0], err)
+		}
+	}
+	return nil
 }
 
 func (h *Handler) tunnelDiagnose(w http.ResponseWriter, r *http.Request) {
@@ -1075,113 +679,12 @@ func (h *Handler) tunnelBatchDelete(w http.ResponseWriter, r *http.Request) {
 			failures = appendBatchFailure(failures, id, tunnelName, err)
 			continue
 		}
-		h.cleanupTunnelRuntime(id)
-		if err := h.deleteTunnelByID(id); err != nil {
+		if err := h.removeTunnel(id); err != nil {
 			fail++
 			failures = appendBatchFailure(failures, id, tunnelName, err)
 		} else {
 			success++
 		}
-	}
-	response.WriteJSON(w, response.OK(batchOperationResult{SuccessCount: success, FailCount: fail, Failures: failures}))
-}
-
-func (h *Handler) redeployTunnelAndForwards(tunnelID int64) error {
-	tunnel, err := h.getTunnelRecord(tunnelID)
-	if err != nil {
-		return err
-	}
-
-	if tunnel.Type == 2 {
-		state, err := h.reconstructTunnelState(tunnelID)
-		if err != nil {
-			return err
-		}
-		if err := validateTunnelRuntimeBeforeApply(state); err != nil {
-			return err
-		}
-		if err := h.cleanupFederationRuntime(tunnelID); err != nil {
-			return err
-		}
-		h.cleanupTunnelRuntime(tunnelID)
-		federationBindings, federationReleaseRefs, fedErr := h.applyFederationRuntime(state, h.federationLocalDomain())
-		if fedErr != nil {
-			return errors.Join(fedErr, h.releaseFederationRuntimeRefs(federationReleaseRefs))
-		}
-		tx := h.repo.BeginTx()
-		if tx.Error != nil {
-			return errors.Join(tx.Error, h.releaseFederationRuntimeRefs(federationReleaseRefs))
-		}
-		if replaceErr := h.repo.ReplaceFederationTunnelBindingsTx(tx, tunnelID, federationBindings); replaceErr != nil {
-			tx.Rollback()
-			return errors.Join(replaceErr, h.releaseFederationRuntimeRefs(federationReleaseRefs))
-		}
-		if commitErr := tx.Commit().Error; commitErr != nil {
-			return errors.Join(commitErr, h.releaseFederationRuntimeRefs(federationReleaseRefs))
-		}
-		_, _, applyErr := h.applyTunnelRuntime(state)
-		if applyErr != nil {
-			applyErr = errors.Join(applyErr, h.cleanupFederationRuntime(tunnelID))
-			return applyErr
-		}
-	}
-
-	forwards, err := h.listForwardsByTunnel(tunnelID)
-	if err != nil {
-		return err
-	}
-	for i := range forwards {
-		if err := h.syncForwardServices(&forwards[i], "UpdateService", true); err != nil {
-			return err
-		}
-	}
-
-	return nil
-}
-
-func (h *Handler) tunnelBatchRedeploy(w http.ResponseWriter, r *http.Request) {
-	ids := idsFromBody(r, w)
-	if ids == nil {
-		return
-	}
-	success := 0
-	fail := 0
-	failures := make([]batchFailureDetail, 0)
-	for _, tunnelID := range ids {
-		tunnel, tunnelErr := h.getTunnelRecord(tunnelID)
-		tunnelName := ""
-		if tunnelErr == nil && tunnel != nil {
-			tunnelName, _ = h.repo.GetTunnelName(tunnelID)
-		}
-		if tunnelErr != nil {
-			fail++
-			failures = appendBatchFailure(failures, tunnelID, tunnelName, tunnelErr)
-			continue
-		}
-		if nftMode, entryNodeIDs, modeErr := h.tunnelUsesNftables(tunnelID); modeErr != nil {
-			fail++
-			failures = appendBatchFailure(failures, tunnelID, tunnelName, modeErr)
-			continue
-		} else if nftMode {
-			if len(entryNodeIDs) == 0 {
-				fail++
-				failures = appendBatchFailureReason(failures, tunnelID, tunnelName, "nftables 转发缺少入口服务器")
-				continue
-			}
-			if reconcileErr := h.reconcileNftablesNodeByRequest(entryNodeIDs[0]); reconcileErr != nil {
-				fail++
-				failures = appendBatchFailure(failures, tunnelID, tunnelName, reconcileErr)
-				continue
-			}
-			success++
-			continue
-		}
-		if err := h.redeployTunnelAndForwards(tunnelID); err != nil {
-			fail++
-			failures = appendBatchFailure(failures, tunnelID, tunnelName, err)
-			continue
-		}
-		success++
 	}
 	response.WriteJSON(w, response.OK(batchOperationResult{SuccessCount: success, FailCount: fail, Failures: failures}))
 }
@@ -1211,105 +714,4 @@ func (h *Handler) deleteTunnelByID(id int64) error {
 
 func (h *Handler) tunnelEntryNodeIDs(tunnelID int64) ([]int64, error) {
 	return h.repo.TunnelEntryNodeIDs(tunnelID)
-}
-
-func (h *Handler) pickTunnelPort(tunnelID int64) int {
-	entryNodes, err := h.tunnelEntryNodeIDs(tunnelID)
-	if err != nil || len(entryNodes) == 0 {
-		return 10000
-	}
-
-	var commonAvailable []int
-	firstNode := true
-
-	for _, nodeID := range entryNodes {
-		portRange, err := h.repo.GetNodePortRange(nodeID)
-		if err != nil {
-			continue
-		}
-		if portRange == "" {
-			portRange = "1000-65535"
-		}
-
-		nodePorts, err := parsePorts(portRange)
-		if err != nil {
-			continue
-		}
-
-		used, err := h.getUsedPorts(nodeID)
-		if err != nil {
-			continue
-		}
-
-		var available []int
-		for _, p := range nodePorts {
-			if !used[p] {
-				available = append(available, p)
-			}
-		}
-
-		if firstNode {
-			commonAvailable = available
-			firstNode = false
-		} else {
-			set := make(map[int]bool)
-			for _, p := range available {
-				set[p] = true
-			}
-			var newCommon []int
-			for _, p := range commonAvailable {
-				if set[p] {
-					newCommon = append(newCommon, p)
-				}
-			}
-			commonAvailable = newCommon
-		}
-
-		if len(commonAvailable) == 0 {
-			break
-		}
-	}
-
-	if len(commonAvailable) > 0 {
-		idx, _ := rand.Int(rand.Reader, big.NewInt(int64(len(commonAvailable))))
-		return commonAvailable[idx.Int64()]
-	}
-
-	return 10000
-}
-
-func (h *Handler) getUsedPorts(nodeID int64) (map[int]bool, error) {
-	return h.repo.GetUsedPortsOnNodeAsMap(nodeID)
-}
-
-func parsePorts(portRange string) ([]int, error) {
-	var ports []int
-	parts := strings.Split(portRange, ",")
-	for _, part := range parts {
-		part = strings.TrimSpace(part)
-		if part == "" {
-			continue
-		}
-		if strings.Contains(part, "-") {
-			rangeParts := strings.Split(part, "-")
-			if len(rangeParts) != 2 {
-				return nil, errors.New("invalid port range format")
-			}
-			start, err1 := strconv.Atoi(strings.TrimSpace(rangeParts[0]))
-			end, err2 := strconv.Atoi(strings.TrimSpace(rangeParts[1]))
-			if err1 != nil || err2 != nil || start > end {
-				return nil, errors.New("invalid port range values")
-			}
-			for i := start; i <= end; i++ {
-				ports = append(ports, i)
-			}
-		} else {
-			p, err := strconv.Atoi(part)
-			if err != nil {
-				return nil, errors.New("invalid port value")
-			}
-			ports = append(ports, p)
-		}
-	}
-	return ports, nil
 }

@@ -88,21 +88,16 @@ func (r *Repository) ListActiveTunnelIDsByNode(nodeID int64) ([]int64, error) {
 	return ids, nil
 }
 
-func (r *Repository) ListActiveForwardIDsByNode(nodeID int64) ([]int64, error) {
+// ListTunnelNamesByNode names the tunnels a server is part of, switched off or
+// not.
+func (r *Repository) ListTunnelNamesByNode(nodeID int64) ([]string, error) {
 	if r == nil || r.db == nil {
 		return nil, errors.New("repository not initialized")
 	}
-	var ids []int64
-	err := r.db.Model(&model.ForwardPort{}).
-		Joins("JOIN forward ON forward.id = forward_port.forward_id").
-		Where("forward_port.node_id = ? AND forward.status = 1", nodeID).
-		Select("DISTINCT forward_port.forward_id").
-		Order("forward_port.forward_id ASC").
-		Pluck("forward_port.forward_id", &ids).Error
-	if err != nil {
-		return nil, err
-	}
-	return ids, nil
+	var names []string
+	return names, r.db.Model(&model.Tunnel{}).
+		Where("id IN (?)", r.db.Model(&model.ChainTunnel{}).Select("tunnel_id").Where("node_id = ?", nodeID)).
+		Order("inx ASC, id ASC").Pluck("name", &names).Error
 }
 
 func (r *Repository) ListForwardIDsByNode(nodeID int64) ([]int64, error) {
@@ -182,27 +177,6 @@ func (r *Repository) HasOtherForwardOnNodePortTx(tx *gorm.DB, nodeID int64, port
 		return false, err
 	}
 	return count > 0, nil
-}
-
-func (r *Repository) GetTunnelOutProtocol(tunnelID int64) (string, error) {
-	if r == nil || r.db == nil {
-		return "", errors.New("repository not initialized")
-	}
-	var ct model.ChainTunnel
-	err := r.db.Select("protocol").
-		Where("tunnel_id = ? AND chain_type = ?", tunnelID, "3").
-		Order("id ASC").
-		Take(&ct).Error
-	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return "", nil
-		}
-		return "", err
-	}
-	if ct.Protocol.Valid {
-		return ct.Protocol.String, nil
-	}
-	return "", nil
 }
 
 func (r *Repository) GetNodeRecord(nodeID int64) (*model.NodeRecord, error) {

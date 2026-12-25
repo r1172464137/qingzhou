@@ -146,6 +146,8 @@ func TestForwardAndTunnelDiagnoseContracts(t *testing.T) {
 func TestForwardSwitchTunnelRollbackOnSyncFailure(t *testing.T) {
 	secret := "contract-jwt-secret"
 	router, repo := setupContractRouter(t, secret)
+	server := httptest.NewServer(router)
+	defer server.Close()
 	now := time.Now().UnixMilli()
 
 	adminToken, err := auth.GenerateToken(1, "admin_user", 0, secret)
@@ -223,6 +225,12 @@ func TestForwardSwitchTunnelRollbackOnSyncFailure(t *testing.T) {
 		t.Fatalf("insert forward_port: %v", err)
 	}
 
+	stopNode := startMockNodeSessionWithCommandFailures(t, server.URL, "switch-node-b-secret", map[string]string{
+		"updateservice": "listen tcp [::]:22005: bind: address already in use",
+	})
+	defer stopNode()
+	waitNodeStatus(t, repo, nodeB, 1)
+
 	payload := `{"id":` + jsonNumber(forwardID) + `,"tunnelId":` + jsonNumber(tunnelB) + `}`
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/forward/update", bytes.NewBufferString(payload))
 	req.Header.Set("Authorization", adminToken)
@@ -235,8 +243,8 @@ func TestForwardSwitchTunnelRollbackOnSyncFailure(t *testing.T) {
 	if err := json.NewDecoder(res.Body).Decode(&out); err != nil {
 		t.Fatalf("decode response: %v", err)
 	}
-	if out.Code == 0 {
-		t.Fatalf("expected update failure when node is offline")
+	if out.Code == 0 || !strings.Contains(out.Msg, "switch-node-b") || !strings.Contains(out.Msg, "已被占用") {
+		t.Fatalf("expected the refusal of the new entry server, got code=%d msg=%q", out.Code, out.Msg)
 	}
 
 	tunnelAfter := mustQueryInt64(t, repo, `SELECT tunnel_id FROM forward WHERE id = ?`, forwardID)
@@ -463,13 +471,6 @@ func TestForwardUpdateRecoversFromAddressInUseContract(t *testing.T) {
 
 	now := time.Now().UnixMilli()
 	if err := repo.DB().Exec(`
-		INSERT INTO user(id, user, pwd, role_id, exp_time, flow, in_flow, out_flow, flow_reset_time, num, created_time, updated_time, status)
-		VALUES(202, 'forward_bind_retry_user', 'pwd', 1, 2727251700000, 99999, 0, 0, 1, 99999, ?, ?, 1)
-	`, now, now).Error; err != nil {
-		t.Fatalf("insert user: %v", err)
-	}
-
-	if err := repo.DB().Exec(`
 		INSERT INTO tunnel(name, traffic_ratio, type, protocol, flow, created_time, updated_time, status, in_ip, inx)
 		VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`, "forward-bind-retry-tunnel", 1.0, 1, "tls", 99999, now, now, 1, nil, 0).Error; err != nil {
@@ -490,13 +491,6 @@ func TestForwardUpdateRecoversFromAddressInUseContract(t *testing.T) {
 		VALUES(?, 1, ?, 44001, 'round', 1, 'tls')
 	`, tunnelID, nodeID).Error; err != nil {
 		t.Fatalf("insert chain_tunnel: %v", err)
-	}
-
-	if err := repo.DB().Exec(`
-		INSERT INTO user_tunnel(id, user_id, tunnel_id, speed_id, num, flow, in_flow, out_flow, flow_reset_time, exp_time, status)
-		VALUES(41, 202, ?, NULL, 999, 99999, 0, 0, 1, 2727251700000, 1)
-	`, tunnelID).Error; err != nil {
-		t.Fatalf("insert user_tunnel: %v", err)
 	}
 
 	createPayload := map[string]interface{}{
@@ -525,12 +519,12 @@ func TestForwardUpdateRecoversFromAddressInUseContract(t *testing.T) {
 	var mu sync.Mutex
 	counts := map[string]int{}
 	var addServiceAddrs []string
+	var deleted string
 	triggerConflict := false
 	stopNode := startMockNodeSessionWithCommandRecorder(t, server.URL, "forward-bind-retry-secret", func(cmdType string, data json.RawMessage) (bool, string) {
 		key := strings.ToLower(strings.TrimSpace(cmdType))
 		mu.Lock()
 		counts[key]++
-		attempt := counts[key]
 		if strings.EqualFold(strings.TrimSpace(cmdType), "AddService") || strings.EqualFold(strings.TrimSpace(cmdType), "UpdateService") {
 			var services []map[string]interface{}
 			if err := json.Unmarshal(data, &services); err == nil {
@@ -541,15 +535,11 @@ func TestForwardUpdateRecoversFromAddressInUseContract(t *testing.T) {
 				}
 			}
 		}
-		shouldFail := false
-		if triggerConflict {
-			if strings.EqualFold(strings.TrimSpace(cmdType), "UpdateService") && attempt == 1 {
-				shouldFail = true
-			}
-			if strings.EqualFold(strings.TrimSpace(cmdType), "AddService") && attempt == 1 {
-				shouldFail = true
-			}
+		if key == "deleteservice" {
+			deleted = string(data)
 		}
+		// The port is held under the old name until that is deleted.
+		shouldFail := triggerConflict && key == "updateservice" && counts["deleteservice"] == 0
 		mu.Unlock()
 		if shouldFail {
 			return true, "create service 57_7_7_tcp failed: listen tcp4 0.0.0.0:46222: bind: address alreadyin use"
@@ -559,6 +549,15 @@ func TestForwardUpdateRecoversFromAddressInUseContract(t *testing.T) {
 	defer stopNode()
 	waitNodeStatus(t, repo, nodeID, 1)
 	waitForwardPushed(t, &mu, counts)
+
+	// A grant for the owner of the rule changes the names of its services.
+	if err := repo.DB().Exec(`
+		INSERT INTO user_tunnel(id, user_id, tunnel_id, speed_id, num, flow, in_flow, out_flow, flow_reset_time, exp_time, status)
+		VALUES(41, 1, ?, NULL, 999, 99999, 0, 0, 1, 2727251700000, 1)
+	`, tunnelID).Error; err != nil {
+		t.Fatalf("insert user_tunnel: %v", err)
+	}
+	oldName, newName := jsonNumber(forwardID)+"_1_0_tcp", jsonNumber(forwardID)+"_1_41_tcp"
 
 	mu.Lock()
 	counts = map[string]int{}
@@ -587,14 +586,11 @@ func TestForwardUpdateRecoversFromAddressInUseContract(t *testing.T) {
 	mu.Lock()
 	defer mu.Unlock()
 	boundPort := mustQueryInt(t, repo, `SELECT port FROM forward_port WHERE forward_id = ? LIMIT 1`, forwardID)
-	if counts["updateservice"] != 1 {
-		t.Fatalf("expected one UpdateService attempt, got %d (%v)", counts["updateservice"], counts)
+	if counts["updateservice"] != 2 || counts["deleteservice"] != 1 {
+		t.Fatalf("expected a second UpdateService after one DeleteService (%v)", counts)
 	}
-	if counts["deleteservice"] == 0 {
-		t.Fatalf("expected DeleteService cleanup after address-in-use (%v)", counts)
-	}
-	if counts["addservice"] < 2 {
-		t.Fatalf("expected AddService retry path to run at least twice total, got %d (%v)", counts["addservice"], counts)
+	if !strings.Contains(deleted, oldName) || strings.Contains(deleted, newName) {
+		t.Fatalf("expected only the old names to be deleted, got %s", deleted)
 	}
 	foundBindAddr := false
 	for _, addr := range addServiceAddrs {

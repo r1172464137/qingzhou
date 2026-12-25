@@ -103,6 +103,35 @@ func TestSubscriptionFormats(t *testing.T) {
 	}
 }
 
+// Over TLS sing-box turns "auto" into "zero", which Xray drops. Clients and
+// exits of a sing-box server get a cipher; one that a link names stays.
+func TestSingboxVMessCipher(t *testing.T) {
+	own := Inbound{Protocol: ProtocolVMess, Settings: Settings{UUID: testUUID}, Transport: Transport{Type: TransportWS, Path: "/ws"},
+		Security: Security{Type: SecurityTLS, SNI: "a.example.com", CertMode: CertModeSelf}}
+	imported := func(cipher string) Endpoint {
+		return Endpoint{Host: "203.0.113.1", Port: 443, Proxy: Proxy{"type": "vmess", "server": "203.0.113.1", "port": 443,
+			"uuid": testUUID, "cipher": cipher, "tls": true}}
+	}
+	for name, tc := range map[string]struct {
+		e    Endpoint
+		want string
+	}{
+		"own":             {Endpoint{Host: "203.0.113.1", Port: 443, Inbound: own}, "aes-128-gcm"},
+		"imported, auto":  {imported("auto"), "aes-128-gcm"},
+		"imported, unset": {imported(""), "aes-128-gcm"},
+		"imported, named": {imported("chacha20-poly1305"), "chacha20-poly1305"},
+	} {
+		client, ok := SingboxOutbounds(tc.e)
+		if !ok || client[0]["security"] != tc.want {
+			t.Errorf("%s: client %v", name, client)
+		}
+		exit, err := singboxChainOutbounds(tc.e, "via", 0, false)
+		if err != nil || exit[0].(obj)["security"] != tc.want {
+			t.Errorf("%s: exit %v %v", name, exit, err)
+		}
+	}
+}
+
 func TestSubscriptionEmpty(t *testing.T) {
 	for _, f := range []string{FormatBase64, FormatClash, FormatSingbox, FormatSurge} {
 		if _, _, err := Subscription(f, nil, SubOptions{}); err != nil {
@@ -169,7 +198,7 @@ func TestSharePhase3(t *testing.T) {
 	assertGolden(t, "share-phase3.golden.txt", all.String())
 	out := all.String()
 	for _, want := range []string{
-		"hysteria2://hy2-secret@203.0.113.10:443/?insecure=1&sni=www.bing.com#hysteria2",
+		"hysteria2://hy2-secret@203.0.113.10:443/?insecure=1&pinSHA256=ccf72380a62a235fbf5474c2a85f6f68d0a1398f2dada1b19df37e10d4aea723&sni=www.bing.com#hysteria2",
 		"plugin=shadow-tls%3Bhost%3Dwww.microsoft.com%3Bpassword%3Dstls-secret-123%3Bversion%3D3",
 		"snell = snell, 203.0.113.10, 6160, psk=psk-cccccccc, version=5, reuse=true, tfo=true, shadow-tls-password=stls-pass-2, shadow-tls-sni=www.microsoft.com, shadow-tls-version=3",
 		"tuic-v5, 203.0.113.10, 8443",

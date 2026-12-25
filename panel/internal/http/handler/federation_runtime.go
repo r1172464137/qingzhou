@@ -1,9 +1,9 @@
 package handler
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -22,18 +22,6 @@ type federationRuntimeReleaseRef struct {
 
 func federationRuntimeResourceKey(tunnelID int64, nodeID int64, chainType int, hopInx int) string {
 	return fmt.Sprintf("tunnel:%d:node:%d:type:%d:hop:%d", tunnelID, nodeID, chainType, hopInx)
-}
-
-func remoteShareIDFromConfig(raw string) int64 {
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
-		return 0
-	}
-	var cfg map[string]interface{}
-	if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
-		return 0
-	}
-	return asInt64(cfg["shareId"], 0)
 }
 
 func (h *Handler) federationLocalDomain() string {
@@ -70,6 +58,9 @@ func (h *Handler) applyFederationRuntime(state *tunnelCreateState, localDomain s
 			ResourceKey:   resourceKey,
 			Protocol:      defaultString(outNode.Protocol, "tls"),
 			RequestedPort: outNode.Port,
+		}
+		if err := h.finishReleases(remoteURL, resourceKey); err != nil {
+			return bindings, releaseRefs, fmt.Errorf("远程服务器 %s 清理旧线路失败: %w", nodeDisplayName(node), err)
 		}
 		reserveRes, err := fc.ReservePort(remoteURL, remoteToken, localDomain, reserveReq)
 		if err != nil && reserveReq.RequestedPort > 0 {
@@ -138,6 +129,9 @@ func (h *Handler) applyFederationRuntime(state *tunnelCreateState, localDomain s
 				ResourceKey:   resourceKey,
 				Protocol:      defaultString(chainNode.Protocol, "tls"),
 				RequestedPort: chainNode.Port,
+			}
+			if err := h.finishReleases(remoteURL, resourceKey); err != nil {
+				return bindings, releaseRefs, fmt.Errorf("远程服务器 %s 清理旧线路失败: %w", nodeDisplayName(node), err)
 			}
 			reserveRes, err := fc.ReservePort(remoteURL, remoteToken, localDomain, reserveReq)
 			if err != nil && reserveReq.RequestedPort > 0 {
@@ -219,14 +213,23 @@ func (h *Handler) applyFederationRuntime(state *tunnelCreateState, localDomain s
 	return bindings, releaseRefs, nil
 }
 
+// releaseRemoteRole gives a line back to the panel it belongs to. One that does
+// not know the share any more has removed its lines with it.
+func (h *Handler) releaseRemoteRole(url, token string, req client.RuntimeReleaseRoleRequest) error {
+	err := client.NewFederationClient().ReleaseRole(url, token, h.federationLocalDomain(), req)
+	var refusal *client.Refusal
+	if errors.As(err, &refusal) && (refusal.Msg == "Invalid token" || refusal.Msg == "Unauthorized") {
+		return nil
+	}
+	return err
+}
+
 // releaseFederationRuntimeRefs is used after the caller has rolled back its
 // transaction. Failed releases survive process restarts in a separate queue.
 func (h *Handler) releaseFederationRuntimeRefs(refs []federationRuntimeReleaseRef) error {
 	if h == nil || len(refs) == 0 {
 		return nil
 	}
-	fc := client.NewFederationClient()
-	localDomain := h.federationLocalDomain()
 	var failures []error
 	for i := len(refs) - 1; i >= 0; i-- {
 		ref := refs[i]
@@ -241,7 +244,7 @@ func (h *Handler) releaseFederationRuntimeRefs(refs []federationRuntimeReleaseRe
 		req := client.RuntimeReleaseRoleRequest{
 			BindingID: ref.BindingID, ReservationID: ref.ReservationID, ResourceKey: ref.ResourceKey,
 		}
-		if err := fc.ReleaseRole(ref.RemoteURL, ref.RemoteToken, localDomain, req); err != nil {
+		if err := h.releaseRemoteRole(ref.RemoteURL, ref.RemoteToken, req); err != nil {
 			failures = append(failures, err)
 			continue
 		}
@@ -289,13 +292,13 @@ func (h *Handler) releaseFederationTunnelBinding(b repo.FederationTunnelBinding)
 	}
 	remoteToken := strings.TrimSpace(node.RemoteToken.String)
 	if remoteURL == "" || remoteToken == "" {
-		return fmt.Errorf("共享服务器 %d 缺少连接配置，保留待清理绑定", b.NodeID)
+		return fmt.Errorf("共享服务器 %s 缺少连接配置，保留待清理绑定", node.Name)
 	}
 	req := client.RuntimeReleaseRoleRequest{
 		BindingID: strings.TrimSpace(b.RemoteBindingID), ResourceKey: strings.TrimSpace(b.ResourceKey),
 	}
-	if err := client.NewFederationClient().ReleaseRole(remoteURL, remoteToken, h.federationLocalDomain(), req); err != nil {
-		return fmt.Errorf("共享服务器 %d 清理失败: %w", b.NodeID, err)
+	if err := h.releaseRemoteRole(remoteURL, remoteToken, req); err != nil {
+		return fmt.Errorf("共享服务器 %s 清理失败: %w", node.Name, err)
 	}
 	return h.repo.DeleteFederationTunnelBinding(b.ID)
 }
@@ -316,18 +319,68 @@ func (h *Handler) retryPendingFederationRuntimeCleanup() error {
 	if err != nil {
 		return errors.Join(append(failures, err)...)
 	}
-	fc := client.NewFederationClient()
 	for _, item := range pending {
-		req := client.RuntimeReleaseRoleRequest{
-			BindingID: item.BindingID, ReservationID: item.ReservationID, ResourceKey: item.ResourceKey,
-		}
-		if err := fc.ReleaseRole(item.RemoteURL, item.RemoteToken, h.federationLocalDomain(), req); err != nil {
-			failures = append(failures, err)
-			continue
-		}
-		if err := h.repo.DeletePendingFederationRelease(item.ID); err != nil {
-			failures = append(failures, err)
-		}
+		failures = append(failures, h.finishRelease(item))
 	}
 	return errors.Join(failures...)
+}
+
+func (h *Handler) finishRelease(item model.FederationPendingRelease) error {
+	if err := h.releaseRemoteRole(item.RemoteURL, item.RemoteToken, client.RuntimeReleaseRoleRequest{
+		BindingID: item.BindingID, ReservationID: item.ReservationID, ResourceKey: item.ResourceKey,
+	}); err != nil {
+		return err
+	}
+	return h.repo.DeletePendingFederationRelease(item.ID)
+}
+
+// finishReleases gives back what a line had before it is set up again: the
+// other panel would return the same one, and the release still due end it.
+func (h *Handler) finishReleases(remoteURL, resourceKey string) error {
+	pending, err := h.repo.ListPendingFederationReleases()
+	if err != nil {
+		return err
+	}
+	for _, item := range pending {
+		if item.RemoteURL == remoteURL && item.ResourceKey == resourceKey {
+			if err := h.finishRelease(item); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// releaseLater leaves the lines of a tunnel that could not be given back to the
+// background, so that a panel that does not answer keeps nobody from changing
+// or deleting the tunnel. It says which servers they are on. Lines on a server
+// that the tunnel still uses stay, and are an error.
+func (h *Handler) releaseLater(tunnelID int64, used func(nodeID int64) bool) ([]string, error) {
+	bindings, err := h.repo.ListFederationTunnelBindingsForCleanup(tunnelID)
+	if err != nil {
+		return nil, err
+	}
+	if slices.ContainsFunc(bindings, func(b repo.FederationTunnelBinding) bool { return used(b.NodeID) }) {
+		return nil, errors.New("tunnel still uses the server")
+	}
+	var warnings []string
+	for _, b := range bindings {
+		node, err := h.repo.GetNodeByID(b.NodeID)
+		if err != nil {
+			return nil, err
+		}
+		if node != nil && node.RemoteToken.String != "" {
+			if err := h.repo.SavePendingFederationRelease(&model.FederationPendingRelease{
+				RemoteURL: defaultString(b.RemoteURL, node.RemoteURL.String), RemoteToken: node.RemoteToken.String,
+				BindingID: b.RemoteBindingID, ResourceKey: b.ResourceKey,
+			}); err != nil {
+				return nil, err
+			}
+			warnings = append(warnings, fmt.Sprintf("共享服务器 %s 上的旧线路还没有清除，等它恢复后会自动清除", node.Name))
+		}
+		if err := h.repo.DeleteFederationTunnelBinding(b.ID); err != nil {
+			return nil, err
+		}
+	}
+	return warnings, nil
 }

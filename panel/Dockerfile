@@ -39,7 +39,7 @@ ENTRYPOINT ["/frontend"]
 FROM debian:bookworm-slim AS base
 WORKDIR /app
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates wget && rm -rf /var/lib/apt/lists/*
-ENV SERVER_ADDR=:6365 DB_PATH=/app/data/qingzhou.db LOG_DIR=/app/logs
+ENV SERVER_ADDR=:6365 DB_PATH=/app/data/qingzhou.db LOG_DIR=/app/logs QINGZHOU_CONTAINER=1
 EXPOSE 6365
 
 FROM base AS panel

@@ -32,6 +32,9 @@ type NodePlan struct {
 	Generation string
 	NodeID     int64
 	Rules      []Rule
+	// Saved is the rule that was just saved. It is refused if the server cannot
+	// listen on its address, while older ones go on, on all addresses.
+	Saved int64
 }
 
 type SSHConfig struct {

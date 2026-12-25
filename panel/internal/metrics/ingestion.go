@@ -7,10 +7,11 @@ import (
 	"sync"
 	"time"
 
-	"github.com/google/uuid"
 	"go-backend/internal/monitoring"
 	"go-backend/internal/store/model"
 	"go-backend/internal/store/repo"
+
+	"github.com/google/uuid"
 )
 
 type SystemInfo struct {
@@ -31,8 +32,9 @@ type SystemInfo struct {
 	ProcessCount     int64   `json:"process_count"`
 }
 
-// NodeTrafficRetention keeps a little over a year of node traffic.
-const NodeTrafficRetention = 400 * 24 * time.Hour
+// TrafficRetention keeps a little over a year of server and subscription
+// traffic, for the monthly views.
+const TrafficRetention = 400 * 24 * time.Hour
 
 type IngestionService struct {
 	repo          *repo.Repository
@@ -176,15 +178,11 @@ func (s *IngestionService) pruneMetricsAt(now time.Time) {
 	if err := s.repo.PruneNodeLatencySamples(cutoff); err != nil {
 		log.Printf("monitoring prune failed op=node_latency_sample cutoff=%d err=%v", cutoff, err)
 	}
-	if err := s.repo.PruneNodeTraffic(now.Add(-NodeTrafficRetention).UnixMilli()); err != nil {
+	cutoff = now.Add(-TrafficRetention).UnixMilli()
+	if err := s.repo.PruneNodeTraffic(cutoff); err != nil {
 		log.Printf("monitoring prune failed op=node_traffic err=%v", err)
 	}
-}
-
-func (s *IngestionService) GetLatestMetric(nodeID int64) (*model.NodeMetric, error) {
-	return s.repo.GetLatestNodeMetric(nodeID)
-}
-
-func (s *IngestionService) GetMetrics(nodeID int64, startMs, endMs int64) ([]model.NodeMetric, error) {
-	return s.repo.GetNodeMetrics(nodeID, startMs, endMs)
+	if err := s.repo.PurgeSubscriptionTraffic(cutoff); err != nil {
+		log.Printf("monitoring prune failed op=subscription_traffic err=%v", err)
+	}
 }

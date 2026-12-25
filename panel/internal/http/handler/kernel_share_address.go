@@ -51,6 +51,16 @@ func inboundShareAddress(row *model.NodeInbound, node *model.Node) string {
 	}
 }
 
+// checkPlainHost refuses what would end up in the links as a part of the
+// address: a scheme, a port, a path.
+func checkPlainHost(host string) error {
+	host = strings.TrimSpace(host)
+	if _, err := netip.ParseAddr(strings.Trim(host, "[]")); err != nil && strings.ContainsAny(host, " \t/:?#@,'\"") {
+		return errText("地址只填域名或 IP，不要带 https://、端口或空格")
+	}
+	return nil
+}
+
 func validateShareAddress(mode, host string, node *model.Node) error {
 	switch mode {
 	case "auto":
@@ -59,6 +69,7 @@ func validateShareAddress(mode, host string, node *model.Node) error {
 		if strings.TrimSpace(host) == "" {
 			return errText("请填写自定义分享地址")
 		}
+		return checkPlainHost(host)
 	case "ipv4", "ipv6":
 		if nodeShareIP(node, mode == "ipv6") == "" {
 			return errText("服务器未设置可用的 " + map[string]string{"ipv4": "IPv4", "ipv6": "IPv6"}[mode] + " 地址")

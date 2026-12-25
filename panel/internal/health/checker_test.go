@@ -3,6 +3,7 @@ package health
 import (
 	"context"
 	"net"
+	"slices"
 	"testing"
 	"time"
 
@@ -474,4 +475,45 @@ func TestCheckerConcurrencyPreventsSlowMonitorBlockingOthers(t *testing.T) {
 
 	cancel()
 	checker.Stop()
+}
+
+// Results are stored every 30 s. An outage in between must be in the history
+// all the same, with its beginning and its end.
+func TestShortOutageIsStored(t *testing.T) {
+	r, err := repo.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	m := &model.ServiceMonitor{Name: "site", Type: "tcp", Target: "192.0.2.1:443", IntervalSec: 1, NodeID: 7, Enabled: 1}
+	if err := r.CreateServiceMonitor(m); err != nil {
+		t.Fatal(err)
+	}
+	answer := &fakeCommander{}
+	checker := NewChecker(r, answer)
+	round := func(up bool) {
+		answer.res = ws.CommandResult{Success: true, Data: map[string]interface{}{"success": up, "latencyMs": float64(1)}}
+		checker.mu.Lock()
+		delete(checker.lastRun, m.ID)
+		checker.mu.Unlock()
+		if err := r.DB().Exec("UPDATE service_monitor_result SET timestamp = timestamp - 2000").Error; err != nil {
+			t.Fatal(err)
+		}
+		checker.runChecks(context.Background())
+		checker.wg.Wait()
+	}
+	for _, up := range []bool{true, true, false, false, true, true} {
+		round(up)
+	}
+	rows, err := r.GetServiceMonitorResults(m.ID, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []int
+	for _, row := range rows {
+		got = append(got, row.Success)
+	}
+	if !slices.Equal(got, []int{1, 0, 1}) {
+		t.Fatalf("%v", got)
+	}
 }

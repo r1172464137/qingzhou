@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -29,13 +30,7 @@ func (h *Handler) syncForwardServicesWithWarnings(forward *forwardRecord, method
 		return nil, err
 	}
 	if nftMode {
-		if err := h.validateNftablesForwardRequest(tunnel, forward.RemoteAddr, entryNodeIDs); err != nil {
-			return nil, err
-		}
-		if len(entryNodeIDs) == 0 {
-			return nil, errors.New("nftables 转发缺少入口服务器")
-		}
-		return nil, h.syncNftablesNode(entryNodeIDs[0])
+		return nil, h.syncNftablesForward(tunnel, forward, entryNodeIDs)
 	}
 	if tunnelIsRealm(tunnel) {
 		return h.syncRealmForward(forward, nil)
@@ -56,120 +51,133 @@ func (h *Handler) syncForwardServicesWithWarnings(forward *forwardRecord, method
 		return nil, err
 	}
 	serviceBase := buildForwardServiceBaseWithResolvedUserTunnel(forward.ID, forward.UserID, userTunnelID)
+	nextHopCandidateCount := 0
+	if tunnel.Type == 2 {
+		chainRows, err := h.listChainNodesForTunnel(tunnel.ID)
+		if err != nil {
+			return nil, err
+		}
+		nextHopCandidateCount = nextHopCandidates(chainRows)
+	}
 
 	for _, fp := range ports {
 		node, err := h.getNodeRecord(fp.NodeID)
 		if err != nil {
 			return nil, err
 		}
-		services := buildForwardServiceConfigs(serviceBase, forward, tunnel, node, fp.Port, strings.TrimSpace(fp.InIP))
+		services := buildForwardServiceConfigs(serviceBase, forward, tunnel, node, fp.Port, strings.TrimSpace(fp.InIP), nextHopCandidateCount)
 		_, err = h.sendNodeCommand(node.ID, method, services, true, false)
-		if err != nil && allowFallbackAdd && method == "UpdateService" {
-			if isNotFoundError(err) {
-				if delErr := h.deleteForwardServicesOnNode(forward, node.ID); delErr != nil && !isNotFoundError(delErr) {
-					return warnings, fmt.Errorf("服务器 %s 清理旧服务失败: %w", node.Name, delErr)
-				}
+		if isNotFoundError(err) && allowFallbackAdd && method == "UpdateService" {
+			// Older agents only update what they have.
+			if delErr := h.deleteForwardServicesOnNode(forward, node.ID); delErr != nil && !isNotFoundError(delErr) {
+				return warnings, fmt.Errorf("服务器 %s 清理旧服务失败: %w", node.Name, delErr)
 			}
 			_, err = h.sendNodeCommand(node.ID, "AddService", services, true, false)
 		}
-		if err != nil && strings.EqualFold(strings.TrimSpace(method), "UpdateService") && isAddressAlreadyInUseError(err) {
-			err = h.rebindForwardServiceOnSelfOccupiedPort(forward, node, fp.Port, services)
+		if isAddressAlreadyInUseError(err) && strings.EqualFold(strings.TrimSpace(method), "UpdateService") {
+			err = h.rebindForwardServiceOnSelfOccupiedPort(forward, node, serviceBase, services, err)
 		}
-		if err != nil && strings.EqualFold(strings.TrimSpace(method), "UpdateService") && isCannotAssignRequestedAddressError(err) {
-			var warning string
-			warning, err = h.fallbackForwardPortToDefaultBind(forward, tunnel, node, fp, serviceBase)
-			if err == nil && warning != "" {
-				warnings = append(warnings, warning)
+		if err == nil && forward.Status != 1 {
+			// The agent starts what it is sent.
+			var missing error
+			if _, missing, err = h.controlForwardServicesOnNode(node.ID, []string{serviceBase}, "PauseService"); err == nil {
+				err = missing
 			}
 		}
 		// When a node is offline, skip it with a warning instead of failing.
 		// This lets users modify forward rules even when some entry nodes are down.
-		if err != nil && isNodeOfflineOrTimeoutError(err) {
-			warnings = append(warnings, fmt.Sprintf("服务器 %s 不在线，已跳过下发", node.Name))
+		if isNodeOfflineOrTimeoutError(err) {
+			warnings = append(warnings, offlineWarning(node))
 			continue
 		}
 		if err != nil {
-			return warnings, fmt.Errorf("服务器 %s 下发失败: %w", node.Name, err)
-		}
-	}
-
-	// Keep paused forwards paused after UpdateService/AddService, since agent-side UpdateService
-	// always restarts services.
-	if forward.Status != 1 {
-		if err := h.controlForwardServices(forward, "PauseService", false); err != nil {
-			return warnings, err
+			return warnings, forwardRefusal(node, fp, err)
 		}
 	}
 	return warnings, nil
 }
 
-func (h *Handler) fallbackForwardPortToDefaultBind(forward *forwardRecord, tunnel *tunnelRecord, node *nodeRecord, fp forwardPortRecord, serviceBase string) (string, error) {
-	if h == nil || forward == nil || tunnel == nil || node == nil {
-		return "", errors.New("invalid bind fallback context")
+// sendForward sends a rule to its servers. When the panel has chosen the port
+// (auto), it chooses again if the port turns out to be taken: it knows what its
+// own rules, tunnels and nodes use, but not the other programs of a server, nor
+// the ports of its outgoing connections.
+func (h *Handler) sendForward(forward *forwardRecord, inIP string, auto bool) ([]string, error) {
+	h.startSharedTraffic(forward.ID)
+	warnings, err := h.syncForwardServicesWithWarnings(forward, "UpdateService", true)
+	for tries := 0; auto && tries < 5 && isAddressAlreadyInUseError(err); tries++ {
+		port := h.pickTunnelPort(forward.TunnelID)
+		if port <= 0 {
+			return warnings, errNoFreePort
+		}
+		if err := h.replaceForwardPorts(forward.ID, forward.TunnelID, port, inIP); err != nil {
+			return warnings, err
+		}
+		warnings, err = h.syncForwardServicesWithWarnings(forward, "UpdateService", true)
 	}
-	if fp.Port <= 0 {
-		return "", errors.New("invalid forward port")
-	}
-	explicitBindIP := strings.TrimSpace(fp.InIP)
-	if explicitBindIP == "" {
-		return "", errors.New("default bind address cannot be assigned")
-	}
-
-	if err := h.deleteForwardServicesOnNode(forward, node.ID); err != nil {
-		return "", err
-	}
-
-	time.Sleep(150 * time.Millisecond)
-	defaultServices := buildForwardServiceConfigs(serviceBase, forward, tunnel, node, fp.Port, "")
-	if _, err := h.sendNodeCommand(node.ID, "AddService", defaultServices, true, false); err != nil {
-		return "", err
-	}
-	if err := h.repo.UpdateForwardPortBindIP(forward.ID, node.ID, fp.Port, ""); err != nil {
-		return "", err
-	}
-
-	warning := fmt.Sprintf("服务器 %s 监听IP %s 不在主机网卡地址中，已自动回退为默认监听IP", strings.TrimSpace(node.Name), explicitBindIP)
-	return warning, nil
+	return warnings, err
 }
 
-func (h *Handler) rebindForwardServiceOnSelfOccupiedPort(forward *forwardRecord, node *nodeRecord, port int, services []map[string]interface{}) error {
-	if h == nil || forward == nil || node == nil {
-		return errors.New("invalid self-occupy rebind context")
+// takeBackForward removes a new rule that one of its servers has refused, also
+// from the servers that have it already.
+func (h *Handler) takeBackForward(forward *forwardRecord) {
+	if nft, _, err := h.tunnelUsesNftables(forward.TunnelID); err == nil && !nft {
+		_ = h.controlForwardServices(forward, "DeleteService", true)
 	}
-	if port <= 0 {
-		return errors.New("invalid forward port")
-	}
+	_ = h.deleteForwardByID(forward.ID)
+}
 
-	hasOtherForward, err := h.repo.HasOtherForwardOnNodePort(node.ID, port, forward.ID)
-	if err != nil {
-		return err
-	}
-	if hasOtherForward {
-		return fmt.Errorf("端口 %d 已被其他转发占用", port)
-	}
+func offlineWarning(node *nodeRecord) string {
+	return fmt.Sprintf("服务器 %s 不在线，上线后会自动下发", node.Name)
+}
 
+// forwardRefusal says why a server does not take a rule, followed by its own
+// words.
+func forwardRefusal(node *nodeRecord, fp forwardPortRecord, err error) error {
+	switch {
+	case isAddressAlreadyInUseError(err):
+		return fmt.Errorf("服务器 %s 的端口 %d 已被占用: %w", node.Name, fp.Port, err)
+	case isCannotAssignRequestedAddressError(err):
+		return fmt.Errorf("服务器 %s 没有监听 IP %s: %w", node.Name, defaultString(fp.InIP, node.TCPListenAddr), err)
+	}
+	return fmt.Errorf("服务器 %s 下发失败: %w", node.Name, err)
+}
+
+// nextHopCandidates counts the servers an entry can choose from: those of the
+// first hop, or the exits.
+func nextHopCandidates(chainRows []chainNodeRecord) int {
+	_, hops, exits := splitChainNodeGroups(chainRows)
+	if len(hops) > 0 {
+		return len(hops[0])
+	}
+	return len(exits)
+}
+
+// rebindForwardServiceOnSelfOccupiedPort frees a port that the rule may hold
+// itself, under an older name: names carry the id of the user's grant. What
+// runs under the present name goes on, it did not get the port either.
+func (h *Handler) rebindForwardServiceOnSelfOccupiedPort(forward *forwardRecord, node *nodeRecord, serviceBase string, services []map[string]interface{}, inUse error) error {
 	bases, err := h.forwardServiceBaseCandidates(forward)
 	if err != nil {
 		return err
 	}
-
+	bases = slices.DeleteFunc(bases, func(base string) bool { return base == serviceBase })
+	if len(bases) == 0 {
+		return inUse
+	}
 	if err := h.deleteForwardServiceBasesOnNode(node.ID, bases); err != nil {
 		return err
 	}
-
-	time.Sleep(150 * time.Millisecond)
-
-	_, err = h.sendNodeCommand(node.ID, "AddService", services, true, false)
-	if err != nil {
-		return err
-	}
-
-	return nil
+	time.Sleep(tunnelServiceBindRetryDelay)
+	_, err = h.sendNodeCommand(node.ID, "UpdateService", services, true, false)
+	return err
 }
 
 func (h *Handler) deleteForwardServicesOnNode(forward *forwardRecord, nodeID int64) error {
 	if h == nil || forward == nil {
 		return errors.New("invalid forward delete context")
+	}
+	if nft, err := h.leaveNftablesNode(forward.ID, nodeID); nft || err != nil {
+		return err
 	}
 	bases, err := h.forwardServiceBaseCandidates(forward)
 	if err != nil {
@@ -370,22 +378,6 @@ func controlForwardServiceCommand(bases []string, commandType string, send func(
 	return false, lastNotFoundErr, nil
 }
 
-func deleteForwardServiceCandidates(bases []string, send func(name string) error) error {
-	for _, base := range bases {
-		for _, name := range append([]string{base + "_tcp", base + "_udp", base}, []string{}...) {
-			err := send(name)
-			if err == nil {
-				continue
-			}
-			if isNotFoundError(err) {
-				continue
-			}
-			return err
-		}
-	}
-	return nil
-}
-
 func shouldSelfHealForwardServiceControl(commandType string) bool {
 	cmd := strings.ToLower(strings.TrimSpace(commandType))
 	return cmd == "pauseservice" || cmd == "resumeservice"
@@ -427,14 +419,6 @@ func buildForwardServiceBaseCandidates(forwardID, userID, preferredUserTunnelID 
 	return bases
 }
 
-func buildForwardControlServiceNames(base, commandType string) []string {
-	names := []string{base + "_tcp", base + "_udp"}
-	if strings.EqualFold(strings.TrimSpace(commandType), "DeleteService") {
-		return append([]string{base}, names...)
-	}
-	return names
-}
-
 func shouldTryLegacySingleService(commandType string) bool {
 	cmd := strings.ToLower(strings.TrimSpace(commandType))
 	return cmd == "pauseservice" || cmd == "resumeservice"
@@ -460,17 +444,6 @@ func isAlreadyExistsMessage(message string) bool {
 	return strings.Contains(msg, "already exists") || strings.Contains(msg, "已存在") || strings.Contains(compact, "alreadyexists")
 }
 
-func isBindAddressInUseError(err error) bool {
-	if err == nil {
-		return false
-	}
-	msg := strings.ToLower(strings.TrimSpace(err.Error()))
-	if msg == "" {
-		return false
-	}
-	return isAddressAlreadyInUseMessage(msg) || strings.Contains(msg, "cannot assign requested address")
-}
-
 func isAddressAlreadyInUseError(err error) bool {
 	if err == nil {
 		return false
@@ -482,7 +455,8 @@ func isAddressAlreadyInUseMessage(msg string) bool {
 	if msg == "" {
 		return false
 	}
-	if strings.Contains(msg, "address already in use") {
+	// The agent checks the ports of realm itself and says it in Chinese.
+	if strings.Contains(msg, "address already in use") || strings.Contains(msg, "其他程序占用") {
 		return true
 	}
 	return strings.Contains(compactErrorMessage(msg), "addressalreadyinuse")
@@ -510,7 +484,7 @@ func compactErrorMessage(msg string) string {
 	return strings.Join(strings.Fields(strings.ToLower(msg)), "")
 }
 
-func buildForwardServiceConfigs(baseName string, forward *forwardRecord, tunnel *tunnelRecord, node *nodeRecord, port int, bindIP string) []map[string]interface{} {
+func buildForwardServiceConfigs(baseName string, forward *forwardRecord, tunnel *tunnelRecord, node *nodeRecord, port int, bindIP string, nextHopCandidateCount int) []map[string]interface{} {
 	protocols := []string{"tcp", "udp"}
 	services := make([]map[string]interface{}, 0, 2)
 	targets := splitRemoteTargets(forward.RemoteAddr)
@@ -574,6 +548,9 @@ func buildForwardServiceConfigs(baseName string, forward *forwardRecord, tunnel 
 		}
 		if tunnel != nil && tunnel.Type == 2 {
 			service["handler"].(map[string]interface{})["chain"] = fmt.Sprintf("chains_%d", forward.TunnelID)
+		}
+		if nextHopCandidateCount > 1 {
+			service["handler"].(map[string]interface{})["retries"] = nextHopCandidateCount - 1
 		}
 		if tunnel != nil && tunnel.Type == 1 && strings.TrimSpace(node.InterfaceName) != "" {
 			serviceMetadata := ensureServiceMetadata(service)

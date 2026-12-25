@@ -70,7 +70,7 @@ type tunnelQualitySnapshot struct {
 	lastDBWrite int64 `json:"-"`
 }
 
-// tunnelQualityProber runs periodic TCP ping probes against all enabled tunnels.
+// tunnelQualityProber runs periodic ping probes against all enabled tunnels.
 // Design mirrors health.Checker: background goroutine with worker pool + scheduled cleanup.
 type tunnelQualityProber struct {
 	handler   *Handler
@@ -273,8 +273,10 @@ func (p *tunnelQualityProber) probeTunnel(tunnelID int64) {
 
 	now := time.Now().UnixMilli()
 	snap := &tunnelQualitySnapshot{
-		TunnelID:  tunnelID,
-		Timestamp: now,
+		TunnelID:          tunnelID,
+		ExitToBingLatency: -1, // until the probe target has answered
+		ExitToBingLoss:    100,
+		Timestamp:         now,
 	}
 
 	// Get tunnel chain info
@@ -402,7 +404,7 @@ func (p *tunnelQualityProber) probeTunnel(tunnelID int64) {
 				hop.TargetIP = targetIP
 				hop.TargetPort = targetPort
 
-				lat, loss, err := roundPinger(source.NodeID, targetIP, targetPort, options)
+				lat, loss, err := roundPinger(source.NodeID, targetIP, targetPort, options.over(target.Protocol))
 				if err == nil {
 					hop.Latency = lat
 					hop.Loss = loss
@@ -588,7 +590,7 @@ func (p *tunnelQualityProber) probeCandidateGroupLinks(
 			}
 			item.TargetIP = targetIP
 			item.TargetPort = targetPort
-			latency, loss, probeErr := ping(source.NodeID, targetIP, targetPort, options)
+			latency, loss, probeErr := ping(source.NodeID, targetIP, targetPort, options.over(target.Protocol))
 			if probeErr != nil {
 				item.ErrorMessage = probeErr.Error()
 				items = append(items, item)
@@ -710,10 +712,10 @@ func (p *tunnelQualityProber) pingNode(nodeID int64, ip string, port int, option
 	if p != nil && p.probeNode != nil {
 		return p.probeNode(nodeID, ip, port, options)
 	}
-	return p.tcpPingNode(nodeID, ip, port, options)
+	return p.askNode(nodeID, ip, port, options)
 }
 
-func (p *tunnelQualityProber) tcpPingNode(nodeID int64, ip string, port int, options diagnosisExecOptions) (latency float64, loss float64, err error) {
+func (p *tunnelQualityProber) askNode(nodeID int64, ip string, port int, options diagnosisExecOptions) (latency float64, loss float64, err error) {
 	h := p.handler
 	if h == nil {
 		return 0, 100, nil
@@ -726,16 +728,23 @@ func (p *tunnelQualityProber) tcpPingNode(nodeID int64, ip string, port int, opt
 	if !isTunnelProbeNodeOnline(node) {
 		return 0, 100, errors.New("服务器不在线")
 	}
+	if isNftablesForwardMode(node.ForwardMode) {
+		// Every probe would be another SSH login.
+		return 0, 100, errors.New("nftables 服务器不做持续检测，请用诊断")
+	}
 
 	var pingData map[string]interface{}
 	var pingErr error
 	if node != nil && node.IsRemote == 1 {
-		pingData, pingErr = h.tcpPingViaRemoteNode(node, ip, port, options)
+		pingData, pingErr = h.pingViaRemoteNode(node, ip, port, options.protocol, options)
 	} else {
-		pingData, pingErr = h.tcpPingViaNode(nodeID, ip, port, options)
+		pingData, pingErr = h.pingViaNode(nodeID, ip, port, options.protocol, options)
 	}
 	if pingErr != nil {
 		return 0, 100, pingErr
+	}
+	if !asBool(pingData["success"], false) {
+		return 0, 100, errors.New(defaultString(asString(pingData["errorMessage"]), "连接失败"))
 	}
 
 	avgTime := asFloat(pingData["averageTime"], 0)

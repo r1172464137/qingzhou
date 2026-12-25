@@ -160,3 +160,28 @@ func TestGetLatestTunnelQualitiesIncludesChainDetails(t *testing.T) {
 		t.Fatalf("expected chain details in latest quality row, got %+v", items[0])
 	}
 }
+
+func TestLatestResultOfEachServiceMonitor(t *testing.T) {
+	r, err := Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	for id := int64(1); id <= 3; id++ {
+		if err := r.db.Create(&model.ServiceMonitor{ID: id, Name: "m", Type: "tcp", Target: "x"}).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, result := range []model.ServiceMonitorResult{
+		{MonitorID: 2, Timestamp: 20, ErrorMessage: "newest"}, {MonitorID: 2, Timestamp: 10},
+		{MonitorID: 1, Timestamp: 5}, {MonitorID: 1, Timestamp: 30, ErrorMessage: "newest"},
+	} {
+		if err := r.InsertServiceMonitorResult(&result); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := r.GetLatestServiceMonitorResults()
+	if err != nil || len(got) != 2 || got[0].MonitorID != 1 || got[1].MonitorID != 2 || got[0].ErrorMessage != "newest" || got[1].ErrorMessage != "newest" {
+		t.Fatalf("got %+v, %v", got, err)
+	}
+}

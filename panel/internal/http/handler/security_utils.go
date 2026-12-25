@@ -46,20 +46,20 @@ func checkSingleRemoteAddr(addr string) error {
 	host, _, err := net.SplitHostPort(addr)
 	if err != nil {
 		if strings.Contains(err.Error(), "missing port in address") {
-			host = addr
+			host = strings.Trim(addr, "[]")
 		} else {
-			return fmt.Errorf("invalid address format: %v", err)
+			return fmt.Errorf("地址 %s 的格式不正确", addr)
 		}
 	}
 
 	ips, err := net.LookupIP(host)
 	if err != nil {
-		return fmt.Errorf("could not resolve address %q: %v", addr, err)
+		return fmt.Errorf("找不到 %s，请检查面板地址", host)
 	}
 
 	for _, ip := range ips {
 		if ip.IsLoopback() || ip.IsPrivate() {
-			return fmt.Errorf("address %q resolves to internal IP: %s", addr, ip.String())
+			return fmt.Errorf("禁止将远程服务器地址设置为内部网络（%s）", ip)
 		}
 	}
 

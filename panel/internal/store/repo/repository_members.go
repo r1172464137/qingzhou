@@ -2,6 +2,7 @@ package repo
 
 import (
 	"errors"
+	"fmt"
 	"slices"
 	"time"
 
@@ -11,7 +12,10 @@ import (
 	"gorm.io/gorm/clause"
 )
 
-var ErrMemberChanged = errors.New("另一位管理员已修改该账号，请重新编辑")
+var (
+	ErrMemberChanged = errors.New("另一位管理员已修改该账号，请重新编辑")
+	ErrUsernameTaken = errors.New("用户名已存在")
+)
 
 type MemberState struct {
 	Enabled         bool    `json:"enabled"`
@@ -106,7 +110,7 @@ func (r *Repository) checkUsername(name string, except int64) error {
 		return err
 	}
 	if taken {
-		return errors.New("用户名已存在")
+		return ErrUsernameTaken
 	}
 	return nil
 }
@@ -118,24 +122,42 @@ func (r *Repository) createMember(member *Member, passwordHash string) (int64, e
 	return r.CreateUser(member.Username, passwordHash, member.RoleID, 0, 0, 0, 0, 1, 0, time.Now().UnixMilli())
 }
 
-func (r *Repository) updateMember(member *Member, passwordHash string, original *MemberState) error {
+// lockMember reads an account the panel manages and keeps it as it is until the
+// transaction ends.
+func (r *Repository) lockMember(id int64) (model.User, error) {
 	var user model.User
-	result := r.db.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id", "role_id", "status").
-		Where("id = ? AND role_id IN ?", member.ID, []int{0, auth.RoleMember}).Find(&user)
-	if result.Error != nil {
-		return result.Error
+	result := r.db.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id", "user", "role_id", "status").
+		Where("id = ? AND role_id IN ?", id, []int{0, auth.RoleMember}).Find(&user)
+	if result.Error == nil && result.RowsAffected == 0 {
+		return user, errors.New("账号不存在")
 	}
-	if result.RowsAffected == 0 {
-		return errors.New("账号不存在")
+	return user, result.Error
+}
+
+// checkOtherAdmin refuses to let go of the last enabled administrator.
+func (r *Repository) checkOtherAdmin(user model.User) error {
+	if user.RoleID != 0 || user.Status != 1 {
+		return nil
+	}
+	var others int64
+	if err := r.db.Model(&model.User{}).Where("role_id = 0 AND status = 1 AND id <> ?", user.ID).Count(&others).Error; err != nil {
+		return err
+	}
+	if others == 0 {
+		return errors.New("至少保留一名启用的管理员")
+	}
+	return nil
+}
+
+func (r *Repository) updateMember(member *Member, passwordHash string, original *MemberState) error {
+	user, err := r.lockMember(member.ID)
+	if err != nil {
+		return err
 	}
 	member.RoleID = user.RoleID
-	if user.RoleID == 0 && user.Status == 1 && !member.Enabled {
-		var others int64
-		if err := r.db.Model(&model.User{}).Where("role_id = 0 AND status = 1 AND id <> ?", user.ID).Count(&others).Error; err != nil {
+	if !member.Enabled {
+		if err := r.checkOtherAdmin(user); err != nil {
 			return err
-		}
-		if others == 0 {
-			return errors.New("至少保留一名启用的管理员")
 		}
 	}
 	if original != nil {
@@ -147,7 +169,13 @@ func (r *Repository) updateMember(member *Member, passwordHash string, original 
 			return ErrMemberChanged
 		}
 	}
-	if passwordHash == "" && member.Enabled == (user.Status == 1) {
+	rename := member.Username != "" && member.Username != user.User
+	if rename {
+		if err := r.renameUser(user.ID, member.Username); err != nil {
+			return err
+		}
+	}
+	if !rename && passwordHash == "" && member.Enabled == (user.Status == 1) {
 		return nil
 	}
 	now := time.Now().UnixMilli()
@@ -164,6 +192,71 @@ func (r *Repository) updateMember(member *Member, passwordHash string, original 
 	}
 	if reenablingAdmin {
 		return r.checkAdminLogin(false)
+	}
+	return nil
+}
+
+// DeleteMember removes an account nothing is assigned to, with its ways to sign in
+// and the permissions and counters older versions kept for it.
+func (r *Repository) DeleteMember(id int64) error {
+	if id == 1 {
+		// Panels up to 0.3.0 create the default administrator, whose password
+		// everybody knows, when they start and this account is missing.
+		return errors.New("初始管理员账号不能删除，可以改名、重置密码或停用")
+	}
+	return r.Transaction(func(tx *Repository) error {
+		if err := tx.lockAccountWrites(); err != nil {
+			return err
+		}
+		user, err := tx.lockMember(id)
+		if err != nil {
+			return err
+		}
+		if err := tx.checkOtherAdmin(user); err != nil {
+			return err
+		}
+		if err := tx.checkMemberUnused(id); err != nil {
+			return err
+		}
+		grants := tx.db.Model(&model.UserTunnel{}).Select("id").Where("user_id = ?", id)
+		if err := tx.db.Where("user_tunnel_id IN (?)", grants).Delete(&model.GroupPermissionGrant{}).Error; err != nil {
+			return err
+		}
+		for _, owned := range []interface{}{
+			&model.Passkey{}, &model.UserGithub{}, &model.EndedSession{}, &model.UserTunnel{}, &model.UserGroupUser{},
+			&model.UserQuota{}, &model.MonitorPermission{}, &model.StatisticsFlow{},
+		} {
+			if err := tx.db.Where("user_id = ?", id).Delete(owned).Error; err != nil {
+				return err
+			}
+		}
+		return tx.db.Delete(&user).Error
+	})
+}
+
+// checkMemberUnused names what would be lost with the account.
+func (r *Repository) checkMemberUnused(id int64) error {
+	var subs, forwards int64
+	if err := r.db.Model(&model.Subscription{}).Where("user_id = ?", id).Count(&subs).Error; err != nil {
+		return err
+	}
+	if subs > 0 {
+		return fmt.Errorf("该账号还有 %d 条订阅，请先解除分配或删除订阅", subs)
+	}
+	policies, err := r.ListRoutePolicies()
+	if err != nil {
+		return err
+	}
+	for _, p := range policies {
+		if slices.Contains(p.MemberIDs, id) {
+			return fmt.Errorf("该账号还在策略「%s」中，请先在策略管理里移出", p.Name)
+		}
+	}
+	if err := r.db.Model(&model.Forward{}).Where("user_id = ?", id).Count(&forwards).Error; err != nil {
+		return err
+	}
+	if forwards > 0 {
+		return fmt.Errorf("该账号还有 %d 条转发规则（包括中转线路），请先在「节点管理 → 中转」删除，或改为停用账号", forwards)
 	}
 	return nil
 }

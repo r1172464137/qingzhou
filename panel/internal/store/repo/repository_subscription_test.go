@@ -3,6 +3,7 @@ package repo
 import (
 	"encoding/json"
 	"testing"
+	"time"
 
 	"go-backend/internal/store/model"
 )
@@ -86,5 +87,34 @@ func TestMigrateLegacySubscriptions(t *testing.T) {
 	db.Model(&model.SubUser{}).Count(&left)
 	if left != 0 {
 		t.Fatal("shared users are moved, not copied")
+	}
+}
+
+// A year of traffic takes a while to read, and everybody else needs the
+// database meanwhile.
+func TestStatisticsDoNotHoldTheDatabase(t *testing.T) {
+	r, err := Open(t.TempDir() + "/stats.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	if err := r.db.Create(&model.SubscriptionTraffic{SubscriptionID: 1, Hour: 7_200_000, UploadBytes: 5}).Error; err != nil {
+		t.Fatal(err)
+	}
+	// Somebody else is busy with the connection.
+	tx := r.db.Begin()
+	defer tx.Rollback()
+	done := make(chan []model.SubscriptionTraffic, 1)
+	go func() {
+		rows, _ := r.TrafficSummaryRows(3_600_000, 14_400_000)
+		done <- rows
+	}()
+	select {
+	case rows := <-done:
+		if len(rows) != 1 || rows[0].UploadBytes != 5 {
+			t.Fatalf("rows: %+v", rows)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the statistics share the connection with everybody else")
 	}
 }

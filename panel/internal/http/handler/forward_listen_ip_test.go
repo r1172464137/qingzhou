@@ -2,7 +2,6 @@ package handler
 
 import (
 	"reflect"
-	"strings"
 	"testing"
 	"time"
 
@@ -17,7 +16,6 @@ func TestTunnelListenOptions(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = r.Close() })
-	h := New(r, "unit-test-secret")
 	db := r.DB()
 	now := time.Now().UnixMilli()
 
@@ -32,10 +30,10 @@ func TestTunnelListenOptions(t *testing.T) {
 		db.Raw(`SELECT id FROM node WHERE name = ?`, name).Scan(&id)
 		return id
 	}
-	addTunnel := func(name, inIP string, entries ...int64) int64 {
+	addTunnel := func(name, entryAddress string, entries ...int64) int64 {
 		if err := db.Exec(`
-			INSERT INTO tunnel(name, traffic_ratio, type, protocol, flow, created_time, updated_time, status, in_ip, inx)
-			VALUES(?, 1.0, 1, 'tls', 99999, ?, ?, 1, ?, 0)`, name, now, now, inIP).Error; err != nil {
+			INSERT INTO tunnel(name, traffic_ratio, type, protocol, flow, created_time, updated_time, status, entry_address, inx)
+			VALUES(?, 1.0, 1, 'tls', 99999, ?, ?, 1, ?, 0)`, name, now, now, entryAddress).Error; err != nil {
 			t.Fatal(err)
 		}
 		var id int64
@@ -67,14 +65,18 @@ func TestTunnelListenOptions(t *testing.T) {
 	if got := opts[multi]; got.EntryCount != 2 {
 		t.Fatalf("multi-entry count: %+v", got)
 	}
+}
 
-	if err := h.validateUserListenIP(withNodes, "2001:db8::1", nil); err != nil {
-		t.Fatalf("an entry server address must be accepted: %v", err)
+// The form shows what a rule listens on, and an export keeps it.
+func TestForwardListTellsListenIP(t *testing.T) {
+	f, _, _, tunnel := tunnelFleet(t)
+	f.must("rule", f.call(asAdmin(f.h.forwardCreate), `{"name":"bound","tunnelId":%d,"inPort":30081,"inIp":"192.0.2.30","remoteAddr":"203.0.113.7:81"}`, tunnel))
+	got := map[string]string{}
+	for _, row := range f.must("list", f.call(asAdmin(f.h.forwardList), `{}`)).Data.([]interface{}) {
+		rule := row.(map[string]interface{})
+		got[rule["name"].(string)] = rule["listenIp"].(string)
 	}
-	if err := h.validateUserListenIP(withNodes, "nat.example.com", nil); err == nil || !strings.Contains(err.Error(), "nat.example.com") {
-		t.Fatalf("an address no entry server has must be rejected: %v", err)
-	}
-	if err := h.validateUserListenIP(withNodes, "192.0.2.9", []forwardPortRecord{{InIP: "192.0.2.9"}}); err != nil {
-		t.Fatalf("the forward's current listen IP must stay accepted: %v", err)
+	if want := map[string]string{"web": "", "bound": "192.0.2.30"}; !reflect.DeepEqual(got, want) {
+		t.Fatal(got)
 	}
 }

@@ -2,6 +2,7 @@ package handler
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"sort"
@@ -90,7 +91,7 @@ type remoteUsageNodeItem struct {
 
 func (h *Handler) federationShareList(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
-		response.WriteJSON(w, response.ErrDefault("Invalid method"))
+		response.WriteJSON(w, response.ErrDefault("请求失败"))
 		return
 	}
 
@@ -150,40 +151,36 @@ func (h *Handler) federationShareList(w http.ResponseWriter, r *http.Request) {
 	response.WriteJSON(w, response.OK(items))
 }
 
+func checkPeerShareForm(name string, maxBandwidth, expiryTime int64, portStart, portEnd int) error {
+	switch {
+	case name == "":
+		return errors.New("请填写名称")
+	case maxBandwidth < 0:
+		return errors.New("流量上限不能是负数，0 表示不限流量")
+	case expiryTime < 0:
+		return errors.New("有效期不能是负数，0 表示永久")
+	case portStart < 0 || portStart == 0 && portEnd > 0 || portEnd > 65535:
+		return errors.New("端口要在 1-65535 之间")
+	case portStart > portEnd:
+		return errors.New("起始端口不能大于结束端口")
+	}
+	return nil
+}
+
 func (h *Handler) federationShareCreate(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
-		response.WriteJSON(w, response.ErrDefault("Invalid method"))
+		response.WriteJSON(w, response.ErrDefault("请求失败"))
 		return
 	}
 
 	var req createPeerShareRequest
 	if err := decodeJSON(r.Body, &req); err != nil {
-		response.WriteJSON(w, response.ErrDefault("Invalid JSON"))
+		response.WriteJSON(w, response.ErrDefault("请求参数错误"))
 		return
 	}
 
-	if req.Name == "" || req.NodeID == 0 {
-		response.WriteJSON(w, response.ErrDefault("Name and NodeID are required"))
-		return
-	}
-
-	if req.MaxBandwidth < 0 {
-		response.WriteJSON(w, response.ErrDefault("Max bandwidth cannot be negative"))
-		return
-	}
-
-	if req.ExpiryTime < 0 {
-		response.WriteJSON(w, response.ErrDefault("Expiry time cannot be negative"))
-		return
-	}
-
-	if req.PortRangeStart < 0 || req.PortRangeStart > 65535 || req.PortRangeEnd < 0 || req.PortRangeEnd > 65535 {
-		response.WriteJSON(w, response.ErrDefault("Invalid port range"))
-		return
-	}
-
-	if req.PortRangeStart > req.PortRangeEnd {
-		response.WriteJSON(w, response.ErrDefault("Port range start cannot be greater than end"))
+	if err := checkPeerShareForm(req.Name, req.MaxBandwidth, req.ExpiryTime, req.PortRangeStart, req.PortRangeEnd); err != nil {
+		response.WriteJSON(w, response.ErrDefault(err.Error()))
 		return
 	}
 
@@ -199,11 +196,11 @@ func (h *Handler) federationShareCreate(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	if node == nil {
-		response.WriteJSON(w, response.ErrDefault("Node not found"))
+		response.WriteJSON(w, response.ErrDefault("服务器不存在，请刷新页面后重新选择"))
 		return
 	}
 	if node.IsRemote == 1 {
-		response.WriteJSON(w, response.ErrDefault("Only local nodes can be shared"))
+		response.WriteJSON(w, response.ErrDefault("只能分享本面板自己的服务器，从其他面板导入的不能再分享"))
 		return
 	}
 
@@ -235,13 +232,13 @@ func (h *Handler) federationShareCreate(w http.ResponseWriter, r *http.Request) 
 
 func (h *Handler) federationShareDelete(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
-		response.WriteJSON(w, response.ErrDefault("Invalid method"))
+		response.WriteJSON(w, response.ErrDefault("请求失败"))
 		return
 	}
 
 	var req deletePeerShareRequest
 	if err := decodeJSON(r.Body, &req); err != nil {
-		response.WriteJSON(w, response.ErrDefault("Invalid JSON"))
+		response.WriteJSON(w, response.ErrDefault("请求参数错误"))
 		return
 	}
 
@@ -262,7 +259,7 @@ func (h *Handler) federationShareDelete(w http.ResponseWriter, r *http.Request) 
 	}
 
 	if err := h.cleanupPeerShareRuntimes(req.ID); err != nil {
-		response.WriteJSON(w, response.ErrDefault(err.Error()))
+		response.WriteJSON(w, response.ErrDefault("分享已停用，但服务器上的线路还没有清除，请稍后再删除一次："+err.Error()))
 		return
 	}
 	h.cleanupFederationTunnels(req.ID)
@@ -277,17 +274,17 @@ func (h *Handler) federationShareDelete(w http.ResponseWriter, r *http.Request) 
 
 func (h *Handler) federationShareResetFlow(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
-		response.WriteJSON(w, response.ErrDefault("Invalid method"))
+		response.WriteJSON(w, response.ErrDefault("请求失败"))
 		return
 	}
 
 	var req resetPeerShareFlowRequest
 	if err := decodeJSON(r.Body, &req); err != nil {
-		response.WriteJSON(w, response.ErrDefault("Invalid JSON"))
+		response.WriteJSON(w, response.ErrDefault("请求参数错误"))
 		return
 	}
 	if req.ID <= 0 {
-		response.WriteJSON(w, response.ErrDefault("Share ID is required"))
+		response.WriteJSON(w, response.ErrDefault("请求参数错误"))
 		return
 	}
 
@@ -297,7 +294,7 @@ func (h *Handler) federationShareResetFlow(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	if share == nil {
-		response.WriteJSON(w, response.ErrDefault("Share not found"))
+		response.WriteJSON(w, response.ErrDefault("分享不存在，可能已被删除，请刷新页面"))
 		return
 	}
 
@@ -311,17 +308,17 @@ func (h *Handler) federationShareResetFlow(w http.ResponseWriter, r *http.Reques
 
 func (h *Handler) federationShareUpdate(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
-		response.WriteJSON(w, response.ErrDefault("Invalid method"))
+		response.WriteJSON(w, response.ErrDefault("请求失败"))
 		return
 	}
 
 	var req updatePeerShareRequest
 	if err := decodeJSON(r.Body, &req); err != nil {
-		response.WriteJSON(w, response.ErrDefault("Invalid JSON"))
+		response.WriteJSON(w, response.ErrDefault("请求参数错误"))
 		return
 	}
 	if req.ID <= 0 {
-		response.WriteJSON(w, response.ErrDefault("Share ID is required"))
+		response.WriteJSON(w, response.ErrDefault("请求参数错误"))
 		return
 	}
 
@@ -331,32 +328,12 @@ func (h *Handler) federationShareUpdate(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	if share == nil {
-		response.WriteJSON(w, response.ErrDefault("Share not found"))
+		response.WriteJSON(w, response.ErrDefault("分享不存在，可能已被删除，请刷新页面"))
 		return
 	}
 
-	if req.Name == "" {
-		response.WriteJSON(w, response.ErrDefault("Name is required"))
-		return
-	}
-
-	if req.MaxBandwidth < 0 {
-		response.WriteJSON(w, response.ErrDefault("Max bandwidth cannot be negative"))
-		return
-	}
-
-	if req.ExpiryTime < 0 {
-		response.WriteJSON(w, response.ErrDefault("Expiry time cannot be negative"))
-		return
-	}
-
-	if req.PortRangeStart < 0 || req.PortRangeStart > 65535 || req.PortRangeEnd < 0 || req.PortRangeEnd > 65535 {
-		response.WriteJSON(w, response.ErrDefault("Invalid port range"))
-		return
-	}
-
-	if req.PortRangeStart > req.PortRangeEnd {
-		response.WriteJSON(w, response.ErrDefault("Port range start cannot be greater than end"))
+	if err := checkPeerShareForm(req.Name, req.MaxBandwidth, req.ExpiryTime, req.PortRangeStart, req.PortRangeEnd); err != nil {
+		response.WriteJSON(w, response.ErrDefault(err.Error()))
 		return
 	}
 
@@ -385,7 +362,7 @@ func (h *Handler) federationShareUpdate(w http.ResponseWriter, r *http.Request) 
 
 func (h *Handler) federationRemoteUsageList(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
-		response.WriteJSON(w, response.ErrDefault("Invalid method"))
+		response.WriteJSON(w, response.ErrDefault("请求失败"))
 		return
 	}
 
@@ -420,15 +397,7 @@ func (h *Handler) federationRemoteUsageList(w http.ResponseWriter, r *http.Reque
 				portRangeStart = info.PortRangeStart
 				portRangeEnd = info.PortRangeEnd
 
-				configData, _ := json.Marshal(map[string]interface{}{
-					"shareId":        info.ShareID,
-					"maxBandwidth":   info.MaxBandwidth,
-					"currentFlow":    info.CurrentFlow,
-					"expiryTime":     info.ExpiryTime,
-					"portRangeStart": info.PortRangeStart,
-					"portRangeEnd":   info.PortRangeEnd,
-				})
-				_ = h.repo.UpdateNodeRemoteConfig(nodeID, string(configData))
+				h.rememberShare(node, info, shareStopped(node))
 			}
 		}
 

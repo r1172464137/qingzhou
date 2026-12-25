@@ -82,6 +82,16 @@ func TestPublicBootstrapOnlyIncludesBrandAndMethods(t *testing.T) {
 		strings.Contains(w.Body.String(), "private-") || w.Header().Get("Cache-Control") != "no-store" {
 		t.Fatal("bootstrap exposed private data or omitted public settings")
 	}
+	if captcha, told := result.Data.Methods["captcha"]; !told || captcha {
+		t.Fatalf("captcha: %v, told %v", captcha, told)
+	}
+	for name, value := range map[string]string{"captcha_enabled": "true", "cloudflare_site_key": "site", "cloudflare_secret_key": "secret"} {
+		seedConfigValue(t, r, name, value)
+	}
+	out := githubPost(t, router, "", "/api/v1/user/login/methods", `{}`)
+	if methods, _ := out.Data.(map[string]interface{}); methods["captcha"] != true {
+		t.Fatalf("the sign-in page is not told about the captcha: %+v", out)
+	}
 }
 
 // stateOf pulls the state out of the authorize URL a begin call returned.
@@ -158,9 +168,32 @@ func TestGithubLoginBindAndLogin(t *testing.T) {
 	}
 	state = stateOf(t, githubPost(t, router, "", "/api/v1/user/github/login/begin", begin))
 	out := githubPost(t, router, "", "/api/v1/user/github/login/finish", `{"code":"octo","state":"`+state+`"}`)
-	if d, _ := out.Data.(map[string]interface{}); out.Code != 0 || d["name"] != "admin_user" || d["token"] == "" {
+	if d, _ := out.Data.(map[string]interface{}); out.Code != 0 || d["name"] != "admin_user" || d["token"] == "" || d["requirePasswordChange"] != true {
 		t.Fatalf("login: %+v", out)
 	}
+	// With another password the name alone is no reason to ask for a change:
+	// whoever signs in with GitHub may not know the present one.
+	initial, err := r.GetUserByID(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := security.HashPassword("another-one")
+	if err != nil {
+		t.Fatal(err)
+	}
+	setPassword := func(hash string) {
+		t.Helper()
+		if err := r.DB().Exec("UPDATE user SET pwd = ? WHERE id = 1", hash).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	setPassword(other)
+	state = stateOf(t, githubPost(t, router, "", "/api/v1/user/github/login/begin", begin))
+	again := githubPost(t, router, "", "/api/v1/user/github/login/finish", `{"code":"octo","state":"`+state+`"}`)
+	if d, _ := again.Data.(map[string]interface{}); again.Code != 0 || d["requirePasswordChange"] != false {
+		t.Fatalf("login: %+v", again)
+	}
+	setPassword(initial.Pwd)
 	var login struct {
 		Token string `json:"token"`
 	}

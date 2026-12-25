@@ -79,6 +79,10 @@ func (f *fakeNftablesManager) CollectCounters(_ context.Context, cfg runtimenft.
 	return f.counterSamples, nil
 }
 
+func (f *fakeNftablesManager) Connect(context.Context, runtimenft.SSHConfig, string, int) (float64, error) {
+	return 0, nil
+}
+
 func (f *fakeNftablesManager) reconcileCount() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -258,6 +262,7 @@ func TestNodeNftablesClearEndpointClearsBindings(t *testing.T) {
 
 func TestNodeCreatePersistsNftablesSSHConfig(t *testing.T) {
 	fixture := setupNftablesHandler(t)
+	fixture.handler.nftablesManager = &fakeNftablesManager{}
 	req := newAuthenticatedJSONRequest(t, map[string]interface{}{
 		"name":        "nft-node-created",
 		"serverIp":    "203.0.113.20",
@@ -316,6 +321,7 @@ func TestNodeCreatePersistsNftablesSSHConfig(t *testing.T) {
 
 func TestNodeUpdatePreservesExistingNftablesSecretsWhenFieldsOmitted(t *testing.T) {
 	fixture := setupNftablesHandler(t)
+	fixture.handler.nftablesManager = &fakeNftablesManager{}
 	seedNftablesSSHConfig(t, fixture.handler, fixture.nodeID)
 
 	req := newAuthenticatedJSONRequest(t, map[string]interface{}{
@@ -351,6 +357,7 @@ func TestNodeUpdatePreservesExistingNftablesSecretsWhenFieldsOmitted(t *testing.
 
 func TestNodeUpdateSkipsAgentProtocolCommandForNftablesNode(t *testing.T) {
 	fixture := setupNftablesHandler(t)
+	fixture.handler.nftablesManager = &fakeNftablesManager{}
 	seedNftablesSSHConfig(t, fixture.handler, fixture.nodeID)
 
 	req := newAuthenticatedJSONRequest(t, map[string]interface{}{
@@ -528,8 +535,25 @@ func TestTunnelBatchRedeployUsesNftablesReconcile(t *testing.T) {
 func TestDiagnoseForwardRuntimeReturnsNftablesRuleStatus(t *testing.T) {
 	fixture := setupNftablesHandler(t)
 	h := fixture.handler
+	h.nftablesManager = &fakeNftablesManager{}
+	seedNftablesSSHConfig(t, h, fixture.nodeID)
 	tunnelID := seedTunnelForNftables(t, h, "nft-diagnose-tunnel", fixture.nodeID)
 	forward := seedForwardForNftables(t, h, tunnelID, fixture.nodeID, "203.0.113.9:8080")
+	expect := func(success bool, message string) {
+		t.Helper()
+		payload, err := h.diagnoseForwardRuntime(context.Background(), forward)
+		if err != nil {
+			t.Fatalf("diagnose forward: %v", err)
+		}
+		results, ok := payload["results"].([]map[string]interface{})
+		if !ok || len(results) != 1 {
+			t.Fatalf("expected one nftables diagnosis result, got %#v", payload["results"])
+		}
+		if results[0]["success"] != success || !strings.Contains(asString(results[0]["message"]), message) {
+			t.Fatalf("expected %v %q, got %#v", success, message, results[0])
+		}
+	}
+	expect(false, "还没有下发")
 	now := time.Now().UnixMilli()
 	if err := h.repo.UpsertNftRuleBinding(repo.NftRuleBindingInput{
 		ForwardID:  forward.ID,
@@ -542,30 +566,11 @@ func TestDiagnoseForwardRuntimeReturnsNftablesRuleStatus(t *testing.T) {
 	}, now); err != nil {
 		t.Fatalf("seed nft binding: %v", err)
 	}
-
-	payload, err := h.diagnoseForwardRuntime(context.Background(), &forwardRecord{
-		ID:         forward.ID,
-		Name:       forward.Name,
-		TunnelID:   tunnelID,
-		RemoteAddr: "203.0.113.9:8080",
-	})
-	if err != nil {
-		t.Fatalf("diagnose forward: %v", err)
+	expect(true, "连接成功")
+	if err := h.repo.MarkNftRuleBindingError(forward.ID, fixture.nodeID, "rule validation failed", now); err != nil {
+		t.Fatal(err)
 	}
-	results, ok := payload["results"].([]map[string]interface{})
-	if !ok || len(results) != 1 {
-		t.Fatalf("expected one nftables diagnosis result, got %#v", payload["results"])
-	}
-	result := results[0]
-	if result["forwardMode"] != "nftables" || result["nftRuleStatus"] != runtimenft.StatusApplied {
-		t.Fatalf("expected nftables applied result, got %#v", result)
-	}
-	if result["success"] != true {
-		t.Fatalf("expected nftables diagnosis success, got %#v", result)
-	}
-	if !strings.Contains(asString(result["message"]), "已下发") {
-		t.Fatalf("expected applied message, got %#v", result["message"])
-	}
+	expect(false, "rule validation failed")
 }
 
 func waitForCondition(t *testing.T, timeout time.Duration, condition func() bool, description string) {

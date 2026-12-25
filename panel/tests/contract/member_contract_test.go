@@ -186,3 +186,158 @@ func TestMemberRestrictions(t *testing.T) {
 		t.Fatal("showing the password form enabled admin login", out)
 	}
 }
+
+// A name in other letters is taken. Accounts of older versions that differ in
+// nothing else go on as they are.
+func TestUsernamesIgnoreCase(t *testing.T) {
+	const secret = "contract-jwt-secret"
+	router, r := setupContractRouter(t, secret)
+	admin := mustAdminToken(t, secret)
+	seedContractUser(t, r, 70, "Twin", 2, 1)
+	seedContractUser(t, r, 71, "twin", 2, 1)
+	taken := func(out response.R) {
+		t.Helper()
+		if out.Code != -1 || out.Msg != "用户名已存在" {
+			t.Fatalf("name accepted or refused without the reason: %+v", out)
+		}
+	}
+	change := func(from, to string) response.R {
+		t.Helper()
+		in := kernelContractPost(t, router, "", "/api/v1/user/login", `{"username":"`+from+`","password":"contract-pass"}`)
+		if in.Code != 0 {
+			t.Fatal(in)
+		}
+		return kernelContractPost(t, router, in.Data.(map[string]interface{})["token"].(string), "/api/v1/user/updatePassword",
+			`{"newUsername":"`+to+`","currentPassword":"contract-pass","newPassword":"contract-pass","confirmPassword":"contract-pass"}`)
+	}
+	for _, name := range []string{"TWIN", "Admin_User"} {
+		taken(kernelContractPost(t, router, admin, "/api/v1/member/create", `{"username":"`+name+`","password":"abc123"}`))
+		taken(kernelContractPost(t, router, admin, "/api/v1/member/update", `{"id":71,"username":"`+name+`","enabled":true,"subscriptionIds":[]}`))
+		taken(change("twin", name))
+	}
+	for from, to := range map[string]string{"Twin": "Twin", "twin": "twin2"} {
+		if out := change(from, to); out.Code != 0 {
+			t.Fatalf("%s to %s: %+v", from, to, out)
+		}
+	}
+	if out := change("Twin", "TWIN"); out.Code != 0 {
+		t.Fatal("the only one of that name cannot write it differently", out)
+	}
+}
+
+func TestMemberRenameAndDelete(t *testing.T) {
+	const secret = "contract-jwt-secret"
+	router, r := setupContractRouter(t, secret)
+	admin := mustAdminToken(t, secret)
+	post := func(path, body string) response.R {
+		t.Helper()
+		return kernelContractPost(t, router, admin, "/api/v1/"+path, body)
+	}
+	create := func(body string) int64 {
+		t.Helper()
+		out := post("member/create", body)
+		if out.Code != 0 {
+			t.Fatal(out)
+		}
+		return int64(out.Data.(map[string]interface{})["id"].(float64))
+	}
+	login := func(name string) response.R {
+		t.Helper()
+		return kernelContractPost(t, router, "", "/api/v1/user/login", `{"username":"`+name+`","password":"alice-pass"}`)
+	}
+	id := create(`{"username":"alcie","password":"alice-pass","subscriptionIds":[1]}`)
+	forward := model.Forward{UserID: id, UserName: "alcie", Name: "f", TunnelID: 1, RemoteAddr: "198.51.100.1:80", Status: 1}
+	grant := model.UserTunnel{UserID: id, TunnelID: 1}
+	for _, row := range []interface{}{
+		&forward, &grant, &model.Passkey{ID: "key", UserID: id}, &model.UserGithub{UserID: id, GithubID: 5}, &model.UserGroupUser{UserID: id, UserGroupID: 1},
+		&model.UserQuota{UserID: id}, &model.MonitorPermission{UserID: id}, &model.StatisticsFlow{UserID: id},
+	} {
+		if err := r.DB().Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := r.DB().Create(&model.GroupPermissionGrant{UserTunnelID: grant.ID}).Error; err != nil {
+		t.Fatal(err)
+	}
+	before, err := r.GetSubscription(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	session := login("alcie").Data.(map[string]interface{})["token"].(string)
+	update := func(fields string) response.R {
+		t.Helper()
+		return post("member/update", `{"id":`+jsonInt64(id)+`,"enabled":true,`+fields+`}`)
+	}
+	if out := update(`"username":" al ","subscriptionIds":[1]`); out.Code == 0 {
+		t.Fatal("too short a name accepted")
+	}
+	if out := update(`"username":"alice","subscriptionIds":[1]`); out.Code != 0 {
+		t.Fatal(out)
+	}
+	if name := mustQueryString(t, r, "SELECT user_name FROM forward WHERE id = ?", forward.ID); name != "alice" {
+		t.Fatalf("forward still shows %q", name)
+	}
+	if after, err := r.GetSubscription(1); err != nil || *after != *before {
+		t.Fatal("renaming changed the subscription", err)
+	}
+	if out := kernelContractPost(t, router, session, "/api/v1/user/subscription/list", `{}`); out.Code != 401 {
+		t.Fatal("the old name stays in the session", out)
+	}
+	if login("alcie").Code == 0 || login("alice").Code != 0 {
+		t.Fatal("sign-in does not follow the new name")
+	}
+
+	remove := func(id int64) response.R {
+		t.Helper()
+		return post("member/delete", `{"id":`+jsonInt64(id)+`}`)
+	}
+	refused := func(reason string) {
+		t.Helper()
+		if out := remove(id); out.Code == 0 || !strings.Contains(out.Msg, reason) {
+			t.Fatalf("deletion should be refused for %s: %+v", reason, out)
+		}
+	}
+	refused("1 条订阅")
+	if out := update(`"subscriptionIds":[]`); out.Code != 0 {
+		t.Fatal(out)
+	}
+	policy := post("route-policy/save", `{"id":0,"name":"办公","memberIds":[`+jsonInt64(id)+`],"outboundId":0,"splitRules":[]}`)
+	if policy.Code != 0 {
+		t.Fatal(policy)
+	}
+	refused("策略「办公」")
+	if out := post("route-policy/assign", `{"userId":`+jsonInt64(id)+`,"policyId":0,"confirmRemoval":false}`); out.Code != 0 {
+		t.Fatal(out)
+	}
+	refused("1 条转发规则")
+	if err := r.DeleteForwardCascade(forward.ID); err != nil {
+		t.Fatal(err)
+	}
+	session = login("alice").Data.(map[string]interface{})["token"].(string)
+	if out := remove(id); out.Code != 0 {
+		t.Fatal(out)
+	}
+	for _, table := range []string{"passkey", "user_github", "user_tunnel", "user_group_user", "user_quota", "monitor_permission", "statistics_flow", "group_permission_grant"} {
+		if left := mustQueryInt(t, r, "SELECT COUNT(*) FROM "+table); left != 0 {
+			t.Errorf("%s keeps a row of the deleted account", table)
+		}
+	}
+	if out := kernelContractPost(t, router, session, "/api/v1/user/subscription/list", `{}`); out.Code != 401 || login("alice").Code == 0 {
+		t.Fatal("the deleted account can still sign in", out)
+	}
+
+	other := create(`{"username":"alice","password":"alice-pass","roleId":0}`)
+	if out := remove(1); out.Code == 0 {
+		t.Fatal("deleted the own account")
+	}
+	if err := r.DB().Exec("UPDATE user SET status = 0 WHERE id = 1").Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := r.DeleteMember(other); err == nil || !strings.Contains(err.Error(), "至少保留一名") {
+		t.Fatalf("deleted the last administrator: %v", err)
+	}
+	seedContractUser(t, r, 70, "legacy", 1, 1)
+	if err := r.DeleteMember(70); err == nil {
+		t.Fatal("deleted an account that is not in the list")
+	}
+}

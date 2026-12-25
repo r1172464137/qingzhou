@@ -162,7 +162,7 @@ func TestIPv6OnlySplitChainAndAdvancedConfiguration(t *testing.T) {
 			in.Split[0].Via.Proxy["server"] = "2001:db8::2"
 			in.Via = &Endpoint{Host: "exit.example.com", Port: 443, Proxy: Proxy{"type": "trojan", "server": "exit.example.com", "port": 443, "password": "x"}}
 			cfg := renderJSON(t, kt, []Inbound{in})
-			for _, tag := range []string{"via-1", "via-1-u7", "via-1-s1", "via-1-s1-u7", "ipv6-in-1-qingzhou-u7", "ipv6-in-1-direct"} {
+			for _, tag := range []string{"via-1", "via-1-u7", "via-1-t9", "via-1-t9-u7", "ipv6-in-1-qingzhou-u7", "ipv6-in-1-direct"} {
 				assertIPDialer(t, kt, outboundByTag(cfg, tag), strings.HasSuffix(tag, "u7"), OutboundIPv6Only)
 			}
 			for _, address := range []string{"192.0.2.1", "::ffff:192.0.2.1"} {
@@ -205,7 +205,7 @@ func TestIPv4OnlySplitAndChain(t *testing.T) {
 			in.OutboundIPStrategy = OutboundIPv4Only
 			in.Via = &Endpoint{Host: "exit.example.com", Port: 443, Proxy: Proxy{"type": "trojan", "server": "exit.example.com", "port": 443, "password": "x"}}
 			cfg := renderJSON(t, kt, []Inbound{in})
-			for _, tag := range []string{"via-1", "via-1-u7", "via-1-s1", "via-1-s1-u7", "ipv4-in-1-qingzhou-u7", "ipv4-in-1-direct"} {
+			for _, tag := range []string{"via-1", "via-1-u7", "via-1-t9", "via-1-t9-u7", "ipv4-in-1-qingzhou-u7", "ipv4-in-1-direct"} {
 				assertIPv4Dialer(t, kt, outboundByTag(cfg, tag), strings.HasSuffix(tag, "u7"))
 			}
 			routeKey, obKey := "route", "outbound"
@@ -350,6 +350,35 @@ func TestPreferredEgressRoutingAndFallback(t *testing.T) {
 	}
 }
 
+// Xray 26.5.3 to 26.9.8 picks an address before the race, an IPv4 one unless
+// freedom is told otherwise. Told so, other versions would not race at all.
+func TestPreferIPv6WhereXrayResolvesFirst(t *testing.T) {
+	for _, c := range []struct {
+		policy string
+		first  bool
+		want   interface{}
+	}{{OutboundPreferIPv6, true, "ForceIPv6v4"}, {OutboundPreferIPv6, false, nil}, {OutboundPreferIPv4, true, nil}} {
+		in := Inbound{ID: 1, Protocol: ProtocolVLESS, Listen: "::", Port: 8388, OutboundIPStrategy: c.policy,
+			Settings: Settings{UUID: "00000000-0000-4000-8000-000000000000"}}
+		r, err := RenderWith(TypeXray, []Inbound{in}, RenderOptions{XrayResolvesFirst: c.first})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var cfg map[string]interface{}
+		if err := json.Unmarshal([]byte(r.Files[0].Content), &cfg); err != nil {
+			t.Fatal(err)
+		}
+		tag := "prefer-ipv4-in-1-direct"
+		if c.policy == OutboundPreferIPv6 {
+			tag = "prefer-ipv6-in-1-direct"
+		}
+		settings, _ := outboundByTag(cfg, tag)["settings"].(map[string]interface{})
+		if settings["domainStrategy"] != c.want {
+			t.Errorf("%+v: %v", c, settings)
+		}
+	}
+}
+
 func assertPreferredDialer(t *testing.T, kt string, ob map[string]interface{}, policy string, counted bool) {
 	t.Helper()
 	if ob == nil {
@@ -387,11 +416,11 @@ func TestPreferredEgressSplitAndChain(t *testing.T) {
 			in.OutboundIPStrategy = policy
 			in.Via = &Endpoint{Host: "exit.example.com", Port: 443, Proxy: Proxy{"type": "trojan", "server": "exit.example.com", "port": 443, "password": "x"}}
 			cfg := renderJSON(t, kt, []Inbound{in})
-			for _, tag := range []string{"via-1", "via-1-u7", "via-1-s1", "via-1-s1-u7"} {
+			for _, tag := range []string{"via-1", "via-1-u7", "via-1-t9", "via-1-t9-u7"} {
 				assertPreferredDialer(t, kt, outboundByTag(cfg, tag), policy, strings.HasSuffix(tag, "u7"))
 			}
 			if kt == TypeXray {
-				for _, tag := range []string{"via-1-s1-udp", "via-1-s1-u7-udp"} {
+				for _, tag := range []string{"via-1-t9-udp", "via-1-t9-u7-udp"} {
 					udp := outboundByTag(cfg, tag)
 					if udp == nil || udp["protocol"] != "shadowsocks" {
 						t.Fatalf("Shadowsocks UDP next hop needs preferred-family dialer: %v", udp)

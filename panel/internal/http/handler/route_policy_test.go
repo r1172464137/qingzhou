@@ -45,7 +45,7 @@ func TestMemberRoutePolicy(t *testing.T) {
 		t.Helper()
 		return post("route-policy/save", fmt.Sprintf(`{"id":%d,"name":"规则","memberIds":[%d],"outboundId":%d,"splitRules":[{"domains":["example.org"],"action":"block"}]}`, id, uid, via))
 	}
-	for _, bad := range [][2]int64{{entry.ID, before.UserID}, {99999, before.UserID}, {target.ID, 99999}} {
+	for _, bad := range [][2]int64{{99999, before.UserID}, {target.ID, 99999}} {
 		if out := save(0, bad[0], bad[1]); out.Code == 0 {
 			t.Fatalf("invalid policy accepted: %v", bad)
 		}
@@ -108,12 +108,11 @@ func TestMemberRoutePolicy(t *testing.T) {
 	if err := h.checkRouteRow(shared, nil); err == nil || !strings.Contains(err.Error(), "指定入口") {
 		t.Fatal("disabled rule lost its selected entry", err)
 	}
-	conflict := post("member/update", fmt.Sprintf(`{"id":%d,"enabled":true,"subscriptionIds":[1,%d]}`, before.UserID, sid))
-	if conflict.Code == 0 || !strings.Contains(conflict.Msg, "自己") {
-		t.Fatal("all-nodes subscription includes its own exit", conflict)
-	}
-	if out := post("subscription/group/save", fmt.Sprintf(`{"id":%d,"name":"入口","sourceAll":true}`, gid)); out.Code == 0 {
-		t.Fatal("group change created a loop")
+	// A subscription may contain the exit itself, as one with all nodes does.
+	for _, group := range []string{`"sourceAll":true`, fmt.Sprintf(`"inboundIds":[%d]`, entry.ID)} {
+		if out := post("subscription/group/save", fmt.Sprintf(`{"id":%d,"name":"入口",%s}`, gid, group)); out.Code != 0 {
+			t.Fatal(out)
+		}
 	}
 	target.RelayWhitelist = 1
 	if err := r.SaveNodeInbound(target); err != nil {

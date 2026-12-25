@@ -28,27 +28,27 @@ type nodeImportRequest struct {
 
 func (h *Handler) nodeImport(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
-		response.WriteJSON(w, response.ErrDefault("Invalid method"))
+		response.WriteJSON(w, response.ErrDefault("请求失败"))
 		return
 	}
 
 	var req nodeImportRequest
 	if err := decodeJSON(r.Body, &req); err != nil {
-		response.WriteJSON(w, response.ErrDefault("Invalid JSON"))
+		response.WriteJSON(w, response.ErrDefault("请求参数错误"))
 		return
 	}
 
 	if req.RemoteURL == "" || req.Token == "" {
-		response.WriteJSON(w, response.ErrDefault("Remote URL and Token are required"))
+		response.WriteJSON(w, response.ErrDefault("请填写对方的面板地址和 Token"))
 		return
 	}
 	rURL, err := url.Parse(req.RemoteURL)
 	if err != nil || (rURL.Scheme != "http" && rURL.Scheme != "https") {
-		response.WriteJSON(w, response.ErrDefault("Invalid Remote URL format"))
+		response.WriteJSON(w, response.ErrDefault("面板地址不正确，请写成 https://panel.example.com 这样"))
 		return
 	}
 	if err := IsSafeRemoteAddr(rURL.Host); err != nil {
-		response.WriteJSON(w, response.Err(403, "禁止将远程服务器地址设置为内部网络"))
+		response.WriteJSON(w, response.Err(403, err.Error()))
 		return
 	}
 
@@ -61,34 +61,42 @@ func (h *Handler) nodeImport(w http.ResponseWriter, r *http.Request) {
 	fc := client.NewFederationClient()
 	info, err := fc.Connect(req.RemoteURL, req.Token, localDomain)
 	if err != nil {
-		response.WriteJSON(w, response.Err(-2, "Failed to connect: "+err.Error()))
+		response.WriteJSON(w, response.Err(-2, err.Error()))
 		return
 	}
 
-	// Prepare config json for local storage (metadata about limits)
-	configData := map[string]interface{}{
-		"shareId":        info.ShareID,
-		"maxBandwidth":   info.MaxBandwidth,
-		"currentFlow":    info.CurrentFlow,
-		"expiryTime":     info.ExpiryTime,
-		"portRangeStart": info.PortRangeStart,
-		"portRangeEnd":   info.PortRangeEnd,
+	known, err := h.repo.ListRemoteNodes()
+	if err != nil {
+		response.WriteJSON(w, response.Err(-2, err.Error()))
+		return
 	}
-	configBytes, _ := json.Marshal(configData)
+	for _, node := range known {
+		if node.RemoteToken.String != req.Token {
+			continue
+		}
+		if _, err := fc.Connect(node.RemoteURL.String, req.Token, localDomain); err == nil {
+			response.WriteJSON(w, response.ErrDefault("这个分享已经导入过了，就是服务器「"+node.Name+"」"))
+			return
+		}
+		// The other panel has a new address. Its server and the tunnels on it stay.
+		if err := h.repo.MoveRemoteNode(node.ID, req.RemoteURL); err != nil {
+			response.WriteJSON(w, response.Err(-2, "保存失败："+err.Error()))
+			return
+		}
+		response.WriteJSON(w, response.OKEmpty())
+		return
+	}
 
-	portRange := "0"
-	if info.PortRangeStart > 0 && info.PortRangeEnd >= info.PortRangeStart {
-		portRange = fmt.Sprintf("%d-%d", info.PortRangeStart, info.PortRangeEnd)
-	}
+	configBytes, _ := json.Marshal(shareConfig(info, info.StoppedTime))
 
 	inx := h.repo.NextIndex("node")
 	now := time.Now().UnixMilli()
 
 	if err = h.repo.CreateRemoteNode(
-		fmt.Sprintf("%s (Remote)", info.NodeName),
+		info.NodeName+"（远程）",
 		randomToken(16),
 		info.ServerIP,
-		portRange,
+		sharePorts(info),
 		now,
 		info.Status,
 		inx,
@@ -96,7 +104,7 @@ func (h *Handler) nodeImport(w http.ResponseWriter, r *http.Request) {
 		req.Token,
 		string(configBytes),
 	); err != nil {
-		response.WriteJSON(w, response.Err(-2, "Database error: "+err.Error()))
+		response.WriteJSON(w, response.Err(-2, "保存失败："+err.Error()))
 		return
 	}
 
@@ -248,25 +256,17 @@ func (h *Handler) syncRemoteNodeStatuses(items []map[string]interface{}) {
 			defer wg.Done()
 			info, err := fc.Connect(e.remoteURL, e.remoteToken, localDomain)
 			if err != nil {
-				errMsg := err.Error()
-				if strings.Contains(errMsg, "401") || strings.Contains(errMsg, "Invalid token") || strings.Contains(errMsg, "Unauthorized") {
-					results[idx] = syncResult{index: e.index, status: 0, syncError: "provider_share_deleted"}
-				} else if strings.Contains(errMsg, "403") || strings.Contains(errMsg, "Share is disabled") {
-					results[idx] = syncResult{index: e.index, status: 0, syncError: "provider_share_disabled"}
-				} else if strings.Contains(errMsg, "Share expired") {
-					results[idx] = syncResult{index: e.index, status: 0, syncError: "provider_share_expired"}
-				} else {
-					results[idx] = syncResult{index: e.index, status: 0, syncError: errMsg}
-				}
-			} else {
-				results[idx] = syncResult{index: e.index, status: info.Status, syncError: ""}
+				results[idx] = syncResult{index: e.index, syncError: err.Error()}
+				return
 			}
+			results[idx] = syncResult{index: e.index, status: info.Status}
 		}(i, entry)
 	}
 	wg.Wait()
 
 	for _, r := range results {
 		items[r.index]["status"] = r.status
+		h.sharedOnline.Store(items[r.index]["id"], r.status == 1)
 		if r.syncError != "" {
 			items[r.index]["syncError"] = r.syncError
 		}

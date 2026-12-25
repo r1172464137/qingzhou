@@ -53,11 +53,11 @@ func TestLatestReleaseIsCachedAndSurvivesRateLimit(t *testing.T) {
 	fakeGitHub(t, &limited, &calls)
 
 	for i := 0; i < 3; i++ {
-		if tag, err := resolveLatestReleaseByChannel(releaseChannelStable); err != nil || tag != "3.3.5" {
+		if tag, err := (&Handler{}).latestRelease(releaseChannelStable); err != nil || tag != "3.3.5" {
 			t.Fatalf("stable: %q %v", tag, err)
 		}
 	}
-	if tag, _ := resolveLatestReleaseByChannel(releaseChannelDev); tag != "3.4.0-beta1" {
+	if tag, _ := (&Handler{}).latestRelease(releaseChannelDev); tag != "3.4.0-beta1" {
 		t.Fatalf("dev: %q", tag)
 	}
 	if calls.Load() != 1 {
@@ -69,7 +69,7 @@ func TestLatestReleaseIsCachedAndSurvivesRateLimit(t *testing.T) {
 	releaseCacheMu.Lock()
 	releaseCacheAt = time.Now().Add(-time.Hour)
 	releaseCacheMu.Unlock()
-	if tag, err := resolveLatestReleaseByChannel(releaseChannelStable); err != nil || tag != "3.3.5" {
+	if tag, err := (&Handler{}).latestRelease(releaseChannelStable); err != nil || tag != "3.3.5" {
 		t.Fatalf("stale: %q %v", tag, err)
 	}
 }
@@ -80,11 +80,11 @@ func TestLatestStableFallsBackToRedirect(t *testing.T) {
 	limited.Store(true)
 	fakeGitHub(t, &limited, &calls)
 
-	if tag, err := resolveLatestReleaseByChannel(releaseChannelStable); err != nil || tag != "3.3.6" {
+	if tag, err := (&Handler{}).latestRelease(releaseChannelStable); err != nil || tag != "3.3.6" {
 		t.Fatalf("redirect: %q %v", tag, err)
 	}
 	// There is no redirect for test builds: the API error is reported.
-	_, err := resolveLatestReleaseByChannel(releaseChannelDev)
+	_, err := (&Handler{}).latestRelease(releaseChannelDev)
 	if err == nil || !strings.Contains(err.Error(), "GITHUB_TOKEN") {
 		t.Fatalf("dev error: %v", err)
 	}
@@ -107,7 +107,7 @@ func TestPanelVersionCheckSurvivesRateLimit(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if tag, err := h.resolveSystemUpgradeLatestReleaseByChannel(releaseChannelStable); err != nil || tag != "3.3.5" {
+	if tag, err := h.latestRelease(releaseChannelStable); err != nil || tag != "3.3.5" {
 		t.Fatalf("stable: %q %v", tag, err)
 	}
 	if _, err := fetchGitHubReleases(); err != nil || calls.Load() != 1 {
@@ -116,10 +116,10 @@ func TestPanelVersionCheckSurvivesRateLimit(t *testing.T) {
 
 	limited.Store(true)
 	resetReleaseCache()
-	if tag, err := h.resolveSystemUpgradeLatestReleaseByChannel(releaseChannelStable); err != nil || tag != "3.3.6" {
+	if tag, err := h.latestRelease(releaseChannelStable); err != nil || tag != "3.3.6" {
 		t.Fatalf("redirect fallback: %q %v", tag, err)
 	}
-	if _, err := h.fetchSystemUpgradeReleases(); err == nil || !strings.Contains(err.Error(), "GITHUB_TOKEN") {
+	if _, err := h.githubReleases(); err == nil || !strings.Contains(err.Error(), "GITHUB_TOKEN") {
 		t.Fatalf("rate limit error: %v", err)
 	}
 }

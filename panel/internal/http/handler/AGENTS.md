@@ -40,7 +40,7 @@ handler/
 |------|----------|-------|
 | **User/Tunnel/Forward CRUD** | `*_mutations.go` | One file per resource; tunnel runtime in `tunnel_runtime.go` |
 | **Login/Captcha** | `handler.go` | Login flow, captcha verification |
-| **Federation** | `federation*.go` | Shares and provider API in `federation_share.go` / `federation_provider.go`; consumer side in `federation_runtime.go` |
+| **Federation** | `federation*.go` | Shares and provider API in `federation_share.go` / `federation_provider.go`; consumer side in `federation_runtime.go` and `shared_servers.go`; what other panels answer is put into words in `../client/federation_errors.go` |
 | **Traffic Policies** | `flow_policy.go` | Flow limiting, quota management |
 | **Background Jobs** | `jobs.go` | Scheduled sync/cleanup tasks |
 | **Node commands** | `control_plane.go` | `sendNodeCommand*`; forward services in `forward_services.go` |

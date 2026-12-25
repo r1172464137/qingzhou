@@ -3,9 +3,12 @@ package handler
 import (
 	"encoding/json"
 	"log"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
+
+	"go-backend/internal/store/repo"
 )
 
 type gostConfigSnapshot struct {
@@ -20,22 +23,6 @@ type namedConfigItem struct {
 	Handler *struct {
 		Chain string `json:"chain"`
 	} `json:"handler,omitempty"`
-}
-
-func (h *Handler) processFlowItem(nodeID int64, item flowItem) {
-	if h == nil || h.repo == nil || nodeID <= 0 {
-		return
-	}
-	metas, err := h.repo.GetFlowUploadForwardMetas(collectFlowUploadForwardIDs([]flowItem{item}))
-	if err != nil {
-		log.Printf("flow metadata read failed node_id=%d err=%v", nodeID, err)
-		return
-	}
-	if err := validateFlowUploadItems([]flowItem{item}); err != nil {
-		log.Printf("flow upload rejected node_id=%d err=%v", nodeID, err)
-		return
-	}
-	h.applyFlowUploadBatch(nodeID, h.buildNodeFlowUploadBatch(nodeID, []flowItem{item}, metas), time.Now())
 }
 
 func parseFlowServiceIDs(serviceName string) (int64, int64, int64, bool) {
@@ -110,51 +97,6 @@ func parsePeerShareIDFromFederationTunnelName(tunnelName string) (int64, bool) {
 	return shareID, true
 }
 
-func (h *Handler) processPeerShareFlow(nodeID, runtimeID int64, item flowItem) {
-	if h == nil || h.repo == nil || nodeID <= 0 || runtimeID <= 0 {
-		return
-	}
-	runtime, err := h.repo.GetPeerShareRuntimeByID(runtimeID)
-	if err != nil || runtime == nil || runtime.NodeID != nodeID || runtime.Status != 1 {
-		return
-	}
-	h.addPeerShareFlow(nodeID, runtime.ShareID, item.D+item.U)
-}
-
-func (h *Handler) processPeerShareFlowFromForward(forwardID int64, nodeID int64, serviceName string, item flowItem) {
-	if h == nil || h.repo == nil || forwardID <= 0 || nodeID <= 0 {
-		return
-	}
-	// Prefer the reporting node's explicit shared ownership over a coincidentally
-	// equal local forward ID. Never fall back to a service on another node.
-	runtimes, err := h.repo.ListActiveForwardPeerShareRuntimesByNode(nodeID)
-	if err != nil {
-		return
-	}
-	for _, runtime := range runtimes {
-		if normalizeForwardRuntimeServiceName(runtime.ServiceName) == normalizeForwardRuntimeServiceName(serviceName) {
-			h.processPeerShareFlowByServiceName(nodeID, serviceName, item)
-			return
-		}
-	}
-	forward, err := h.getForwardRecord(forwardID)
-	if err != nil || forward == nil {
-		return
-	}
-	_, userID, _, ok := parseFlowServiceIDs(serviceName)
-	if !ok || userID != forward.UserID {
-		return
-	}
-	tunnelName, err := h.repo.GetTunnelName(forward.TunnelID)
-	if err != nil {
-		return
-	}
-	shareID, ok := parsePeerShareIDFromFederationTunnelName(tunnelName)
-	if ok {
-		h.addPeerShareFlow(nodeID, shareID, item.D+item.U)
-	}
-}
-
 func normalizeForwardRuntimeServiceName(serviceName string) string {
 	name := strings.TrimSpace(serviceName)
 	if strings.HasSuffix(name, "_tcp") {
@@ -166,35 +108,11 @@ func normalizeForwardRuntimeServiceName(serviceName string) string {
 	return name
 }
 
-func (h *Handler) processPeerShareFlowByServiceName(nodeID int64, serviceName string, item flowItem) {
-	if h == nil || h.repo == nil || nodeID <= 0 || strings.TrimSpace(serviceName) == "" {
-		return
-	}
-	runtimes, err := h.repo.ListActiveForwardPeerShareRuntimesByNode(nodeID)
-	if err != nil {
-		return
-	}
-	var shareID int64
-	for _, runtime := range runtimes {
-		if normalizeForwardRuntimeServiceName(runtime.ServiceName) != normalizeForwardRuntimeServiceName(serviceName) {
-			continue
-		}
-		if shareID != 0 {
-			log.Printf("ambiguous peer share runtime service=%s node_id=%d", serviceName, nodeID)
-			return
-		}
-		shareID = runtime.ShareID
-	}
-	if shareID > 0 {
-		h.addPeerShareFlow(nodeID, shareID, item.D+item.U)
-	}
-}
-
 func (h *Handler) enforcePeerShareFlowLimit(shareID int64) {
 	if h == nil || h.repo == nil || shareID <= 0 {
 		return
 	}
-	if err := h.cleanupPeerShareRuntimes(shareID); err != nil {
+	if err := h.stopShare(shareID); err != nil {
 		log.Printf("peer share quota cleanup pending share_id=%d err=%v", shareID, err)
 	}
 }
@@ -217,6 +135,7 @@ func (h *Handler) cleanNodeConfigs(nodeID int64, rawConfig string) {
 		return
 	}
 	h.cleanOrphanedServicesWithProtection(nodeID, snapshot.Services, protection)
+	h.cleanForgottenShareServices(nodeID, snapshot.Services)
 	// Dependencies are sent before services. A pending shared reservation may
 	// therefore have chains/limiters that are not referenced in this snapshot yet.
 	if protection.unbound {
@@ -286,16 +205,35 @@ func (p forwardServiceProtection) preserves(serviceName string) bool {
 	return shared || p.unbound
 }
 
-func (h *Handler) cleanOrphanedServices(nodeID int64, services []namedConfigItem) {
-	if h == nil || h.repo == nil || nodeID <= 0 {
-		return
-	}
-	protection, err := h.loadForwardServiceProtection(nodeID)
+// cleanForgottenShareServices removes services of other panels that this one
+// knows nothing about, as after a restore from an older backup: they would keep
+// their ports for ever.
+func (h *Handler) cleanForgottenShareServices(nodeID int64, services []namedConfigItem) {
+	known, err := h.repo.ListPeerShareServices(nodeID)
 	if err != nil {
-		// A failed ownership lookup must never authorize deletion.
 		return
 	}
-	h.cleanOrphanedServicesWithProtection(nodeID, services, protection)
+	shares, err := h.repo.ListPeerShares()
+	if err != nil {
+		return
+	}
+	forgotten := make([]string, 0)
+	for _, item := range services {
+		name := strings.TrimSpace(item.Name)
+		if shareID, _, ok := parsePeerShareServiceName(name); ok {
+			if !slices.ContainsFunc(shares, func(s repo.PeerShare) bool { return s.ID == shareID && s.NodeID == nodeID }) {
+				forgotten = append(forgotten, name)
+			}
+		} else if number, ok := strings.CutPrefix(name, "fed_svc_"); ok && !known[name] {
+			if _, err := strconv.ParseInt(number, 10, 64); err == nil {
+				forgotten = append(forgotten, name)
+			}
+		}
+	}
+	if len(forgotten) > 0 {
+		log.Printf("services of unknown shares removed node_id=%d services=%s", nodeID, strings.Join(forgotten, ","))
+		_, _ = h.sendNodeCommand(nodeID, "DeleteService", map[string]interface{}{"services": forgotten}, false, true)
+	}
 }
 
 func (h *Handler) cleanOrphanedServicesWithProtection(nodeID int64, services []namedConfigItem, protection forwardServiceProtection) {
@@ -314,7 +252,7 @@ func (h *Handler) cleanOrphanedServicesWithProtection(nodeID int64, services []n
 		parts := strings.Split(name, "_")
 		if len(parts) == 2 && parts[0] == "tunnel" {
 			tunnelID, err := strconv.ParseInt(parts[1], 10, 64)
-			if err == nil && tunnelID > 0 && !h.tunnelExists(tunnelID) {
+			if err == nil && tunnelID > 0 && !h.tunnelServiceBelongs(tunnelID, nodeID) {
 				_, _ = h.sendNodeCommand(nodeID, "DeleteService", map[string]interface{}{"services": []string{name}}, false, true)
 			}
 			continue
@@ -329,14 +267,14 @@ func (h *Handler) cleanOrphanedServicesWithProtection(nodeID int64, services []n
 		switch suffix {
 		case "tls", "kcp", "wss", "mtls", "mwss", "mtcp":
 			tunnelID, err := strconv.ParseInt(parts[0], 10, 64)
-			if err != nil || tunnelID <= 0 || h.tunnelExists(tunnelID) {
+			if err != nil || tunnelID <= 0 || h.tunnelServiceBelongs(tunnelID, nodeID) {
 				continue
 			}
 			_, _ = h.sendNodeCommand(nodeID, "DeleteService", map[string]interface{}{"services": []string{name}}, false, true)
 		case "tcp":
 			if len(parts) < 4 {
 				tunnelID, err := strconv.ParseInt(parts[0], 10, 64)
-				if err == nil && tunnelID > 0 && !h.tunnelExists(tunnelID) {
+				if err == nil && tunnelID > 0 && !h.tunnelServiceBelongs(tunnelID, nodeID) {
 					_, _ = h.sendNodeCommand(nodeID, "DeleteService", map[string]interface{}{"services": []string{name}}, false, true)
 				}
 				continue
@@ -363,8 +301,7 @@ func (h *Handler) cleanOrphanedChains(nodeID int64, chains []namedConfigItem, in
 		if err != nil || tunnelID <= 0 {
 			continue
 		}
-		exists, err := h.repo.TunnelExists(tunnelID)
-		if err != nil || exists {
+		if runs, err := h.repo.TunnelRunsOn(tunnelID, nodeID, "1", "2"); err != nil || runs {
 			continue
 		}
 		_, _ = h.sendNodeCommand(nodeID, "DeleteChains", map[string]interface{}{"chain": name}, false, true)
@@ -386,18 +323,10 @@ func (h *Handler) cleanOrphanedLimiters(nodeID int64, limiters []namedConfigItem
 	}
 }
 
-func (h *Handler) tunnelExists(tunnelID int64) bool {
-	ok, _ := h.repo.TunnelExists(tunnelID)
-	return ok
-}
-
-func (h *Handler) forwardExists(forwardID int64) bool {
-	ok, _ := h.repo.ForwardExists(forwardID)
-	return ok
-}
-
-func (h *Handler) sendDeleteOrphanedForwardService(nodeID int64, serviceName string) {
-	h.sendDeleteOrphanedForwardServices(nodeID, []string{serviceName})
+// tunnelServiceBelongs also when the database does not say so for certain.
+func (h *Handler) tunnelServiceBelongs(tunnelID, nodeID int64) bool {
+	runs, err := h.repo.TunnelRunsOn(tunnelID, nodeID, "2", "3")
+	return err != nil || runs
 }
 
 func (h *Handler) sendDeleteOrphanedForwardServices(nodeID int64, serviceNames []string) {
@@ -433,8 +362,7 @@ func (h *Handler) deleteOrphanedForwardService(nodeID int64, serviceName string,
 	}
 	// Batch metadata can be missing after a read failure, or stale by the time
 	// cleanup runs. Confirm absence before issuing a destructive command.
-	exists, err := h.repo.ForwardExists(forwardID)
-	if err != nil || exists {
+	if runs, err := h.repo.ForwardRunsOn(forwardID, nodeID); err != nil || runs {
 		return
 	}
 	_, _ = h.sendNodeCommand(nodeID, "DeleteService", map[string]interface{}{

@@ -6,6 +6,9 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"maps"
+	"net/netip"
+	"slices"
 	"strings"
 )
 
@@ -62,12 +65,6 @@ func (in Inbound) countedUsers() []int64 {
 	return ids
 }
 
-// CheckChain reports whether a kernel can dial the given endpoint as a
-// chained outbound.
-func CheckChain(kernelType string, via Endpoint) error {
-	return CheckChainWith(kernelType, via, RenderOptions{})
-}
-
 // CheckChainWith is CheckChain for a kernel with the given options (what
 // its version supports).
 func CheckChainWith(kernelType string, via Endpoint, opts RenderOptions) error {
@@ -80,7 +77,10 @@ func CheckChainWith(kernelType string, via Endpoint, opts RenderOptions) error {
 		_, err := singboxChainOutbounds(via, "check", 0, opts.SingboxSnell)
 		return err
 	case TypeXray:
-		_, err := xrayChainOutbound(via, "check")
+		out, err := xrayChainOutbound(via, "check", opts.XrayNestedOutbounds)
+		if err == nil && !opts.XrayPlainExits && plainOverInternet(out, via.Host) {
+			return errors.New("这个出口没有加密，Xray 26.7.11 起不允许经公网这样连接。请给它加上 Reality 或 TLS，或让它使用内网、组网地址")
+		}
 		return err
 	}
 	info, _ := Lookup(kernelType)
@@ -202,14 +202,14 @@ func singboxChainRoutes(inbounds []Inbound, snell bool) ([]interface{}, []interf
 // ---- Xray ----
 
 // xrayChainRoutes is singboxChainRoutes for Xray.
-func xrayChainRoutes(inbounds []Inbound) ([]interface{}, []interface{}, error) {
+func xrayChainRoutes(inbounds []Inbound, nested bool) ([]interface{}, []interface{}, error) {
 	var outbounds, rules []interface{}
 	registry := splitRouteTags{}
 	for _, in := range inbounds {
 		if !in.routed() {
 			continue
 		}
-		obs, rs, err := xraySplitRoutes(in, registry)
+		obs, rs, err := xraySplitRoutes(in, registry, nested)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -230,7 +230,7 @@ func xrayChainRoutes(inbounds []Inbound) ([]interface{}, []interface{}, error) {
 			if reused {
 				continue
 			}
-			ob, err := xrayChainOutbound(*in.Via, tag)
+			ob, err := xrayChainOutbound(*in.Via, tag, nested)
 			if err != nil {
 				return nil, nil, fmt.Errorf("入站 %d: %v", in.ID, err)
 			}
@@ -245,7 +245,7 @@ func xrayChainRoutes(inbounds []Inbound) ([]interface{}, []interface{}, error) {
 		if reused {
 			continue
 		}
-		ob, err := xrayChainOutbound(*in.Via, tag)
+		ob, err := xrayChainOutbound(*in.Via, tag, nested)
 		if err != nil {
 			return nil, nil, fmt.Errorf("入站 %d: %v", in.ID, err)
 		}
@@ -270,9 +270,10 @@ type chainTarget struct {
 
 	Network     string // tcp, ws, httpupgrade, grpc, xhttp
 	Path        string
-	HostHeader  string
+	HostHeader  string // for gRPC the authority
 	ServiceName string
 	Mode        string
+	Extra       Proxy // XHTTP's other settings, in Xray's form
 
 	Security    string // none, tls, reality
 	SNI         string
@@ -324,6 +325,9 @@ func chainTargetFromInbound(e Endpoint) (chainTarget, error) {
 	tr := in.Transport
 	t.Network = firstNonEmptyString(tr.Type, TransportTCP)
 	t.Path, t.HostHeader, t.ServiceName, t.Mode = tr.Path, tr.Host, tr.ServiceName, tr.Mode
+	if t.Network == TransportGRPC {
+		t.HostHeader = "" // the form stores a host with any transport
+	}
 
 	sec := in.Security
 	t.Security = firstNonEmptyString(sec.Type, SecurityNone)
@@ -348,6 +352,7 @@ func chainTargetFromInbound(e Endpoint) (chainTarget, error) {
 
 func chainTargetFromProxy(e Endpoint) (chainTarget, error) {
 	p := e.Proxy.forEndpoint(e)
+	p.dropXHTTPDownload()
 	t := chainTarget{Host: p.str("server"), Port: e.Port}
 	unsupported := fmt.Errorf("Xray 无法连接 %s 节点，请改用 sing-box 内核", DescribeProxy(e.Proxy))
 	switch p.Type() {
@@ -378,6 +383,12 @@ func chainTargetFromProxy(e Endpoint) (chainTarget, error) {
 
 	host, path, service, mode := transportFields(p)
 	t.HostHeader, t.Path, t.ServiceName, t.Mode = host, path, service, mode
+	if p.network() == "xhttp" {
+		if !slices.Contains(xhttpModes, t.Mode) {
+			t.Mode = ""
+		}
+		t.Extra = exitXHTTP(xhttpExtra(p), t.Mode)
+	}
 	switch n := p.network(); n {
 	case "tcp", "grpc", "xhttp":
 		t.Network = n
@@ -404,19 +415,53 @@ func chainTargetFromProxy(e Endpoint) (chainTarget, error) {
 		if ro := p.sub("reality-opts"); len(ro) > 0 {
 			t.Security = SecurityReality
 			t.RealityPublic, t.RealityShortID = ro.str("public-key"), ro.str("short-id")
-		} else if p.flag("skip-cert-verify") {
-			// Mihomo's fingerprint is the certificate's SHA-256.
-			t.PinSHA256 = p.str("fingerprint")
-			if t.PinSHA256 == "" {
-				return t, errors.New("该节点跳过了证书验证，Xray 已不支持，请改用 sing-box 内核")
-			}
+		} else if t.PinSHA256 = certPin(p.str("fingerprint")); t.PinSHA256 == "" && p.flag("skip-cert-verify") {
+			return t, errors.New("该节点跳过了证书验证，Xray 已不支持，请改用 sing-box 内核")
 		}
 	}
 	return t, nil
 }
 
-// xrayChainOutbound renders the Xray outbound that dials a chain target.
-func xrayChainOutbound(e Endpoint, tag string) (obj, error) {
+// xrayTargetSettings renders the "settings" of the outbound that dials t.
+// Xray before 25.10.15 only reads lists of servers and users ("vnext" /
+// "servers"); 26.12.22 refuses those and wants every field directly in
+// "settings".
+func xrayTargetSettings(t chainTarget, nested bool) obj {
+	server := obj{"address": t.Host, "port": t.Port}
+	user := obj{}
+	list := "servers"
+	switch t.Protocol {
+	case "vless":
+		list = "vnext"
+		user["id"], user["encryption"] = t.UUID, firstNonEmptyString(t.Encryption, "none")
+		if t.Flow != "" {
+			user["flow"] = t.Flow
+		}
+	case "vmess":
+		list = "vnext"
+		user["id"], user["security"] = t.UUID, t.Cipher
+	case "trojan":
+		server["password"] = t.Password
+	case "shadowsocks":
+		server["method"], server["password"] = t.Cipher, t.Password
+	case "socks", "http":
+		if t.Username != "" {
+			user["user"], user["pass"] = t.Username, t.Password
+		}
+	}
+	if !nested {
+		maps.Copy(server, user)
+		return server
+	}
+	if len(user) > 0 {
+		server["users"] = []interface{}{user}
+	}
+	return obj{list: []interface{}{server}}
+}
+
+// xrayChainOutbound renders the Xray outbound that dials a chain target;
+// nested is for a kernel that only reads the old form (xrayTargetSettings).
+func xrayChainOutbound(e Endpoint, tag string, nested bool) (obj, error) {
 	var t chainTarget
 	var err error
 	if p, ok := clientProxy(e); ok && e.Proxy == nil {
@@ -434,29 +479,7 @@ func xrayChainOutbound(e Endpoint, tag string) (obj, error) {
 		return nil, errors.New("出站节点缺少地址")
 	}
 
-	var settings obj
-	switch t.Protocol {
-	case "vless":
-		user := obj{"id": t.UUID, "encryption": firstNonEmptyString(t.Encryption, "none")}
-		if t.Flow != "" {
-			user["flow"] = t.Flow
-		}
-		settings = obj{"vnext": []interface{}{obj{"address": t.Host, "port": t.Port, "users": []interface{}{user}}}}
-	case "vmess":
-		settings = obj{"vnext": []interface{}{obj{"address": t.Host, "port": t.Port,
-			"users": []interface{}{obj{"id": t.UUID, "security": t.Cipher}}}}}
-	case "trojan":
-		settings = obj{"servers": []interface{}{obj{"address": t.Host, "port": t.Port, "password": t.Password}}}
-	case "shadowsocks":
-		settings = obj{"servers": []interface{}{obj{"address": t.Host, "port": t.Port, "method": t.Cipher, "password": t.Password}}}
-	case "socks", "http":
-		server := obj{"address": t.Host, "port": t.Port}
-		if t.Username != "" {
-			server["users"] = []interface{}{obj{"user": t.Username, "pass": t.Password}}
-		}
-		settings = obj{"servers": []interface{}{server}}
-	}
-
+	settings := xrayTargetSettings(t, nested)
 	stream := obj{"network": firstNonEmptyString(t.Network, TransportTCP)}
 	switch t.Network {
 	case TransportWS, "httpupgrade":
@@ -466,11 +489,21 @@ func xrayChainOutbound(e Endpoint, tag string) (obj, error) {
 		}
 		stream[t.Network+"Settings"] = s
 	case TransportGRPC:
-		stream["grpcSettings"] = obj{"serviceName": t.ServiceName}
+		s := obj{"serviceName": t.ServiceName}
+		if t.Mode == "multi" {
+			s["multiMode"] = true
+		}
+		if t.HostHeader != "" {
+			s["authority"] = t.HostHeader
+		}
+		stream["grpcSettings"] = s
 	case TransportXHTTP:
 		s := obj{"path": firstNonEmptyString(t.Path, "/"), "mode": firstNonEmptyString(t.Mode, defaultXHTTPMode)}
 		if t.HostHeader != "" {
 			s["host"] = t.HostHeader
+		}
+		if len(t.Extra) > 0 {
+			s["extra"] = t.Extra
 		}
 		stream["xhttpSettings"] = s
 	}
@@ -515,3 +548,38 @@ func certSHA256(certPEM string) (string, error) {
 	sum := sha256.Sum256(block.Bytes)
 	return hex.EncodeToString(sum[:]), nil
 }
+
+// plainOverInternet tells whether Xray refuses an exit, and with it the whole
+// configuration: VLESS or Trojan with no encryption at all, to an address that
+// is not private.
+func plainOverInternet(outbound obj, host string) bool {
+	stream, _ := outbound["streamSettings"].(obj)
+	settings, _ := outbound["settings"].(obj)
+	if stream["security"] != nil {
+		return false
+	}
+	switch outbound["protocol"] {
+	case ProtocolTrojan:
+	case ProtocolVLESS:
+		if e, _ := settings["encryption"].(string); e != "" && e != "none" {
+			return false
+		}
+	default:
+		return false
+	}
+	ip, err := netip.ParseAddr(strings.Trim(host, "[]"))
+	if err != nil {
+		host = "." + strings.TrimSuffix(strings.ToLower(host), ".")
+		return !slices.ContainsFunc([]string{".localhost", ".local", ".lan", ".internal", ".home.arpa"}, func(end string) bool { return strings.HasSuffix(host, end) })
+	}
+	return !slices.ContainsFunc(privateNetworks, func(p netip.Prefix) bool { return p.Contains(ip.Unmap()) })
+}
+
+// privateNetworks is geoip:private, which Xray goes by.
+var privateNetworks = func() (out []netip.Prefix) {
+	for _, p := range strings.Fields(`0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 127.0.0.0/8 169.254.0.0/16 172.16.0.0/12 192.0.0.0/24 192.0.2.0/24
+		192.88.99.0/24 192.168.0.0/16 198.18.0.0/15 198.51.100.0/24 203.0.113.0/24 224.0.0.0/3 ::/127 fc00::/7 fe80::/10 ff00::/8`) {
+		out = append(out, netip.MustParsePrefix(p))
+	}
+	return out
+}()

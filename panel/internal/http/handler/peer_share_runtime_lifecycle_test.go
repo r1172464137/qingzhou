@@ -12,6 +12,7 @@ import (
 
 	"go-backend/internal/store/repo"
 	"go-backend/internal/ws"
+
 	"gorm.io/gorm"
 )
 
@@ -344,7 +345,7 @@ func TestPeerShareResourceFailureDoesNotBlockRoleOrLocalRecovery(t *testing.T) {
 		t.Fatal("shared-only failure queued a full or local redeploy")
 	}
 	before := len(agent.commandsOfType("UpdateService"))
-	agent.h.retryNodeLocalRuntime(1)
+	agent.h.retryNodeLocalRuntime(1, localFailures{all: true})
 	if len(agent.commandsOfType("UpdateService")) != before {
 		t.Fatal("local retry replayed shared listeners")
 	}

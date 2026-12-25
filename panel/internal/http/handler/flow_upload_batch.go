@@ -1,7 +1,6 @@
 package handler
 
 import (
-	"errors"
 	"sort"
 	"strings"
 	"time"
@@ -17,6 +16,7 @@ type flowUploadBatch struct {
 	peerShareForwardItems map[string]flowItem
 	peerShareRuntimeItems map[int64]flowItem
 	peerShareUsage        map[int64]int64
+	peerShareServices     map[sharedServiceKey]flowItem
 }
 
 func (h *Handler) buildFlowUploadBatch(items []flowItem, metas map[int64]repo.FlowUploadForwardMeta) flowUploadBatch {
@@ -106,20 +106,14 @@ func (h *Handler) commitFlowUploadBatch(nodeID int64, batch *flowUploadBatch, no
 			return err
 		}
 	}
-	return nil
-}
-
-func (h *Handler) applyFlowUploadBatch(nodeID int64, batch flowUploadBatch, now time.Time) error {
-	if h == nil || h.repo == nil {
-		return errors.New("repository unavailable")
+	for key, item := range batch.peerShareServices {
+		if _, counts := shares[key.shareID]; !counts || item.D+item.U == 0 {
+			continue
+		}
+		if err := h.repo.AddPeerShareTraffic(key.shareID, key.name, item.D, item.U); err != nil {
+			return err
+		}
 	}
-	err := h.repo.Transaction(func(tx *repo.Repository) error {
-		return (&Handler{repo: tx}).commitFlowUploadBatch(nodeID, &batch, now)
-	})
-	if err != nil {
-		return err
-	}
-	h.enforceFlowUploadBatch(nodeID, batch)
 	return nil
 }
 

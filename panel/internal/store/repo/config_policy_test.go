@@ -6,27 +6,27 @@ func TestConfigPolicy(t *testing.T) {
 	tests := []struct {
 		name string
 		key  string
-		want ConfigAccessPolicy
+		want bool
 	}{
-		{name: "app_name is public", key: "app_name", want: ConfigAccessPublic},
-		{name: "app_logo is public", key: "app_logo", want: ConfigAccessPublic},
-		{name: "app_favicon is public", key: "app_favicon", want: ConfigAccessPublic},
-		{name: "app_bg_image is public", key: "app_bg_image", want: ConfigAccessPublic},
-		{name: "app_bg_image_light is public", key: "app_bg_image_light", want: ConfigAccessPublic},
-		{name: "app_bg_image_dark is public", key: "app_bg_image_dark", want: ConfigAccessPublic},
-		{name: "cloudflare_site_key is public", key: "cloudflare_site_key", want: ConfigAccessPublic},
-		{name: "is_commercial is public", key: "is_commercial", want: ConfigAccessPublic},
-		{name: "hide_footer_brand is public", key: "hide_footer_brand", want: ConfigAccessPublic},
-		{name: "jwt_secret is sensitive", key: "jwt_secret", want: ConfigAccessSensitive},
-		{name: "license_key is sensitive", key: "license_key", want: ConfigAccessSensitive},
-		{name: "cloudflare_secret_key is sensitive", key: "cloudflare_secret_key", want: ConfigAccessSensitive},
-		{name: "trimmed public key is public", key: "  APP_NAME  ", want: ConfigAccessPublic},
+		{name: "app_name is public", key: "app_name", want: true},
+		{name: "app_logo is public", key: "app_logo", want: true},
+		{name: "app_favicon is public", key: "app_favicon", want: true},
+		{name: "app_bg_image is public", key: "app_bg_image", want: true},
+		{name: "app_bg_image_light is public", key: "app_bg_image_light", want: true},
+		{name: "app_bg_image_dark is public", key: "app_bg_image_dark", want: true},
+		{name: "cloudflare_site_key is public", key: "cloudflare_site_key", want: true},
+		{name: "is_commercial is public", key: "is_commercial", want: true},
+		{name: "hide_footer_brand is public", key: "hide_footer_brand", want: true},
+		{name: "jwt_secret is sensitive", key: "jwt_secret", want: false},
+		{name: "license_key is sensitive", key: "license_key", want: false},
+		{name: "cloudflare_secret_key is sensitive", key: "cloudflare_secret_key", want: false},
+		{name: "trimmed public key is public", key: "  APP_NAME  ", want: true},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := PolicyForConfig(tt.key); got != tt.want {
-				t.Fatalf("PolicyForConfig(%q) = %v, want %v", tt.key, got, tt.want)
+			if got := IsPublicConfigKey(tt.key); got != tt.want {
+				t.Fatalf("IsPublicConfigKey(%q) = %v, want %v", tt.key, got, tt.want)
 			}
 		})
 	}

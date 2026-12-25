@@ -284,8 +284,47 @@ func TestTraceNodeRoutesDualStack(t *testing.T) {
 	next := results[node]
 	changed := *next.Points[0].IPv6
 	changed.Route = "电信 CN2 GIA"
-	next.Points = []routePoint{{Name: "电信", Route: "电信 CN2 GIA", IPv6: &changed}}
-	if got := routeChanges(results[node], next); len(got) != 1 || got[0] != "电信（IPv6）：电信 163 → 电信 CN2 GIA" {
+	next.Points = []routePoint{{Name: "电信", host: "ct.example.com", Route: "电信 CN2 GIA", IPv6: &changed}}
+	if got := h.routeChanges(node, next); len(got) != 1 || got[0] != "电信（IPv6）：电信 163 → 电信 CN2 GIA" {
 		t.Fatalf("routeChanges = %v", got)
+	}
+}
+
+// Traces take long. One that began before the points were changed must not
+// replace the result of a later one, or the next change goes unnoticed.
+func TestSlowTraceDoesNotReplaceALaterOne(t *testing.T) {
+	h, r := setupLatencyHandler(t, `[{"name":"旧","host":"old.example.com","port":80,"enabled":true}]`)
+	node := mustCreateLatencyNode(t, r, "online", 1, 0)
+	old := nodeTraceroute
+	t.Cleanup(func() { nodeTraceroute = old })
+	started, release := make(chan struct{}), make(chan struct{})
+	nodeTraceroute = func(_ *Handler, _ int64, host string, family int) (map[string]interface{}, error) {
+		if family == 6 {
+			return nil, errors.New("目标没有 IPv6 地址")
+		}
+		if host == "old.example.com" {
+			close(started)
+			<-release
+		}
+		return map[string]interface{}{"ip": "203.0.113.9", "reached": true}, nil
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		if _, err := h.traceNodeRoutes(context.Background(), nil, false); err != nil {
+			t.Error(err)
+		}
+	}()
+	<-started
+	if err := r.UpsertConfig(latencyTargetsConfigKey, `[{"name":"新","host":"new.example.com","port":80,"enabled":true}]`, 1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.traceNodeRoutes(context.Background(), []int64{node}, true); err != nil {
+		t.Fatal(err)
+	}
+	close(release)
+	<-done
+	if got, _ := h.nodeRoutes.get(node); len(got.Points) != 1 || got.Points[0].Name != "新" {
+		t.Fatalf("%+v", got.Points)
 	}
 }

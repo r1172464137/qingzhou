@@ -20,7 +20,9 @@ func TestKernelSupportsPostQuantumReality(t *testing.T) {
 		// Unknown installed versions do not count: Mihomo needs server support.
 		{"xray", "", false},
 		{"xray", "latest", false},
-		{"xray", "Xray 25.10.15", false},
+		{"xray", "Xray 25.10.15", true},
+		{"xray", "Xray 26.12.22 (Xray, Penetrates Everything.) cb0b20e (go1.27.5 linux/amd64)", true},
+		{"xray", "Xray 25.4.0 (Xray, Penetrates Everything.)", false},
 		{"singbox", "1.12.0", false},
 		{"sing-box", "1.13.0", false},
 	} {

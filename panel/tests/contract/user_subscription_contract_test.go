@@ -49,7 +49,7 @@ func TestUserSubscriptionsContract(t *testing.T) {
 	alice, a := create("alice")
 	bob, b := create("bob")
 	const mine = "/api/v1/user/subscription/"
-	for _, path := range []string{"member/list", "member/create", "member/update", "subscription/list", "subscription/save", "subscription/reset", "subscription/traffic", "config/get", "node/list", "user/passkey/list", "route-policy/list", "route-policy/save", "route-policy/delete"} {
+	for _, path := range []string{"member/list", "member/create", "member/update", "member/delete", "subscription/list", "subscription/save", "subscription/reset", "subscription/traffic", "config/get", "node/list", "user/passkey/list", "route-policy/list", "route-policy/save", "route-policy/delete"} {
 		res := kernelContractPost(t, router, alice, "/api/v1/"+path, `{}`)
 		if res.Code != 403 {
 			t.Fatalf("%s should be admin-only: %+v", path, res)
@@ -105,4 +105,33 @@ func TestUserSubscriptionsContract(t *testing.T) {
 	if pwd.Code != 0 || kernelContractPost(t, router, alice, mine+"list", `{}`).Code != 401 {
 		t.Fatal("member password change must invalidate old token", pwd)
 	}
+}
+
+// Tools that ask with name and password get the sum of a member's subscriptions.
+func TestUsageQueryAddsUpSubscriptions(t *testing.T) {
+	router, r := setupContractRouter(t, "contract-jwt-secret")
+	seedContractUser(t, r, 70, "alice", 2, 1)
+	check := func(want string) {
+		t.Helper()
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/open_api/sub_store", strings.NewReader(`{"user":"alice","pwd":"contract-pass"}`)))
+		if w.Body.String() != want || w.Header().Get("subscription-userinfo") != want {
+			t.Fatalf("usage = %q, want %q", w.Body.String(), want)
+		}
+	}
+	add := func(s model.Subscription) {
+		t.Helper()
+		s.UserID, s.Token = 70, s.Name
+		if err := r.SaveSubscription(&s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check("upload=0; download=0; total=0; expire=0")
+	add(model.Subscription{Name: "phone", UploadBytes: 1, DownloadBytes: 20, TrafficLimit: 100})
+	check("upload=1; download=20; total=100; expire=0")
+	add(model.Subscription{Name: "laptop", UploadBytes: 2, DownloadBytes: 30, TrafficLimit: 200, ExpireTime: 9_000_000})
+	add(model.Subscription{Name: "tablet", UploadBytes: 3, TrafficLimit: 300, ExpireTime: 5_000_000})
+	check("upload=6; download=50; total=600; expire=5000")
+	add(model.Subscription{Name: "unlimited"})
+	check("upload=6; download=50; total=0; expire=5000")
 }

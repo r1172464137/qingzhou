@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"net"
+	"slices"
 	"strings"
 	"time"
 
@@ -103,6 +104,28 @@ func (h *Handler) applyTunnelRuntimeWithMode(state *tunnelCreateState, upsert bo
 	}
 
 	return createdChains, createdServices, nil
+}
+
+// missedServers warns about the servers that applyTunnelRuntime has passed over
+// because they were offline, given those that have their chain and service.
+func missedServers(state *tunnelCreateState, chains, services []int64) []string {
+	var warnings []string
+	check := func(n tunnelRuntimeNode, reached []int64) {
+		if !slices.Contains(reached, n.NodeID) {
+			warnings = append(warnings, offlineWarning(state.Nodes[n.NodeID]))
+		}
+	}
+	for _, n := range state.InNodes {
+		check(n, chains)
+	}
+	for _, hop := range append([][]tunnelRuntimeNode{state.OutNodes}, state.ChainHops...) {
+		for _, n := range hop {
+			if state.Nodes[n.NodeID].IsRemote != 1 { // the other panel sets up its own
+				check(n, services)
+			}
+		}
+	}
+	return warnings
 }
 
 func (h *Handler) applyTunnelChainOnNode(nodeID int64, chainData map[string]interface{}, upsert bool) error {
@@ -270,10 +293,6 @@ func retryTunnelServiceAddWithCleanup(add func() error, cleanup func() error, wa
 	return add()
 }
 
-func (h *Handler) addTunnelServiceOnNode(nodeID, tunnelID int64, serviceData []map[string]interface{}) error {
-	return h.addTunnelServiceOnNodeWithMode(nodeID, tunnelID, serviceData, false)
-}
-
 func (h *Handler) addTunnelServiceOnNodeWithMode(nodeID, tunnelID int64, serviceData []map[string]interface{}, upsert bool) error {
 	if h == nil {
 		return errors.New("invalid tunnel service context")
@@ -332,7 +351,8 @@ func (h *Handler) rollbackTunnelRuntime(chainNodeIDs, serviceNodeIDs []int64, tu
 }
 
 func shouldDeferTunnelRuntimeApplyError(err error) bool {
-	if err == nil {
+	var lost *noAnswer
+	if err == nil || errors.As(err, &lost) {
 		return false
 	}
 	msg := strings.ToLower(strings.TrimSpace(err.Error()))
@@ -568,10 +588,6 @@ func isTCPTunnelProtocol(protocol string) bool {
 
 func isKCPTunnelProtocol(protocol string) bool {
 	return strings.EqualFold(strings.TrimSpace(protocol), "kcp")
-}
-
-func isTLSTunnelProtocol(protocol string) bool {
-	return strings.EqualFold(strings.TrimSpace(defaultString(protocol, "tls")), "tls")
 }
 
 func buildTunnelDialerConfig(protocol string) map[string]interface{} {

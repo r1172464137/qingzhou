@@ -8,7 +8,7 @@ import (
 
 const (
 	ConfigTunnelQualityProbeIntervalSec  = "monitor_tunnel_quality_interval_sec"
-	DefaultTunnelQualityProbeIntervalSec = 1
+	DefaultTunnelQualityProbeIntervalSec = 10
 	MinTunnelQualityProbeIntervalSec     = 1
 	MaxTunnelQualityProbeIntervalSec     = 3600
 )

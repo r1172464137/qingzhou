@@ -105,7 +105,7 @@ func snellEndpoints(t *testing.T) []Endpoint {
 	return eps
 }
 
-func TestSingboxClientHasSnell(t *testing.T) {
+func TestSingboxClient114(t *testing.T) {
 	for ua, want := range map[string]bool{
 		"SFA (sing-box 1.14.3; language zh_CN)": true,
 		"SFI/1.15.0 (sing-box 1.15.0)":          true,
@@ -115,7 +115,7 @@ func TestSingboxClientHasSnell(t *testing.T) {
 		"clash-verge/v2.0":                      false,
 		"":                                      false,
 	} {
-		if got := SingboxClientHasSnell(ua); got != want {
+		if got := SingboxClient114(ua); got != want {
 			t.Errorf("%q: got %v, want %v", ua, got, want)
 		}
 	}
@@ -130,7 +130,7 @@ func TestSingboxProfileSnellOnlyForNewClients(t *testing.T) {
 	if strings.Contains(old, `"snell"`) {
 		t.Fatal("clients before sing-box 1.14 must not get Snell")
 	}
-	sb, _, err := Subscription(FormatSingbox, eps, SubOptions{SingboxSnell: true})
+	sb, _, err := Subscription(FormatSingbox, eps, SubOptions{Singbox114: true})
 	if err != nil {
 		t.Fatal(err)
 	}

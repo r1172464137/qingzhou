@@ -170,9 +170,12 @@ func (h *Handler) sendNodeCommandWithTimeout(nodeID int64, commandType string, d
 	return result, err
 }
 
-func (h *Handler) sendRemoteNodeCommand(node *nodeRecord, commandType string, data interface{}) (ws.CommandResult, error) {
-	return h.sendRemoteNodeCommandWithTimeout(node, commandType, data, 0)
-}
+// noAnswer is a command to a shared server whose panel did not answer. A panel
+// that does keeps what a server that is offline has missed, so only then will
+// the server get it later.
+type noAnswer struct{ error }
+
+func (e *noAnswer) Unwrap() error { return e.error }
 
 func (h *Handler) sendRemoteNodeCommandWithTimeout(node *nodeRecord, commandType string, data interface{}, timeout time.Duration) (ws.CommandResult, error) {
 	if node == nil {
@@ -192,6 +195,10 @@ func (h *Handler) sendRemoteNodeCommandWithTimeout(node *nodeRecord, commandType
 		CommandType: commandType,
 		Data:        data,
 	})
+	var refusal *client.Refusal
+	if err != nil && !errors.As(err, &refusal) {
+		return ws.CommandResult{}, &noAnswer{err}
+	}
 	if err != nil {
 		return ws.CommandResult{}, err
 	}

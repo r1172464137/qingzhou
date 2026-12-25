@@ -50,7 +50,10 @@ type latencyPoint struct {
 	OK        bool    `json:"ok"`
 	LatencyMs int64   `json:"latencyMs,omitempty"`
 	LossPct   float64 `json:"lossPct,omitempty"`
-	Error     string  `json:"error,omitempty"`
+	// repeatedPct is the part of LossPct where the connection came about all
+	// the same, after a lost packet had been sent again. No reason for an alarm.
+	repeatedPct float64
+	Error       string `json:"error,omitempty"`
 	// Route names the return route to this point (node_route.go).
 	Route string `json:"route,omitempty"`
 	// RouteV6 is a dual-stack node's IPv6 return route.
@@ -242,13 +245,15 @@ func (s *nodeLatencyStore) drop(ids []int64) {
 	}
 }
 
+var latencyPingOptions = diagnosisExecOptions{
+	commandTimeout: latencyCommandTimeout,
+	pingTimeoutMS:  latencyPingTimeoutMS,
+	pingCount:      latencyPingCount,
+}
+
 // nodeLatencyPing runs one TcpPing from a node; tests replace it.
 var nodeLatencyPing = func(h *Handler, nodeID int64, host string, port int) (map[string]interface{}, error) {
-	return h.tcpPingViaNode(nodeID, host, port, diagnosisExecOptions{
-		commandTimeout: latencyCommandTimeout,
-		pingTimeoutMS:  latencyPingTimeoutMS,
-		pingCount:      latencyPingCount,
-	})
+	return h.tcpPingViaNode(nodeID, host, port, latencyPingOptions)
 }
 
 func latencyPointFrom(t latencyTarget, data map[string]interface{}, err error) latencyPoint {
@@ -274,7 +279,8 @@ func latencyPointFrom(t latencyTarget, data map[string]interface{}, err error) l
 	if p.LatencyMs < 1 {
 		p.LatencyMs = 1
 	}
-	p.LossPct = float64(int(asFloat(data["packetLoss"], 0) + 0.5))
+	p.repeatedPct = float64(int(asFloat(data["repeated"], 0) + 0.5))
+	p.LossPct = float64(int(asFloat(data["packetLoss"], 0)+0.5)) + p.repeatedPct
 	return p
 }
 
@@ -316,7 +322,8 @@ func (h *Handler) probeNodeLatency(ctx context.Context, ids []int64) (map[int64]
 	targets := make(map[int64][]latencyTarget)
 	points := make(map[int64][]latencyPoint)
 	for _, n := range nodes {
-		if (len(ids) > 0 && !want[n.ID]) || n.Status != 1 {
+		// Without an agent nobody there can measure.
+		if (len(ids) > 0 && !want[n.ID]) || n.Status != 1 || isNftablesForwardMode(n.ForwardMode) {
 			continue
 		}
 		if t := targetsForNode(pool, n.LatencyTargets); len(t) > 0 {

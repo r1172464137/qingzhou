@@ -69,7 +69,7 @@ func TestNodeGroupChangeMovesShareCredentials(t *testing.T) {
 	}
 	sub := int64(out.Data.(map[string]interface{})["id"].(float64))
 	has := func(inbound int64) bool {
-		users, err := h.activeUsersByInbound(time.Now())
+		users, _, err := h.activeUsersByInbound(time.Now())
 		if err != nil {
 			t.Fatal(err)
 		}

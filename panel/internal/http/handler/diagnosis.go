@@ -12,8 +12,6 @@ import (
 	"time"
 
 	"go-backend/internal/http/client"
-	runtimenft "go-backend/internal/runtime/nftables"
-	"go-backend/internal/store/model"
 )
 
 type diagnosisTarget struct {
@@ -32,6 +30,7 @@ type diagnosisWorkItem struct {
 	hasChainHop  bool
 	ipPreference string
 	protocol     string
+	problem      string // what is wrong, if that is known without a test
 }
 
 type diagnosisExecOptions struct {
@@ -39,6 +38,13 @@ type diagnosisExecOptions struct {
 	pingTimeoutMS  int
 	pingCount      int
 	timeoutMessage string
+	protocol       string // of the tunnel that is pinged, "" for a target
+}
+
+// over returns the options for pinging a tunnel of this protocol.
+func (o diagnosisExecOptions) over(protocol string) diagnosisExecOptions {
+	o.protocol = protocol
+	return o
 }
 
 type diagnosisProgress struct {
@@ -105,9 +111,6 @@ func (h *Handler) diagnoseForwardRuntime(ctx context.Context, forward *forwardRe
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if payload, handled, err := h.diagnoseNftablesForwardRuntime(forward); handled || err != nil {
-		return payload, err
-	}
 	forwardName, workItems, err := h.prepareForwardDiagnosis(forward)
 	if err != nil {
 		return nil, err
@@ -121,111 +124,6 @@ func (h *Handler) diagnoseForwardRuntime(ctx context.Context, forward *forwardRe
 		"results":     results,
 	}
 	return payload, nil
-}
-
-func (h *Handler) diagnoseNftablesForwardRuntime(forward *forwardRecord) (map[string]interface{}, bool, error) {
-	if forward == nil {
-		return nil, false, errForwardNotFound
-	}
-	nftMode, entryNodeIDs, err := h.tunnelUsesNftables(forward.TunnelID)
-	if err != nil {
-		return nil, false, err
-	}
-	if !nftMode {
-		return nil, false, nil
-	}
-	if len(entryNodeIDs) == 0 {
-		return nil, true, errors.New("nftables 转发缺少入口服务器")
-	}
-	targets, err := resolveDiagnosisTargets(forward.RemoteAddr)
-	if err != nil {
-		return nil, true, err
-	}
-	results, err := h.buildNftablesForwardDiagnosisResults(forward, entryNodeIDs[0], targets)
-	if err != nil {
-		return nil, true, err
-	}
-	payload := map[string]interface{}{
-		"forwardName": forward.Name,
-		"timestamp":   time.Now().UnixMilli(),
-		"results":     results,
-	}
-	return payload, true, nil
-}
-
-func (h *Handler) buildNftablesForwardDiagnosisResults(forward *forwardRecord, nodeID int64, targets []diagnosisTarget) ([]map[string]interface{}, error) {
-	if h == nil || h.repo == nil {
-		return nil, errors.New("handler not initialized")
-	}
-	node, err := h.getNodeRecord(nodeID)
-	if err != nil {
-		return nil, err
-	}
-	bindings, err := h.repo.ListNftRuleBindingsByNode(nodeID)
-	if err != nil {
-		return nil, err
-	}
-	var binding *model.NftRuleBinding
-	for i := range bindings {
-		if bindings[i].ForwardID == forward.ID {
-			binding = &bindings[i]
-			break
-		}
-	}
-	target := diagnosisTarget{}
-	if len(targets) > 0 {
-		target = targets[0]
-	}
-
-	status := "missing"
-	message := "nftables 规则未下发"
-	success := false
-	inPort := 0
-	protocols := ""
-	targetAddr := strings.TrimSpace(forward.RemoteAddr)
-	ruleHash := ""
-	if binding != nil {
-		status = strings.ToLower(strings.TrimSpace(binding.Status))
-		inPort = binding.InPort
-		protocols = strings.TrimSpace(binding.Protocols)
-		targetAddr = strings.TrimSpace(binding.TargetAddr)
-		ruleHash = strings.TrimSpace(binding.RuleHash)
-		if status == "" {
-			status = "pending"
-		}
-		if status == runtimenft.StatusApplied {
-			success = true
-			message = "nftables 规则已下发"
-		} else if strings.TrimSpace(binding.LastError) != "" {
-			message = binding.LastError
-		} else {
-			message = "nftables 规则未完成下发"
-		}
-	}
-
-	packetLoss := 100
-	if success {
-		packetLoss = 0
-	}
-	result := map[string]interface{}{
-		"success":       success,
-		"nodeName":      node.Name,
-		"nodeId":        strconv.FormatInt(nodeID, 10),
-		"targetIp":      target.IP,
-		"targetPort":    target.Port,
-		"description":   fmt.Sprintf("nftables规则(%s)->目标(%s)", node.Name, defaultString(target.Address, targetAddr)),
-		"averageTime":   0,
-		"packetLoss":    packetLoss,
-		"message":       message,
-		"fromChainType": 1,
-		"forwardMode":   "nftables",
-		"nftRuleStatus": status,
-		"nftRuleHash":   ruleHash,
-		"inPort":        inPort,
-		"protocols":     protocols,
-		"targetAddr":    targetAddr,
-	}
-	return []map[string]interface{}{result}, nil
 }
 
 func (h *Handler) prepareForwardDiagnosis(forward *forwardRecord) (string, []diagnosisWorkItem, error) {
@@ -259,6 +157,10 @@ func (h *Handler) prepareForwardDiagnosis(forward *forwardRecord) (string, []dia
 	switch tunnel.Type {
 	case 1:
 		for _, inNode := range inNodes {
+			problem, err := h.nftablesRuleProblem(tunnel, forward, inNode.NodeID)
+			if err != nil {
+				return "", nil, err
+			}
 			for _, target := range targets {
 				description := fmt.Sprintf("入口(%s)->目标(%s)", inNode.NodeName, target.Address)
 				workItems = append(workItems, diagnosisWorkItem{
@@ -267,6 +169,7 @@ func (h *Handler) prepareForwardDiagnosis(forward *forwardRecord) (string, []dia
 					targetPort:  target.Port,
 					description: description,
 					protocol:    "tcp",
+					problem:     problem,
 					metadata: map[string]interface{}{
 						"fromChainType": 1,
 					},
@@ -670,7 +573,9 @@ func newDiagnosisTimeoutItem(workItem diagnosisWorkItem, message string) map[str
 func (h *Handler) executeDiagnosisWorkItem(workItem diagnosisWorkItem, options diagnosisExecOptions) map[string]interface{} {
 	single := make([]map[string]interface{}, 0, 1)
 	nodeCache := map[int64]*nodeRecord{}
-	if workItem.hasChainHop {
+	if workItem.problem != "" {
+		h.appendFailedDiagnosis(&single, nodeCache, workItem.fromNodeID, workItem.targetIP, workItem.targetPort, workItem.description, workItem.metadata, workItem.problem)
+	} else if workItem.hasChainHop {
 		h.appendChainHopDiagnosis(&single, nodeCache, workItem.fromNodeID, workItem.toNode, workItem.description, workItem.metadata, workItem.ipPreference, workItem.protocol, options)
 	} else {
 		h.appendPathDiagnosis(&single, nodeCache, workItem.fromNodeID, workItem.targetIP, workItem.targetPort, workItem.description, workItem.metadata, workItem.protocol, options)
@@ -824,6 +729,8 @@ func (h *Handler) appendPathDiagnosis(results *[]map[string]interface{}, nodeCac
 	)
 	if fromNode.IsRemote == 1 {
 		pingData, pingErr = h.pingViaRemoteNode(fromNode, targetIP, targetPort, protocol, options)
+	} else if isNftablesForwardMode(fromNode.ForwardMode) {
+		pingData, pingErr = h.pingViaNftablesNode(fromNodeID, targetIP, targetPort, options)
 	} else {
 		pingData, pingErr = h.pingViaNode(fromNodeID, targetIP, targetPort, protocol, options)
 	}
@@ -992,15 +899,23 @@ func (h *Handler) udpPingViaRemoteNode(node *nodeRecord, ip string, port int, op
 	if options.pingTimeoutMS <= 0 {
 		options.pingTimeoutMS = int(diagnosisCommandTimeout / time.Millisecond)
 	}
+	pingCount := options.pingCount
+	if pingCount <= 0 {
+		pingCount = 4
+	}
 
 	fc := client.NewFederationClientWithTimeout(options.commandTimeout)
-	return fc.Diagnose(remoteURL, remoteToken, h.federationLocalDomain(), client.RuntimeDiagnoseRequest{
+	data, err := fc.Diagnose(remoteURL, remoteToken, h.federationLocalDomain(), client.RuntimeDiagnoseRequest{
 		IP:       strings.TrimSpace(ip),
 		Port:     port,
-		Count:    4,
+		Count:    pingCount,
 		Timeout:  options.pingTimeoutMS,
 		Protocol: "udp",
 	})
+	if err != nil {
+		return nil, err
+	}
+	return data, checkUDPAnswer(data)
 }
 
 func isUDPBasedProtocol(protocol string) bool {
@@ -1022,6 +937,8 @@ func (h *Handler) pingViaRemoteNode(node *nodeRecord, ip string, port int, proto
 	return h.tcpPingViaRemoteNode(node, ip, port, options)
 }
 
+// udpPingViaNode has a server open the tunnel that listens there and wait for
+// an answer. KCP is the only protocol over UDP that the page offers.
 func (h *Handler) udpPingViaNode(nodeID int64, ip string, port int, options diagnosisExecOptions) (map[string]interface{}, error) {
 	if options.commandTimeout <= 0 {
 		options.commandTimeout = diagnosisCommandTimeout
@@ -1029,11 +946,16 @@ func (h *Handler) udpPingViaNode(nodeID int64, ip string, port int, options diag
 	if options.pingTimeoutMS <= 0 {
 		options.pingTimeoutMS = int(diagnosisCommandTimeout / time.Millisecond)
 	}
+	pingCount := options.pingCount
+	if pingCount <= 0 {
+		pingCount = 4
+	}
 	res, err := h.sendNodeCommandWithTimeout(nodeID, "UdpPing", map[string]interface{}{
 		"ip":      ip,
 		"port":    port,
-		"count":   4,
+		"count":   pingCount,
 		"timeout": options.pingTimeoutMS,
+		"dialer":  buildTunnelDialerConfig("kcp"),
 	}, options.commandTimeout, false, false)
 	if err != nil {
 		return nil, err
@@ -1041,7 +963,16 @@ func (h *Handler) udpPingViaNode(nodeID int64, ip string, port int, options diag
 	if res.Data == nil {
 		return nil, errors.New("服务器未返回诊断数据")
 	}
-	return res.Data, nil
+	return res.Data, checkUDPAnswer(res.Data)
+}
+
+// checkUDPAnswer sorts out the answers of older agents, which call every UDP
+// port reachable without having sent anything.
+func checkUDPAnswer(data map[string]interface{}) error {
+	if asBool(data["success"], false) && !asBool(data["answered"], false) {
+		return errors.New("KCP 无法检测：服务器的 Agent 版本过旧，升级后可用")
+	}
+	return nil
 }
 
 func splitRemoteTargets(remoteAddr string) []string {

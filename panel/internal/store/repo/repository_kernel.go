@@ -166,7 +166,18 @@ func (r *Repository) CreateNodeInbound(in *model.NodeInbound) error {
 	if r == nil || r.db == nil {
 		return errors.New("repository not initialized")
 	}
-	return r.db.Create(in).Error
+	return createWithFlag(r.db, in, "enabled", in.Enabled)
+}
+
+// createWithFlag is Create for a row with a flag that is 1 by default in the
+// database: GORM takes a 0 for "not given" and stores the default.
+func createWithFlag(db *gorm.DB, row interface{}, column string, flag int) error {
+	return db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Create(row).Error; err != nil || flag != 0 {
+			return err
+		}
+		return tx.Model(row).Update(column, 0).Error
+	})
 }
 
 // SaveNodeInbound writes the editable columns; traffic is left untouched so a
@@ -234,11 +245,6 @@ func listNodeInboundPortsTx(tx *gorm.DB, nodeID int64, excludeInboundID int64) (
 	return ports, q.Pluck("port", &ports).Error
 }
 
-// NodePortOccupant names what already uses port on a node, or "" when free.
-func (r *Repository) NodePortOccupant(nodeID int64, port int, excludeInboundID int64) (string, error) {
-	return r.NodePortRangeOccupant(nodeID, port, port, excludeInboundID)
-}
-
 // ListNodeInboundsByNode returns every inbound on a node (all kernels).
 func (r *Repository) ListNodeInboundsByNode(nodeID int64) ([]model.NodeInbound, error) {
 	if r == nil || r.db == nil {
@@ -282,8 +288,9 @@ func (r *Repository) NodePortRangeOccupant(nodeID int64, lo, hi int, excludeInbo
 
 // ApplyInboundCounterSamples converts cumulative counters into traffic deltas.
 // A sample whose epoch differs from the stored one, or whose value went
-// backwards, belongs to a fresh counter and counts from zero.
-func (r *Repository) ApplyInboundCounterSamples(samples []InboundCounterSample, now int64) error {
+// backwards, belongs to a fresh counter and counts from zero. Only the inbounds
+// of the reporting server count: it may still have some of another panel.
+func (r *Repository) ApplyInboundCounterSamples(nodeID int64, samples []InboundCounterSample, now int64) error {
 	if r == nil || r.db == nil {
 		return errors.New("repository not initialized")
 	}
@@ -296,7 +303,7 @@ func (r *Repository) ApplyInboundCounterSamples(samples []InboundCounterSample, 
 			ids = append(ids, s.InboundID)
 		}
 		var existing []int64
-		if err := tx.Model(&model.NodeInbound{}).Where("id IN ?", ids).Pluck("id", &existing).Error; err != nil {
+		if err := tx.Model(&model.NodeInbound{}).Where("id IN ? AND node_id = ?", ids, nodeID).Pluck("id", &existing).Error; err != nil {
 			return err
 		}
 		known := make(map[int64]struct{}, len(existing))
@@ -511,13 +518,6 @@ func (r *Repository) SetNodeInboundTags(ids []int64, tags string, now int64) (in
 	res := r.db.Model(&model.NodeInbound{}).Where("id IN ?", ids).
 		Updates(map[string]interface{}{"tags": tags, "updated_time": now})
 	return res.RowsAffected, res.Error
-}
-
-func (r *Repository) SetNodeInboundRelayOnly(id int64, relayOnly int) error {
-	if r == nil || r.db == nil {
-		return errors.New("repository not initialized")
-	}
-	return r.db.Model(&model.NodeInbound{}).Where("id = ?", id).Update("relay_only", relayOnly).Error
 }
 
 // SetNodeNftError records why a node's agent cannot use nftables ("" when it

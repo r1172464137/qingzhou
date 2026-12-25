@@ -5,14 +5,13 @@ import (
 	"fmt"
 	"net"
 	"net/http"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"go-backend/internal/http/response"
 	"go-backend/internal/store/repo"
-	"go-backend/internal/ws"
 )
 
 type federationRuntimeReservePortRequest struct {
@@ -356,7 +355,18 @@ func (h *Handler) federationRuntimeApplyRole(w http.ResponseWriter, r *http.Requ
 	runtime.Strategy = defaultString(req.Strategy, "round")
 	targetBytes, _ := json.Marshal(req.Targets)
 	runtime.Target = string(targetBytes)
-	if err := h.applyPeerShareRoleRuntime(runtime); err != nil {
+	err = h.applyPeerShareRoleRuntime(runtime)
+	for tried := []int{}; len(tried) < 5 && isAddressAlreadyInUseError(err); {
+		// Taken by another program of the server.
+		tried = append(tried, runtime.Port)
+		port, noPort := h.pickPeerSharePort(share, 0, tried...)
+		if noPort != nil {
+			break
+		}
+		runtime.Port = port
+		err = h.applyPeerShareRoleRuntime(runtime)
+	}
+	if err != nil {
 		response.WriteJSON(w, response.ErrDefault(err.Error()))
 		return
 	}
@@ -450,28 +460,17 @@ func (h *Handler) federationRuntimeDiagnose(w http.ResponseWriter, r *http.Reque
 		commandTimeout = diagnosisCommandTimeout
 	}
 
-	data := map[string]interface{}{
-		"ip":      req.IP,
-		"port":    req.Port,
-		"count":   req.Count,
-		"timeout": req.Timeout,
-	}
-	var res ws.CommandResult
-	if isUDPBasedProtocol(req.Protocol) {
-		res, err = h.sendNodeCommandWithTimeout(share.NodeID, "UdpPing", data, commandTimeout, false, false)
-	} else {
-		res, err = h.sendTCPPing(share.NodeID, data, commandTimeout)
-	}
+	data, err := h.pingViaNode(share.NodeID, req.IP, req.Port, req.Protocol, diagnosisExecOptions{
+		commandTimeout: commandTimeout,
+		pingTimeoutMS:  req.Timeout,
+		pingCount:      req.Count,
+	})
 	if err != nil {
 		response.WriteJSON(w, response.ErrDefault(err.Error()))
 		return
 	}
-	if res.Data == nil {
-		response.WriteJSON(w, response.ErrDefault("Node did not return diagnosis data"))
-		return
-	}
 
-	response.WriteJSON(w, response.OK(res.Data))
+	response.WriteJSON(w, response.OK(data))
 }
 
 func (h *Handler) federationRuntimeCommand(w http.ResponseWriter, r *http.Request) {
@@ -608,45 +607,6 @@ func parseFederationForwardServiceBindings(data interface{}) []federationForward
 	return bindings
 }
 
-func parseFederationForwardServiceNamesForRelease(data interface{}) []string {
-	names := make(map[string]struct{})
-	appendName := func(raw string) {
-		name := normalizeForwardRuntimeServiceName(raw)
-		if name == "" {
-			return
-		}
-		if _, _, _, ok := parseFlowServiceIDs(name); !ok {
-			return
-		}
-		names[name] = struct{}{}
-	}
-
-	for _, svcMap := range extractFederationServiceEntries(data) {
-		appendName(asString(svcMap["name"]))
-	}
-
-	if dataMap, ok := data.(map[string]interface{}); ok {
-		for _, item := range asAnySlice(dataMap["services"]) {
-			appendName(asString(item))
-		}
-	}
-
-	for _, item := range asAnySlice(data) {
-		appendName(asString(item))
-	}
-
-	if len(names) == 0 {
-		return nil
-	}
-
-	out := make([]string, 0, len(names))
-	for name := range names {
-		out = append(out, name)
-	}
-	sort.Strings(out)
-	return out
-}
-
 func (h *Handler) bindPeerShareForwardRuntimeServices(share *repo.PeerShare, data interface{}) error {
 	if h == nil || h.repo == nil || share == nil {
 		return nil
@@ -715,21 +675,6 @@ func (h *Handler) bindPeerShareForwardRuntimeServices(share *repo.PeerShare, dat
 	return nil
 }
 
-func (h *Handler) releasePeerShareForwardRuntimeServices(share *repo.PeerShare, data interface{}) {
-	if h == nil || h.repo == nil || share == nil {
-		return
-	}
-	names := parseFederationForwardServiceNamesForRelease(data)
-	if len(names) == 0 {
-		return
-	}
-
-	now := time.Now().UnixMilli()
-	for _, name := range names {
-		_ = h.repo.MarkForwardPeerShareRuntimeReleasedByServiceName(share.ID, name, now)
-	}
-}
-
 func isFederationRuntimeCommandAllowed(commandType string) bool {
 	switch strings.ToLower(strings.TrimSpace(commandType)) {
 	case "addservice", "updateservice", "deleteservice", "pauseservice", "resumeservice", "addchains", "updatechains", "deletechains", "addlimiters", "updatelimiters", "deletelimiters", "addclimiters", "updateclimiters", "deleteclimiters", "tcpping":
@@ -778,7 +723,7 @@ func validateFederationCommandPorts(share *repo.PeerShare, data interface{}) err
 	return nil
 }
 
-func (h *Handler) pickPeerSharePort(share *repo.PeerShare, requestedPort int) (int, error) {
+func (h *Handler) pickPeerSharePort(share *repo.PeerShare, requestedPort int, except ...int) (int, error) {
 	if share == nil {
 		return 0, fmt.Errorf("share not found")
 	}
@@ -796,16 +741,6 @@ func (h *Handler) pickPeerSharePort(share *repo.PeerShare, requestedPort int) (i
 		used[p] = struct{}{}
 	}
 
-	ports, err := h.repo.ListActivePeerShareRuntimePorts(share.ID, share.NodeID)
-	if err != nil {
-		return 0, err
-	}
-	for _, p := range ports {
-		if p > 0 {
-			used[p] = struct{}{}
-		}
-	}
-
 	if requestedPort > 0 {
 		if requestedPort < share.PortRangeStart || requestedPort > share.PortRangeEnd {
 			return 0, fmt.Errorf("Port out of range")
@@ -816,12 +751,14 @@ func (h *Handler) pickPeerSharePort(share *repo.PeerShare, requestedPort int) (i
 		return requestedPort, nil
 	}
 
+	var free []int
 	for p := share.PortRangeStart; p <= share.PortRangeEnd; p++ {
-		if _, ok := used[p]; ok {
-			continue
+		if _, ok := used[p]; !ok && !slices.Contains(except, p) {
+			free = append(free, p)
 		}
-		return p, nil
 	}
-
+	if port := repo.RandomPort(free); port > 0 {
+		return port, nil
+	}
 	return 0, fmt.Errorf("No available port")
 }

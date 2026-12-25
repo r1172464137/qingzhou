@@ -51,19 +51,13 @@ func (r *Repository) TunnelListenOptions(tunnelIDs []int64) (map[int64]TunnelLis
 			nodes[n.ID] = n
 		}
 	}
-	type tunnelRow struct {
-		ID   int64
-		InIP *string
-	}
-	var tunnels []tunnelRow
-	if err := r.db.Model(&model.Tunnel{}).Select("id, in_ip").Where("id IN ?", tunnelIDs).Find(&tunnels).Error; err != nil {
+	var tunnels []model.Tunnel
+	if err := r.db.Select("id, entry_address").Where("id IN ?", tunnelIDs).Find(&tunnels).Error; err != nil {
 		return nil, err
 	}
-	tunnelInIP := map[int64]string{}
+	entryAddress := map[int64]string{}
 	for _, t := range tunnels {
-		if t.InIP != nil {
-			tunnelInIP[t.ID] = *t.InIP
-		}
+		entryAddress[t.ID] = t.EntryAddress
 	}
 
 	collect := func(dst *[]string, seen map[string]bool, values ...string) {
@@ -93,7 +87,7 @@ func (r *Repository) TunnelListenOptions(tunnelIDs []int64) (map[int64]TunnelLis
 	// address may be a NAT public address or a domain no server can bind.
 	for id, opt := range out {
 		if len(opt.IPs) == 0 {
-			collect(&opt.IPs, seen[id], tunnelInIP[id])
+			collect(&opt.IPs, seen[id], entryAddress[id])
 			out[id] = opt
 		}
 	}
@@ -272,7 +266,7 @@ func (r *Repository) ListTunnels() ([]map[string]interface{}, error) {
 			"id": t.ID, "inx": t.Inx, "name": t.Name,
 			"type": t.Type, "flow": t.Flow, "trafficRatio": t.TrafficRatio,
 			"status": t.Status, "createdTime": t.CreatedTime,
-			"inIp":            nullableString(t.InIP),
+			"inIp":            t.EntryAddress,
 			"ipPreference":    t.IPPreference,
 			"probeTargetHost": t.ProbeTargetHost,
 			"probeTargetPort": t.ProbeTargetPort,
@@ -284,15 +278,6 @@ func (r *Repository) ListTunnels() ([]map[string]interface{}, error) {
 		orderedIDs = append(orderedIDs, t.ID)
 	}
 
-	// Build node IP map
-	nodeIPMap := map[int64]string{}
-	var nodeList []model.Node
-	if err := r.db.Select("id, server_ip").Find(&nodeList).Error; err == nil {
-		for _, n := range nodeList {
-			nodeIPMap[n.ID] = n.ServerIP
-		}
-	}
-
 	// Load chain tunnels
 	var chains []model.ChainTunnel
 	if err := r.db.Order("tunnel_id ASC, chain_type ASC, inx ASC, id ASC").Find(&chains).Error; err != nil {
@@ -300,7 +285,6 @@ func (r *Repository) ListTunnels() ([]map[string]interface{}, error) {
 	}
 
 	chainBucket := map[int64]map[int][]map[string]interface{}{}
-	inNodeIPs := map[int64][]string{}
 
 	for _, c := range chains {
 		t, ok := tunnelMap[c.TunnelID]
@@ -334,9 +318,6 @@ func (r *Repository) ListTunnels() ([]map[string]interface{}, error) {
 		switch chainTypeInt {
 		case 1:
 			t["inNodeId"] = append(t["inNodeId"].([]map[string]interface{}), nodeObj)
-			if ip, ok := nodeIPMap[c.NodeID]; ok && ip != "" {
-				inNodeIPs[c.TunnelID] = append(inNodeIPs[c.TunnelID], ip)
-			}
 		case 2:
 			if _, ok := chainBucket[c.TunnelID]; !ok {
 				chainBucket[c.TunnelID] = map[int][]map[string]interface{}{}
@@ -362,12 +343,6 @@ func (r *Repository) ListTunnels() ([]map[string]interface{}, error) {
 			ordered = append(ordered, groups[k])
 		}
 		t["chainNodes"] = ordered
-
-		if s, ok := t["inIp"].(string); !ok || strings.TrimSpace(s) == "" {
-			if ips := inNodeIPs[tunnelID]; len(ips) > 0 {
-				t["inIp"] = strings.Join(ips, ",")
-			}
-		}
 	}
 
 	result := make([]map[string]interface{}, 0, len(orderedIDs))

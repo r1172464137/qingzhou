@@ -15,6 +15,13 @@ const (
 	ChainRoleRelay   = "relay"
 )
 
+// ChainsThroughOwn tells whether the panel's own nodes can be relays of the
+// chain. Sources are other people's nodes.
+func (o SubOptions) ChainsThroughOwn() bool {
+	landing := o.ChainLanding != "" || o.ChainLandingOwn || len(o.ChainLandingNames)+len(o.ChainLandingSources) > 0
+	return landing && (o.ChainRelay != "" || len(o.ChainRelayNames) > 0)
+}
+
 // markChain tags the endpoints the chain options match. A name matching
 // both is a landing node: it must not relay for itself. Nothing is tagged
 // unless both sides match a node. With ChainDropUnused, the nodes of chain
@@ -104,7 +111,7 @@ func idSet(ids []int64) map[int64]bool {
 // listed reports whether a node goes into the node lists and groups: with
 // ChainHideRelays a chain's relay nodes are only in the relay group.
 func listed(e Endpoint, chain bool, opts SubOptions) bool {
-	return !chain || !opts.ChainHideRelays || e.ChainRole != ChainRoleRelay
+	return !e.Unlisted && (!chain || !opts.ChainHideRelays || e.ChainRole != ChainRoleRelay)
 }
 
 // chainGroups returns the landing and relay names among the endpoints a

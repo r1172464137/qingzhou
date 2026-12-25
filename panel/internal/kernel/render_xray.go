@@ -7,7 +7,7 @@ import (
 
 type obj = map[string]interface{}
 
-func renderXray(inbounds []Inbound) (string, error) {
+func renderXray(inbounds []Inbound, opts RenderOptions) (string, error) {
 	list := make([]interface{}, 0, len(inbounds))
 	for _, in := range inbounds {
 		item, err := xrayInbound(in)
@@ -26,7 +26,7 @@ func renderXray(inbounds []Inbound) (string, error) {
 	}
 	// Chained inbounds leave through their target; their rules come first
 	// so their users do not match the direct per-user rules below.
-	chained, rules, err := xrayChainRoutes(inbounds)
+	chained, rules, err := xrayChainRoutes(inbounds, opts.XrayNestedOutbounds)
 	if err != nil {
 		return "", err
 	}
@@ -43,7 +43,7 @@ func renderXray(inbounds []Inbound) (string, error) {
 	if len(rules) > 0 {
 		cfg["routing"] = obj{"rules": rules}
 	}
-	if err := applyOutboundIPPolicies(TypeXray, cfg, inbounds, false); err != nil {
+	if err := applyOutboundIPPolicies(TypeXray, cfg, inbounds, opts); err != nil {
 		return "", err
 	}
 	return marshalConfig(cfg)
@@ -54,16 +54,20 @@ func xrayInbound(in Inbound) (obj, error) {
 	if err != nil {
 		return nil, err
 	}
+	sniffing := obj{
+		"enabled":      true,
+		"destOverride": []string{"http", "tls", "quic"},
+	}
+	if in.KeepTarget {
+		sniffing["routeOnly"] = true
+	}
 	item := obj{
 		"tag":      in.Tag(),
 		"listen":   in.Listen,
 		"port":     in.Port,
 		"protocol": in.Protocol,
 		"settings": settings,
-		"sniffing": obj{
-			"enabled":      true,
-			"destOverride": []string{"http", "tls", "quic"},
-		},
+		"sniffing": sniffing,
 	}
 	if in.Protocol == ProtocolWireGuard {
 		// WireGuard brings its own UDP transport.

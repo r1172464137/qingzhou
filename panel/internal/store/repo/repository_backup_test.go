@@ -1,8 +1,10 @@
 package repo
 
 import (
+	"database/sql"
 	"encoding/json"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -245,8 +247,8 @@ func testSubscriptionCounterRecovery(t *testing.T, open func(*testing.T) *Reposi
 	if err := json.Unmarshal(raw, &restored); err != nil {
 		t.Fatal(err)
 	}
-	// The destination already owns #1. Both that link and its reading must survive.
-	report(dest, 1, 10, "a", "up", 70)
+	// The destination has a #1 of its own, so the restored one gets another number.
+	report(dest, 1, 10, "z", "up", 70)
 	types := []string{"nodes", "inbounds"}
 	result, err := dest.Import(&restored, types)
 	if err != nil || result.SubscriptionsImported != 2 || result.SubscriptionsRebased != 0 {
@@ -256,14 +258,27 @@ func testSubscriptionCounterRecovery(t *testing.T, open func(*testing.T) *Reposi
 	if err != nil || sub == nil || sub.ID == 1 {
 		t.Fatal("missing remapped subscription", err)
 	}
-	report(dest, sub.ID, 10, "a", "up", 110)
-	report(dest, sub.ID, 10, "a", "up", 110)
-	report(dest, sub.ID, 10, "a", "down", 18)
-	check(dest, sub.ID, 110, 18)
-	report(dest, 1, 10, "a", "up", 80)
+	// What the server still counts under #1 is not for the #1 here.
+	report(dest, 1, 10, "a", "up", 104)
+	check(dest, 1, 70, 0)
+	report(dest, 1, 10, "a", "up", 114)
 	check(dest, 1, 80, 0)
+	// It counts the new number from zero.
+	report(dest, sub.ID, 10, "a", "up", 10)
+	report(dest, sub.ID, 10, "a", "up", 10)
+	report(dest, sub.ID, 10, "a", "down", 3)
+	check(dest, sub.ID, 110, 18)
 	report(dest, empty.ID, 10, "a", "up", 7)
 	check(dest, empty.ID, 7, 0)
+	// A number that was used after the backup, given out again.
+	report(dest, 60, 10, "a", "up", 500)
+	next := newDefaultSubscription(randomToken(), "{}", now)
+	next.ID = 60
+	if err := dest.DB().Create(&next).Error; err != nil {
+		t.Fatal(err)
+	}
+	report(dest, 60, 10, "a", "up", 505)
+	check(dest, 60, 5, 0)
 	report(dest, sub.ID, 10, "b", "up", 10)
 	report(dest, sub.ID, 11, "b", "up", 6)
 	check(dest, sub.ID, 126, 18)
@@ -619,5 +634,568 @@ func TestSeedDataPreservesCustomAppName(t *testing.T) {
 		if err != nil || cfg == nil || cfg.Value != want {
 			t.Fatalf("app_name %q became %v (%v), want %q", old, cfg, err, want)
 		}
+	}
+}
+
+// A column added to one of these tables has to go into the backup or on this
+// list; without it a restore silently drops the setting.
+func TestBackupCarriesEverySetting(t *testing.T) {
+	leftOut := map[string]string{
+		// what the server or the panel finds out again by itself
+		"Node.NftError": "", "Node.HostOS": "", "Node.HostKernel": "", "Node.HostArch": "", "Node.HostCPUName": "", "Node.HostVirtualization": "",
+		"NodeKernel.InstalledVersion": "", "NodeKernel.Status": "", "NodeKernel.LastError": "", "NodeKernel.CheckPending": "", "NodeKernel.ConfigHash": "", "NodeKernel.AppliedHash": "",
+		"RemoteSource.LastFetch": "", "RemoteSource.LastError": "", "RemoteSource.NodeCount": "", "RemoteSource.Userinfo": "",
+		"SubscriptionTemplate.LastFetch": "", "SubscriptionTemplate.LastError": "", "Subscription.AppliedActive": "",
+		// a reminder that was closed
+		"Node.ExpiryReminderDismissed": "",
+		// tells of a file on the server, which a restore does not change
+		"Node.PreviousVersion": "",
+		// set to the time of the restore, which ends old sessions
+		"User.PasswordChangedAt": "",
+		// part of its forward
+		"ForwardPort.ID": "", "ForwardPort.ForwardID": "",
+	}
+	for _, pair := range [][2]any{
+		{model.User{}, model.UserBackup{}}, {model.Node{}, model.NodeBackup{}}, {model.Tunnel{}, model.TunnelBackup{}},
+		{model.ChainTunnel{}, model.ChainTunnelBackup{}}, {model.Forward{}, model.ForwardBackup{}}, {model.ForwardPort{}, model.ForwardPortBackup{}}, {model.UserTunnel{}, model.UserTunnelBackup{}},
+		{model.SpeedLimit{}, model.SpeedLimitBackup{}}, {model.NodeKernel{}, model.KernelBackup{}}, {model.NodeInbound{}, model.InboundBackup{}},
+		{model.NodeInboundRelay{}, model.InboundRelayBackup{}}, {model.Subscription{}, model.SubscriptionBackup{}}, {model.NodeGroup{}, model.NodeGroupBackup{}},
+		{model.RemoteSource{}, model.RemoteSourceBackup{}}, {model.SubscriptionTemplate{}, model.TemplateBackup{}},
+	} {
+		table, backup := reflect.TypeOf(pair[0]), reflect.TypeOf(pair[1])
+		for i := range table.NumField() {
+			name := table.Field(i).Name
+			if _, ok := leftOut[table.Name()+"."+name]; ok || name == "UpdatedTime" {
+				continue
+			}
+			if _, ok := backup.FieldByNameFunc(func(s string) bool { return strings.EqualFold(s, name) }); !ok {
+				t.Errorf("%s.%s is not in the backup", table.Name(), name)
+			}
+		}
+	}
+}
+
+func TestBackupRestoresLimitsAndAddresses(t *testing.T) {
+	open := func(name string) *Repository {
+		r, err := Open(filepath.Join(t.TempDir(), name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { r.Close() })
+		return r
+	}
+	fill := func(r *Repository, conns int, address, mode, points string) {
+		ip := sql.NullString{String: address, Valid: address != ""}
+		for _, row := range []any{
+			&model.User{ID: 5, User: "forwarder", Pwd: "$2a$10$x", RoleID: 1, Status: 1, MaxConn: conns},
+			&model.Node{ID: 3, Name: "server", Secret: "s", ServerIP: "192.0.2.3", ExtraIPs: ip, Port: "1000-2000", Status: 1, ForwardMode: mode, LatencyTargets: points},
+			&model.Tunnel{ID: 4, Name: "tunnel", TrafficRatio: 1, Type: 2, Protocol: "tls", Flow: 1, Status: 1, EntryAddress: address},
+			&model.ChainTunnel{ID: 6, TunnelID: 4, ChainType: "3", NodeID: 3, ConnectIP: ip},
+			&model.Forward{ID: 7, UserID: 5, UserName: "forwarder", Name: "forward", TunnelID: 4, RemoteAddr: "192.0.2.9:80", Strategy: "fifo", Status: 1, MaxConn: conns},
+			&model.ForwardPort{ForwardID: 7, NodeID: 3, Port: 1500, InIP: ip},
+		} {
+			if err := r.DB().Save(row).Error; err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	check := func(r *Repository, conns int, address, mode, points string) {
+		t.Helper()
+		var u model.User
+		var n model.Node
+		var tun model.Tunnel
+		var c model.ChainTunnel
+		var f model.Forward
+		for id, row := range map[int64]any{5: &u, 3: &n, 4: &tun, 6: &c, 7: &f} {
+			if err := r.DB().First(row, id).Error; err != nil {
+				t.Fatal(err)
+			}
+		}
+		var ports []model.ForwardPort
+		if err := r.DB().Where("forward_id = 7").Find(&ports).Error; err != nil || len(ports) != 1 {
+			t.Fatal("ports of the forward:", ports, err)
+		}
+		if u.MaxConn != conns || f.MaxConn != conns || tun.EntryAddress != address || c.ConnectIP.String != address || n.ExtraIPs.String != address || ports[0].InIP.String != address || n.ForwardMode != mode || n.LatencyTargets != points {
+			t.Fatalf("got user %d, forward %d, addresses %q %q %q %q, mode %q, points %q", u.MaxConn, f.MaxConn, tun.EntryAddress, c.ConnectIP.String, n.ExtraIPs.String, ports[0].InIP.String, n.ForwardMode, n.LatencyTargets)
+		}
+	}
+	types := []string{"users", "nodes", "tunnels", "forwards"}
+	source := open("source.db")
+	fill(source, 50, "10.0.0.3", "nftables", `["a"]`)
+	backup, err := source.ExportPartial(types)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(backup)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restore := func(r *Repository, raw []byte) {
+		t.Helper()
+		var b model.BackupData
+		if err := json.Unmarshal(raw, &b); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := r.Import(&b, types); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fresh := open("fresh.db")
+	restore(fresh, raw)
+	check(fresh, 50, "10.0.0.3", "nftables", `["a"]`)
+
+	// On a panel that has the server, its forwards keep running the way they do.
+	used := open("used.db")
+	fill(used, 9, "10.0.0.9", "agent", "")
+	restore(used, raw)
+	check(used, 50, "10.0.0.3", "agent", `["a"]`)
+
+	// A backup from before these were saved leaves them alone.
+	old := open("old.db")
+	fill(old, 9, "10.0.0.9", "agent", `["b"]`)
+	var fields map[string]any
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		t.Fatal(err)
+	}
+	drop := func(list any, keys ...string) {
+		for _, item := range list.([]any) {
+			for _, key := range keys {
+				if _, ok := item.(map[string]any)[key]; !ok {
+					t.Fatalf("%s is not exported", key)
+				}
+				delete(item.(map[string]any), key)
+			}
+		}
+	}
+	drop(fields["nodes"], "forwardMode", "latencyTargets", "extraIPs")
+	drop(fields["forwards"], "maxConn")
+	for _, forward := range fields["forwards"].([]any) {
+		drop(forward.(map[string]any)["forwardPorts"], "inIp")
+	}
+	for _, tunnel := range fields["tunnels"].([]any) {
+		drop(tunnel.(map[string]any)["chainTunnels"], "connectIp")
+	}
+	drop(fields["tunnels"], "entryAddress")
+	drop(fields["users"], "maxConn")
+	raw, err = json.Marshal(fields)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restore(old, raw)
+	check(old, 9, "10.0.0.9", "agent", `["b"]`)
+}
+
+// The panel has gone on working since the backup was made.
+func TestRestoreOnTheRunningPanel(t *testing.T) {
+	r := openBackupTest(t)
+	create := func(rows ...any) {
+		t.Helper()
+		for _, row := range rows {
+			if err := r.DB().Create(row).Error; err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	hop := func(id, node, port int64) *model.ChainTunnel {
+		return &model.ChainTunnel{ID: id, TunnelID: 4, ChainType: "3", NodeID: node, Port: sql.NullInt64{Int64: port, Valid: true}}
+	}
+	use := func(bytes int64) {
+		t.Helper()
+		sample := []SubscriptionCounterSample{{SubscriptionID: 1, Direction: "up", Bytes: bytes}}
+		if err := r.ApplySubscriptionCounterSamples(1, "a", sample, time.Now().UnixMilli()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	create(
+		&model.Node{ID: 1, Name: "here", Secret: "1", Status: 1}, &model.Node{ID: 2, Name: "gone", Secret: "2", Status: 1},
+		&model.Node{ID: 3, Name: "shared", Secret: "3", Status: 1, IsRemote: 1},
+		&model.Tunnel{ID: 4, Name: "tunnel", Type: 2, Status: 1}, hop(5, 1, 3000), hop(6, 2, 3001),
+		&model.NodeKernel{ID: 7, NodeID: 1, KernelType: "xray"},
+		&model.NodeInbound{ID: 8, NodeID: 1, KernelID: 7, Name: "old", Protocol: "vless", Port: 443, Enabled: 1},
+	)
+	use(100)
+	backup, err := r.ExportAll()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	use(130)
+	for _, change := range []string{
+		"UPDATE node SET status = 0 WHERE id = 1", "DELETE FROM node WHERE id > 1",
+		"DELETE FROM chain_tunnel", "DELETE FROM node_inbound",
+	} {
+		if err := r.DB().Exec(change).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	create(hop(9, 1, 4000), hop(10, 2, 4001))
+	successor := &model.NodeInbound{ID: 11, NodeID: 1, KernelID: 7, Name: "new", Protocol: "vless", Port: 443, Enabled: 1}
+	create(successor)
+	types := []string{"nodes", "tunnels", "inbounds"}
+	if _, err := r.Import(backup, types); err == nil || !strings.Contains(err.Error(), "「old」和现有节点「new」") {
+		t.Fatalf("two nodes on one port: %v", err)
+	}
+	if err := r.DB().Model(successor).Update("enabled", 0).Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Import(backup, types); err != nil {
+		t.Fatal(err)
+	}
+
+	var hops []model.ChainTunnel
+	if err := r.DB().Order("id").Find(&hops).Error; err != nil || len(hops) != 2 || hops[0].Port.Int64 != 3000 || hops[1].Port.Int64 != 3001 {
+		t.Errorf("hops: %+v, %v", hops, err)
+	}
+	// Whether an agent is connected is not up to the backup.
+	for id, want := range map[int64]int{1: 0, 2: 0, 3: 1} {
+		if n, err := r.GetNodeByID(id); err != nil || n == nil || n.Status != want {
+			t.Errorf("server %d: %+v, %v; want status %d", id, n, err, want)
+		}
+	}
+	// Neither lost nor booked again.
+	use(135)
+	sub, err := r.GetSubscription(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	history, err := r.ListSubscriptionTraffic(1, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var booked int64
+	for _, row := range history {
+		booked += row.UploadBytes
+	}
+	if sub.UploadBytes != 135 || booked != 135 {
+		t.Errorf("used %d, in the history %d; want 135", sub.UploadBytes, booked)
+	}
+}
+
+// The usual move: the servers keep running and report to a new panel, which
+// has the backup and by now a member of its own.
+func TestFirstReportToARestoredPanel(t *testing.T) {
+	old, r := openBackupTest(t), openBackupTest(t)
+	now := time.Now().UnixMilli()
+	if err := old.DB().Create(&model.Node{ID: 10, Name: "server", Secret: "secret"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := old.ApplySubscriptionCounterSamples(10, "a", []SubscriptionCounterSample{{SubscriptionID: 1, Direction: "up", Bytes: 100}}, now); err != nil {
+		t.Fatal(err)
+	}
+	add := func(r *Repository) int64 {
+		t.Helper()
+		sub := newDefaultSubscription(randomToken(), "{}", time.Now().UnixMilli())
+		if err := r.SaveSubscription(&sub); err != nil {
+			t.Fatal(err)
+		}
+		return sub.ID
+	}
+	unused := add(old)
+	backup, err := old.ExportAll()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Import(backup, []string{"nodes", "inbounds"}); err != nil {
+		t.Fatal(err)
+	}
+	moved, err := r.GetSubscriptionByToken(backup.Inbounds.Subscriptions[0].Token)
+	if err != nil || moved == nil || moved.ID == 1 {
+		t.Fatalf("the first link of both panels has number 1: %+v, %v", moved, err)
+	}
+	member := add(r)
+
+	report := func(bytes map[int64]int64) {
+		t.Helper()
+		var samples []SubscriptionCounterSample
+		for id, n := range bytes {
+			samples = append(samples, SubscriptionCounterSample{SubscriptionID: id, Direction: "up", Bytes: n})
+		}
+		sequence, err := r.NextCounterSnapshot(10, "kernel")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := r.ApplyCounterSnapshot(10, "kernel", sequence, "a", func(tx *Repository) error {
+			if err := tx.StartCounters(10, "a", samples, nil, now); err != nil {
+				return err
+			}
+			return tx.ApplySubscriptionCounterSamples(10, "a", samples, now)
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(want map[int64]int64) {
+		t.Helper()
+		for id, bytes := range want {
+			if s, err := r.GetSubscription(id); err != nil || s == nil || s.UploadBytes != bytes {
+				t.Errorf("subscription #%d: want %d, got %+v, %v", id, bytes, s, err)
+			}
+		}
+	}
+	// The old panel had given the member's number to somebody, too.
+	report(map[int64]int64{1: 130, unused: 7, moved.ID: 0, member: 60})
+	check(map[int64]int64{1: 0, unused: 7, moved.ID: 100, member: 0})
+	report(map[int64]int64{1: 135, unused: 9, moved.ID: 4, member: 61})
+	check(map[int64]int64{1: 5, unused: 9, moved.ID: 104, member: 1})
+}
+
+func openBackupTest(t *testing.T) *Repository {
+	t.Helper()
+	r, err := Open(filepath.Join(t.TempDir(), "backup.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = r.Close() })
+	return r
+}
+
+func TestBackupCarriesServiceMonitors(t *testing.T) {
+	open := func(name string) *Repository {
+		t.Helper()
+		r, err := Open(filepath.Join(t.TempDir(), name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = r.Close() })
+		return r
+	}
+	source, dest := open("source.db"), open("dest.db")
+	if err := source.db.Create(&model.Node{ID: 3, Name: "US", Secret: "s", ServerIP: "198.51.100.10", Port: "1000-2000"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range []model.ServiceMonitor{
+		{Name: "site", Type: "tcp", Target: "192.0.2.1:443", IntervalSec: 5, NodeID: 3, Enabled: 1},
+		{Name: "paused", Type: "tcp", Target: "192.0.2.1:80", IntervalSec: 5},
+		{Name: "of a deleted server", Type: "icmp", Target: "192.0.2.1", NodeID: 9, Enabled: 1},
+	} {
+		if err := source.CreateServiceMonitor(&m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The same number, another check: it must stay.
+	if err := dest.CreateServiceMonitor(&model.ServiceMonitor{Name: "own", Type: "tcp", Target: "192.0.2.9:22", Enabled: 1}); err != nil {
+		t.Fatal(err)
+	}
+	backup, err := source.ExportPartial([]string{"nodes"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 { // once more changes nothing
+		if _, err := dest.Import(backup, []string{"nodes"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	list, err := dest.ListServiceMonitors()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]int{}
+	for _, m := range list {
+		got[m.Name] = m.Enabled
+	}
+	if len(list) != 3 || !reflect.DeepEqual(got, map[string]int{"own": 1, "site": 1, "paused": 0}) {
+		t.Fatalf("%+v", list)
+	}
+}
+
+// The links to GitHub are not in a backup: on a new panel nobody could sign in
+// with password login switched off.
+func TestRestoreKeepsPasswordLoginWithoutGithub(t *testing.T) {
+	r, err := Open(filepath.Join(t.TempDir(), "panel.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	for k, v := range map[string]string{"github_oauth_client_id": "id", "github_oauth_secret": "secret"} {
+		if err := r.UpsertConfig(k, v, 1); err != nil {
+			t.Fatal(err)
+		}
+	}
+	backup := &model.BackupData{Version: "1.0", Configs: map[string]string{"github_login_enabled": "true", "admin_password_login_disabled": "true"}}
+	restore := func() (kept, disabled bool) {
+		t.Helper()
+		result, err := r.Import(backup, []string{"configs"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := r.AdminLoginSettings()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return result.PasswordLoginKept, cfg.PasswordDisabled
+	}
+	if kept, disabled := restore(); !kept || disabled {
+		t.Fatal(kept, disabled)
+	}
+	if err := r.CreateUserGithub(&model.UserGithub{UserID: 1, GithubID: 7, Login: "owner"}); err != nil {
+		t.Fatal(err)
+	}
+	if kept, disabled := restore(); kept || !disabled {
+		t.Fatal(kept, disabled)
+	}
+}
+
+func TestBackupCarriesPeerShares(t *testing.T) {
+	testBackupCarriesPeerShares(t, openBackupTest)
+}
+
+func TestPostgresBackupCarriesPeerShares(t *testing.T) {
+	testBackupCarriesPeerShares(t, openTrafficPostgresTest)
+}
+
+func testBackupCarriesPeerShares(t *testing.T, open func(*testing.T) *Repository) {
+	source, dest := open(t), open(t)
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(source.db.Create(&model.Node{ID: 3, Name: "US", Secret: "s", ServerIP: "198.51.100.10", Port: "1000-2000"}).Error)
+	for _, s := range []model.PeerShare{
+		{ID: 2, Name: "a", NodeID: 3, Token: "a", CurrentFlow: 400, IsActive: 1, StoppedTime: 5},
+		{ID: 4, Name: "of a deleted server", NodeID: 9, Token: "c", IsActive: 1},
+		{ID: 5, Name: "b", NodeID: 3, Token: "b"},
+	} {
+		must(createWithFlag(source.db, &s, "is_active", s.IsActive))
+	}
+	for _, line := range []model.PeerShareRuntime{
+		{ID: 7, Role: "exit", ReservationID: "r7", ResourceKey: "k7"},
+		{ID: 8, Role: "forward", ReservationID: "r8", ResourceKey: "k8"},
+		{ID: 10, Role: "exit", ReservationID: "r10", ResourceKey: "released"},
+	} {
+		line.ShareID, line.NodeID = 2, 3
+		must(source.db.Create(&line).Error)
+	}
+	must(source.MarkPeerShareRuntimeReleased(10, 1))
+	must(dest.CreatePeerShare(&model.PeerShare{ID: 2, Name: "own", NodeID: 1, Token: "own", IsActive: 1}))
+
+	exported, err := source.ExportPartial([]string{"nodes"})
+	must(err)
+	raw, err := json.Marshal(exported)
+	must(err)
+	if strings.Contains(string(raw), "stoppedTime") {
+		t.Fatal("the stop time is up to the panel that restores")
+	}
+	var backup model.BackupData
+	must(json.Unmarshal(raw, &backup))
+	if len(backup.PeerShares) != 3 || !reflect.DeepEqual(backup.PeerShares[0].Lines, map[string]int64{"k7": 7}) {
+		t.Fatalf("%+v", backup.PeerShares)
+	}
+	restore := func() (a *model.PeerShare) {
+		t.Helper()
+		_, err := dest.Import(&backup, []string{"nodes"})
+		must(err)
+		shares, err := dest.ListPeerShares()
+		must(err)
+		for i, s := range shares {
+			switch s.Token {
+			case "a":
+				a = &shares[i]
+			case "b":
+				if s.IsActive != 0 {
+					t.Fatal("a share that was switched off works again")
+				}
+			case "own":
+				if s.ID != 2 || s.Name != "own" || s.StoppedTime != 0 {
+					t.Fatalf("%+v", s)
+				}
+			}
+		}
+		if a == nil || len(shares) != 3 {
+			t.Fatalf("%+v", shares)
+		}
+		return a
+	}
+	line := func(id, share int64, status int) {
+		t.Helper()
+		l, err := dest.GetPeerShareRuntimeByID(id)
+		must(err)
+		if l == nil || l.ShareID != share || l.Status != status {
+			t.Fatalf("line %d: %+v", id, l)
+		}
+	}
+
+	before := time.Now().UnixMilli()
+	first := restore()
+	if first.ID == 2 || first.CurrentFlow != 400 || first.StoppedTime < before {
+		t.Fatalf("%+v", first)
+	}
+	line(7, first.ID, 0)
+
+	// In use here since: only the settings go back.
+	must(dest.AddPeerShareCurrentFlow(first.ID, 50))
+	must(dest.db.Model(first).Update("name", "renamed").Error)
+	must(dest.db.Model(&model.PeerShareRuntime{ID: 7}).Update("status", 1).Error)
+	again := restore()
+	if again.ID != first.ID || again.CurrentFlow != 450 || again.Name != "a" || again.StoppedTime != first.StoppedTime {
+		t.Fatalf("%+v", again)
+	}
+	line(7, first.ID, 1)
+
+	// A newer backup, as after a rehearsal, has the newer usage and lines.
+	backup.ExportedAt = time.Now().Add(time.Hour).UnixMilli()
+	backup.PeerShares[0].CurrentFlow, backup.PeerShares[0].Lines["k9"] = 900, 9
+	if newer := restore(); newer.CurrentFlow != 900 {
+		t.Fatalf("%+v", newer)
+	}
+	line(9, first.ID, 0)
+
+	// Numbers given from now on do not collide with the restored ones.
+	must(dest.CreatePeerShare(&model.PeerShare{Name: "new", NodeID: 3, Token: "new", IsActive: 1}))
+	must(dest.CreatePeerShareRuntime(&model.PeerShareRuntime{ShareID: first.ID, NodeID: 3, ReservationID: "new", ResourceKey: "new"}))
+}
+
+func TestOldBackupMakesItsNodeGroupsOnce(t *testing.T) {
+	source, dest := openBackupTest(t), openBackupTest(t)
+	if err := source.db.Create(&model.Subscription{Name: "second", Kind: model.SubscriptionShare, Token: "second", UUID: "u", Password: "p", Enabled: 1, CreatedTime: 1}).Error; err != nil {
+		t.Fatal(err)
+	}
+	backup, err := source.ExportPartial([]string{"inbounds"})
+	if err != nil || len(backup.Inbounds.Subscriptions) != 2 {
+		t.Fatal(backup, err)
+	}
+	backup.Inbounds.NodeGroups = nil
+	for i := range backup.Inbounds.Subscriptions {
+		backup.Inbounds.Subscriptions[i].GroupIDs = ""
+	}
+	backup.Inbounds.Users = []model.SubUserBackup{{Name: "3.0.10", Token: "user", UUID: "u", Password: "p", Enabled: 1}}
+	restore := func() (groups int, chosen, names map[string]string) {
+		t.Helper()
+		if _, err := dest.Import(backup, []string{"inbounds"}); err != nil {
+			t.Fatal(err)
+		}
+		list, err := dest.ListNodeGroups()
+		if err != nil {
+			t.Fatal(err)
+		}
+		subs, err := dest.ListSubscriptions()
+		if err != nil {
+			t.Fatal(err)
+		}
+		chosen, names = map[string]string{}, map[string]string{}
+		for _, s := range subs {
+			chosen[s.Token], names[s.Token] = s.GroupIDs, s.Name
+		}
+		return len(list), chosen, names
+	}
+	groups, chosen, _ := restore()
+	if chosen["second"] == "" || chosen["user"] == "" {
+		t.Fatal(chosen)
+	}
+	if n, now, _ := restore(); n != groups || !reflect.DeepEqual(now, chosen) {
+		t.Fatalf("%d groups became %d: %v", groups, n, now)
+	}
+
+	// What somebody has chosen since stays, unlike the settings the backup has.
+	own := model.NodeGroup{Name: "own", SourceAll: 1}
+	if err := dest.SaveNodeGroup(&own); err != nil {
+		t.Fatal(err)
+	}
+	chosen["second"] = FormatGroupIDs([]int64{own.ID})
+	if err := dest.db.Model(&model.Subscription{}).Where("token = ?", "second").Updates(map[string]interface{}{"group_ids": chosen["second"], "name": "renamed"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if n, now, names := restore(); n != groups+1 || !reflect.DeepEqual(now, chosen) || names["second"] != "second" {
+		t.Fatalf("%d groups, %v, %v", n, now, names)
 	}
 }

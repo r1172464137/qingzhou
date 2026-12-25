@@ -254,6 +254,13 @@ func (e *systemUpgradeExecutor) helperScript() string {
 LOGFILE="$PANEL_DEPLOY_DIR/upgrade.log"
 log() { echo "[$(date '+%Y-%m-%d %H:%M:%S')] $*" | tee -a "$LOGFILE"; }
 
+# The panel has put the new version into these two already.
+restore() {
+  for f in docker-compose.yml .env; do
+    cp "$f.upgrade.bak" "$f" || log "错误: 恢复 $f 失败"
+  done
+}
+
 cd "$PANEL_DEPLOY_DIR"
 echo "" > "$LOGFILE"
 log "开始面板升级"
@@ -278,7 +285,8 @@ fi
 
 log "拉取新镜像..."
 if ! docker compose pull backend frontend >> "$LOGFILE" 2>&1; then
-  log "错误: 拉取镜像失败"
+  restore
+  log "错误: 拉取镜像失败，已恢复原来的配置，面板继续使用原版本"
   exit 1
 fi
 
@@ -287,7 +295,9 @@ sleep 3
 
 log "重启服务（force-recreate）..."
 if ! docker compose up -d --force-recreate --remove-orphans backend frontend >> "$LOGFILE" 2>&1; then
-  log "错误: 重启服务失败"
+  log "错误: 重启服务失败，换回原来的版本"
+  restore
+  docker compose up -d --force-recreate --remove-orphans backend frontend >> "$LOGFILE" 2>&1 || log "错误: 原来的版本也没有启动"
   exit 1
 fi
 
@@ -412,11 +422,10 @@ func (h *Handler) buildSystemUpgradeDownloadURL(version, filename string) string
 	return base
 }
 
-// fetchSystemUpgradeReleases lists releases through the panel's GitHub
-// proxy when one is set, sharing the cache of node upgrades. A shared proxy
-// often has its API quota used up, so a failure retries directly with the
-// panel's own quota (and GITHUB_TOKEN).
-func (h *Handler) fetchSystemUpgradeReleases() ([]githubRelease, error) {
+// githubReleases lists releases through the panel's GitHub proxy when one is
+// set. A shared proxy often has its API quota used up, so a failure retries
+// directly with the panel's own quota (and GITHUB_TOKEN).
+func (h *Handler) githubReleases() ([]githubRelease, error) {
 	enabled, proxyURL := h.getGithubProxyConfig()
 	if !enabled || isPanelGithubMirror(proxyURL) || githubToken() != "" {
 		return fetchGitHubReleases()
@@ -441,9 +450,10 @@ func (h *Handler) fetchSystemUpgradeReleases() ([]githubRelease, error) {
 	})
 }
 
-func (h *Handler) resolveSystemUpgradeLatestReleaseByChannel(channel string) (string, error) {
+// latestRelease is the newest version of a channel, for the panel and the agents.
+func (h *Handler) latestRelease(channel string) (string, error) {
 	normalizedChannel := normalizeReleaseChannel(channel)
-	releases, err := h.fetchSystemUpgradeReleases()
+	releases, err := h.githubReleases()
 	if err != nil {
 		// The github.com redirect is not rate limited like the API.
 		if normalizedChannel == releaseChannelStable {
@@ -623,7 +633,7 @@ func (h *Handler) systemVersion(w http.ResponseWriter, r *http.Request) {
 	current := currentPanelVersion()
 	exec := newSystemUpgradeExecutor()
 	capability := exec.capability(r.Context())
-	latest, err := h.resolveSystemUpgradeLatestReleaseByChannel(channel)
+	latest, err := h.latestRelease(channel)
 	data := systemUpgradeVersionResponse(current, channel, latest, err, capability)
 	response.WriteJSON(w, response.OK(data))
 }
@@ -644,7 +654,7 @@ func (h *Handler) systemCheckUpdates(w http.ResponseWriter, r *http.Request) {
 	exec := newSystemUpgradeExecutor()
 	capability := exec.capability(r.Context())
 
-	githubReleases, err := h.fetchSystemUpgradeReleases()
+	githubReleases, err := h.githubReleases()
 	if err != nil {
 		response.WriteJSON(w, response.Err(-2, fmt.Sprintf("获取版本列表失败: %v", err)))
 		return
@@ -690,7 +700,7 @@ func (h *Handler) systemUpgrade(w http.ResponseWriter, r *http.Request) {
 	version := strings.TrimSpace(req.Version)
 	if version == "" {
 		var err error
-		version, err = h.resolveSystemUpgradeLatestReleaseByChannel(channel)
+		version, err = h.latestRelease(channel)
 		if err != nil {
 			response.WriteJSON(w, response.Err(-2, fmt.Sprintf("获取最新%s失败: %v", releaseChannelLabel(channel), err)))
 			return
