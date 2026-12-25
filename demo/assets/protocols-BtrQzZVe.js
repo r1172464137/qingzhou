@@ -1,0 +1,1 @@
+const e=new Set([`vless`,`vmess`,`trojan`,`hysteria2`,`tuic`,`anytls`,`naive`,`socks`,`http`]);export{e as t};
