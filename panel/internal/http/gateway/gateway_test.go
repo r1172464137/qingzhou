@@ -307,6 +307,36 @@ func TestChangedOrShortBodyIsAnError(t *testing.T) {
 	}
 }
 
+func TestEmptyNonLastFrameIsRejected(t *testing.T) {
+	var got error
+	url := serve(t, func(_ http.ResponseWriter, r *http.Request) { _, got = io.ReadAll(r.Body) })
+	c := newTestClient(t, url)
+
+	head := append(c.key.PublicKey().Bytes(), make([]byte, saltSize)...)
+	_, _ = rand.Read(head[keySize:])
+	shared, err := c.key.ECDH(c.server)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ex := &exchange{shared: shared, salt: bytes.Join([][]byte{head[:keySize], c.server.Bytes(), head[keySize:]}, nil)}
+	aead, err := ex.aead(infoRequest, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	out.Write(head)
+	rawHead, _ := json.Marshal(requestHeader{Method: "POST", URL: "x"})
+	frames := &frameWriter{dst: &out, aead: aead}
+	_ = frames.write(rawHead, false)
+	_ = frames.write(nil, false)
+	_ = frames.write([]byte("{}"), true)
+
+	c.post(out.Bytes())
+	if !errors.Is(got, errFrame) {
+		t.Errorf("empty non-last frame: got %v, want %v", got, errFrame)
+	}
+}
+
 func TestOnlyTheAPIIsReachable(t *testing.T) {
 	var seen string
 	url := serve(t, func(_ http.ResponseWriter, r *http.Request) { seen = r.URL.Path })

@@ -118,6 +118,9 @@ func (f *frameReader) next() ([]byte, error) {
 	if size > uint32(chunkSize+f.aead.Overhead()) {
 		return nil, errFrame
 	}
+	if !last && size <= uint32(f.aead.Overhead()) {
+		return nil, errFrame
+	}
 	buf := make([]byte, size)
 	if _, err := io.ReadFull(f.src, buf); err != nil {
 		return nil, cutShort(err)
