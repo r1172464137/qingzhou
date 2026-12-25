@@ -47,6 +47,8 @@ Qingzhou — traffic forwarding panel: Go admin API + Vite/React UI + Go agent.
 
 - **Auth**: raw JWT in `Authorization` header — **no `Bearer` prefix** (both frontend and backend).
 - **API envelope**: all responses `{code, msg, data, ts}` (code 0 = success).
+- **API transport**: the panel's pages only talk to `/gw`, sealed (`panel/internal/http/gateway`, `web/src/api/gateway.ts`; both sides change together). Other `/api/v1/*` addresses answer 404 from outside, except the ones `panelOnly` in `panel/internal/http/router.go` leaves open: add an endpoint there when agents, subscription clients, other panels or the status page call it. To read the traffic while debugging, set `QINGZHOU_PLAIN_API=1` (backend) and `VITE_PLAIN_API=1` (frontend).
+- **Live kernel changes**: the agent passes changes of members, routes and single entries to a running Xray (`agent/x/kernel/xray_live.go`) instead of restarting it. Keep the tags in generated configurations stable: a renamed inbound or outbound drops its connections.
 - **Frontend UI**: import from `src/shadcn-bridge/heroui/*`, never `@heroui/*` or `@nextui-org/*`.
 - **Tailwind theme**: `globals.css` must import `tailwind-theme.pcss` or semantic classes break.
 - **Backend DB**: handlers use Repository methods, never `repo.DB()` directly.
@@ -73,7 +75,9 @@ Increment the patch for fixes (0.1.1, 0.1.2), the minor for small updates (0.2.0
 ## Testing
 
 - Backend: `(cd panel && go test ./...)` — includes contract tests in `tests/contract/`.
+- What concerns several servers (exits, relays, allowlists, members) is tested with fake agents that keep what the panel sent them: `newFleet` / `newCompany` in `panel/internal/http/handler/fleet_test.go`; `expectFresh` compares it with what the panel would send now. `nftFleet` in `nftables_server_test.go` does the same for servers in nftables mode.
 - Frontend: no test infrastructure.
+- Whole system: `tests/fleet/run.sh` — panel, agents, real clients and pages in containers, about five minutes (see its README). Not part of CI.
 - CI runs `gofmt -l`, `go vet` and `go test ./...` on `panel`, `eslint .` on the frontend, builds all three panel images (amd64, not pushed) and checks the UI, API and built-in status theme, plus one PostgreSQL contract test (env var `QINGZHOU_POSTGRES_TEST_DSN`).
 
 ## Build quirks
@@ -81,6 +85,7 @@ Increment the patch for fixes (0.1.1, 0.1.2), the minor for small updates (0.2.0
 - `web` uses `rolldown-vite` (Rust bundler), not standard Vite.
 - `vite.config.ts`: PWA via `vite-plugin-pwa`; build uses default minify and treeshake, no sourcemaps.
 - The backend image is built from the repo root (`docker build -f panel/Dockerfile .`, ignore file `panel/Dockerfile.dockerignore`): a Node stage builds the status theme, which `go:embed` picks up from `internal/statustheme/builtin/dist` (git-ignored; a plain `go build` serves a "not built" notice at `/status/`).
-- SQLite: existing `node` / `tunnel` / `forward` tables are not AutoMigrated; `prepareSQLiteLegacyColumns` adds any model field missing from them.
+- The panel images set `QINGZHOU_CONTAINER=1`: there the container's own networks count as proxies whose `X-Forwarded-For` is believed (`trustedProxies` in `internal/http/handler/federation_auth.go`). Elsewhere only this machine and `QINGZHOU_TRUSTED_PROXIES` do.
+- SQLite: existing `node` / `tunnel` / `forward` tables are not AutoMigrated; `prepareSQLiteLegacyColumns` adds any model field missing from them. The panel has a single connection to it; statistics that read a lot use `Repository.statsDB`, so that nobody waits for them.
 - CI builds `agent` with `CGO_ENABLED=0` then compresses with UPX `--best --lzma`.
 - The release also pushes the node agent image `ghcr.io/<owner>/qingzhou-agent` from `agent/docker/` (same UPX binaries). In the container (`QINGZHOU_AGENT_CONTAINER=1`) there is no systemd: upgrade/rollback swap the running agent binary (`/etc/qingzhou-agent/qingzhou-agent`) and stop the agent so the restart policy brings it back.

@@ -48,9 +48,11 @@
 | 通用 base64 | Snell、HTTP 代理 |
 | Surge | VLESS、Reality、gRPC、XHTTP、NaïveProxy、WireGuard |
 
+gRPC 的 multi 模式和 authority 只有通用 base64 订阅能带，其他格式没有对应的选项。
+
 Snell 只在 Surge 和 sing-box 1.14+ 的订阅里，原因见 [Snell 用哪个内核 - 客户端和出站](./kernels.md#客户端和出站)。
 
 ## 其他
 
 - 点订阅可以导入到客户端、复制各种格式的链接、编辑、重置链接或删除
-- 所有订阅都包含在 [备份](./backup.md) 的“内核与入站”里
+- 所有订阅都包含在 [备份](./backup.md) 的“节点、订阅与策略”里

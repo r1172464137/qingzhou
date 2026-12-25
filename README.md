@@ -75,6 +75,8 @@ pnpm install --frozen-lockfile
 VITE_API_BASE=http://127.0.0.1:6365 pnpm run dev --host 127.0.0.1
 ```
 
+页面和后端之间的请求是加密的，浏览器里只看得到 `/gw`。调试接口时给后端设置 `QINGZHOU_PLAIN_API=1`、给前端设置 `VITE_PLAIN_API=1`，就能看到原来的地址和内容。订阅链接要用另一个域名时，构建前端时设置 `VITE_SUB_ORIGIN`。
+
 访问[本地面板](http://127.0.0.1:3000)。调试公开状态页时，在 `web/` 运行 `pnpm run dev:status-theme`，打开 [localhost:3001/status/](http://localhost:3001/status/)。
 
 </details>

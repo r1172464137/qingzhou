@@ -1,67 +1,80 @@
 # Forward Management API
 
-Forwards are port forwarding rules created by users on their assigned tunnels.
+A forward is a forwarding rule on a [tunnel](tunnels.md): what arrives at its port on the entry servers goes over the tunnel to the targets. TCP and UDP are both forwarded.
+
+Every call needs an administrator's token. A refused request has `code` -1 or -2 and says why in `msg` (Chinese). Batch calls answer `code` 0 even when some items failed: check `failCount`.
 
 ## POST /api/v1/forward/list
 
-List forwards. Non-admin users see only their own forwards.
+List all forwards. There is no paging or filter: `data` is the list.
 
 **Request:**
 ```json
-{
-  "page": 1,
-  "pageSize": 20,
-  "keyword": "",
-  "status": -1
-}
+{}
 ```
-
-**status filter:**
-- `-1` = All
-- `0` = Paused
-- `1` = Running
 
 **Response:**
 ```json
 {
   "code": 0,
-  "data": {
-    "list": [
-      {
-        "id": 1,
-        "user_id": 2,
-        "tunnel_id": 1,
-        "tunnel_name": "HK-US-Tunnel",
-        "name": "my-web-server",
-        "in_port": 10001,
-        "remote_addr": "192.168.1.100:80",
-        "strategy": "fifo",
-        "status": 1,
-        "speed_id": 0,
-        "speed_name": "",
-        "in_flow": 1073741824,
-        "out_flow": 2147483648,
-        "created_at": 1706659200000,
-        "updated_at": 1706659200000
-      }
-    ],
-    "total": 1
-  }
+  "msg": "操作成功",
+  "ts": 1798156843404,
+  "data": [
+    {
+      "id": 2,
+      "name": "web",
+      "status": 1,
+      "tunnelId": 2,
+      "tunnelName": "HK to LA",
+      "inIp": "198.51.100.1:30080",
+      "inPort": 30080,
+      "listenIp": "",
+      "remoteAddr": "203.0.113.7:80,203.0.113.8:80",
+      "strategy": "round",
+      "proxyProtocolReceive": 0,
+      "proxyProtocolSend": 2,
+      "inFlow": 1073741824,
+      "outFlow": 2147483648,
+      "userId": 1,
+      "userName": "admin_user",
+      "inx": 0,
+      "createdTime": 1798156843402
+    }
+  ]
 }
 ```
 
+| Field | Description |
+|-------|-------------|
+| status | 1 = running, 0 = paused |
+| inIp | Where to connect to: `address:port` of every entry server, comma-separated |
+| listenIp | Address chosen for the forward to listen on, `""` for the server's default |
+| inFlow, outFlow | Bytes from and to the client, counted as they are. For GB divide by 1073741824. Stay 0 when the entry is another panel's server: that panel counts for the whole share only |
+
+Further fields (`speedId`, `maxConn`, `ipMaxConn`, `tunnelTrafficRatio`, ...) are left over from older versions and have no effect.
+
 ## POST /api/v1/forward/create
 
-Create a new forward.
+Create a forward.
 
 **Request:**
 ```json
 {
-  "name": "my-web-server",
+  "name": "site",
   "tunnelId": 1,
-  "remoteAddr": "192.168.1.100:80",
-  "strategy": "fifo",
-  "inPort": 0
+  "remoteAddr": "203.0.113.7:443"
+}
+```
+
+**Request:**
+```json
+{
+  "name": "site-balanced",
+  "tunnelId": 1,
+  "inPort": 30443,
+  "remoteAddr": "203.0.113.7:443,[2001:db8::10]:443",
+  "strategy": "round",
+  "proxyProtocolSend": 2
 }
 ```
 
@@ -69,50 +82,90 @@ Create a new forward.
 
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
-| name | string | Yes | Forward name |
-| tunnelId | number | Yes | Tunnel to use |
-| remoteAddr | string | Yes | Target address(es), comma-separated for load balancing |
-| strategy | string | No | "fifo" or "round" (default: "fifo") |
-| inPort | number | No | Entry port (0 = auto-assign) |
-
-**Strategy:**
-- `fifo` = First target only
-- `round` = Round-robin load balancing across targets
-
-**Remote Address Format:**
-- Single: `192.168.1.100:80`
-- Multiple: `192.168.1.100:80,192.168.1.101:80,192.168.1.102:80`
+| name | string | Yes | Name |
+| tunnelId | number | Yes | Tunnel, see `tunnel/list` |
+| remoteAddr | string | Yes | Target `address:port`, several separated by commas. IPv6 as `[2001:db8::10]:443` |
+| inPort | number | No | Port on the entry servers, within the range they allow. Left out or 0: the panel picks a free one |
+| inIp | string | No | Address of the entry server to listen on. Not for tunnels with several entry servers |
+| strategy | string | No | For several targets: `fifo` = in order, the next one when one fails (default), `round` = in turn, `rand` = random, `hash` = by the client's IP |
+| proxyProtocolReceive | number | No | PROXY protocol expected from the client: 0 = none (default), 1 or 2 = version |
+| proxyProtocolSend | number | No | PROXY protocol sent to the targets: 0 = none (default), 1 or 2 = version |
 
 **Response:**
 ```json
-{
-  "code": 0,
-  "msg": "success",
-  "data": {
-    "id": 1,
-    "in_port": 10001
-  }
-}
+{"code": 0, "msg": "操作成功", "ts": 1798156843402}
 ```
+
+The new ID and port are not in the answer: look the name up in `forward/list`. If there is a `data.warnings`, the forward was saved, but a server could not do all of it: show the texts.
 
 ## POST /api/v1/forward/update
 
-Update forward settings.
+Change a forward. Fields that are left out stay as they are. With another `tunnelId` the forward moves to that tunnel, with its port if that is free there.
 
-**Request:** Same as create, with `id` field required.
-
+**Request:**
 ```json
 {
   "id": 1,
-  "name": "my-web-server-updated",
-  "remoteAddr": "192.168.1.100:8080",
-  "strategy": "round"
+  "remoteAddr": "203.0.113.9:443",
+  "strategy": "fifo"
+}
+```
+
+The answer is that of `forward/create`.
+
+## POST /api/v1/forward/diagnose
+
+Check every section from the entry servers to the targets. This can take up to two minutes.
+
+**Request:**
+```json
+{"forwardId": 1}
+```
+
+`data` has `forwardName`, `timestamp` and `results`, described at [tunnel/diagnose](tunnels.md). The forward works when every result has `success`. `POST /api/v1/forward/diagnose/stream` takes the same request and sends one JSON object per line while it checks.
+
+## POST /api/v1/forward/pause
+
+Close the port but keep the forward.
+
+**Request:**
+```json
+{"id": 1}
+```
+
+## POST /api/v1/forward/resume
+
+**Request:**
+```json
+{"id": 1}
+```
+
+## POST /api/v1/forward/reset-flow
+
+Set `inFlow` and `outFlow` to zero.
+
+**Request:**
+```json
+{"id": 1}
+```
+
+## POST /api/v1/forward/update-order
+
+Set the order of the list, lowest `inx` first.
+
+**Request:**
+```json
+{
+  "forwards": [
+    {"id": 2, "inx": 0},
+    {"id": 1, "inx": 1}
+  ]
 }
 ```
 
 ## POST /api/v1/forward/delete
 
-Delete a forward.
+Delete a forward and close its port.
 
 **Request:**
 ```json
@@ -121,147 +174,82 @@ Delete a forward.
 
 ## POST /api/v1/forward/force-delete
 
-Force delete a forward (even if in use).
+Delete a forward from the panel only, when its server is gone for good or refuses the deletion. Try `forward/delete` first.
 
 **Request:**
 ```json
-{"id": 1}
-```
-
-## POST /api/v1/forward/pause
-
-Pause a forward (stops traffic but keeps configuration).
-
-**Request:**
-```json
-{"id": 1}
-```
-
-**Response:**
-```json
-{"code": 0, "msg": "success"}
-```
-
-## POST /api/v1/forward/resume
-
-Resume a paused forward.
-
-**Request:**
-```json
-{"id": 1}
-```
-
-## POST /api/v1/forward/diagnose
-
-Diagnose forward connectivity (TCP ping to target).
-
-**Request:**
-```json
-{"id": 1}
-```
-
-**Response:**
-```json
-{
-  "code": 0,
-  "data": {
-    "reachable": true,
-    "latency_ms": 15,
-    "error": ""
-  }
-}
-```
-
-## POST /api/v1/forward/update-order
-
-Reorder forwards.
-
-**Request:**
-```json
-{
-  "orders": [
-    {"id": 1, "order": 0},
-    {"id": 2, "order": 1}
-  ]
-}
+{"id": 2}
 ```
 
 ## Batch Operations
 
-### POST /api/v1/forward/batch-delete
+Each takes a list of IDs and answers how many worked; `failures` is left out when there are none.
 
 ```json
-{"ids": [1, 2, 3]}
+{
+  "code": 0,
+  "msg": "操作成功",
+  "ts": 1798156843428,
+  "data": {
+    "successCount": 1,
+    "failCount": 1,
+    "failures": [{"id": 9, "reason": "转发不存在"}]
+  }
+}
 ```
 
 ### POST /api/v1/forward/batch-pause
 
+**Request:**
 ```json
-{"ids": [1, 2, 3]}
+{"ids": [3, 4]}
 ```
 
 ### POST /api/v1/forward/batch-resume
 
+**Request:**
 ```json
-{"ids": [1, 2, 3]}
+{"ids": [3, 4]}
 ```
 
 ### POST /api/v1/forward/batch-redeploy
 
-Recreate forwarding services on nodes.
+Send the forwards to their servers again.
 
+**Request:**
 ```json
-{"ids": [1, 2, 3]}
+{"ids": [3, 4]}
 ```
 
 ### POST /api/v1/forward/batch-change-tunnel
 
-Move forwards to a different tunnel.
+Move forwards to another tunnel. They keep their ports; one whose port is taken there is in `failures`.
 
+**Request:**
 ```json
-{
-  "ids": [1, 2, 3],
-  "tunnelId": 5
-}
+{"forwardIds": [3, 4], "targetTunnelId": 2}
 ```
 
-## Traffic Units
+### POST /api/v1/forward/batch-delete
 
-| Field | Unit | Notes |
-|-------|------|-------|
-| in_flow | Bytes | Upload traffic |
-| out_flow | Bytes | Download traffic |
-
-Convert to GB: `in_flow / 1073741824`
-
-## Example: Create Forward with Load Balancing
-
-```bash
-# Create forward with 3 backend servers
-curl -s -X POST "${QINGZHOU_BASE_URL}/api/v1/forward/create" \
-  -H "Authorization: ${TOKEN}" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "name": "web-cluster",
-    "tunnelId": 1,
-    "remoteAddr": "10.0.0.1:80,10.0.0.2:80,10.0.0.3:80",
-    "strategy": "round"
-  }'
+**Request:**
+```json
+{"ids": [3, 4]}
 ```
 
-## Example: Check Forward Status and Traffic
+## Example: Forwards with Traffic
 
 ```bash
 curl -s -X POST "${QINGZHOU_BASE_URL}/api/v1/forward/list" \
   -H "Authorization: ${TOKEN}" \
   -H "Content-Type: application/json" \
-  -d '{}' | jq '.data.list[] | {
+  -d '{}' | jq '.data[] | {
     name,
-    tunnel: .tunnel_name,
-    entry_port: .in_port,
-    target: .remote_addr,
+    tunnel: .tunnelName,
+    entry: .inIp,
+    target: .remoteAddr,
     status: (if .status == 1 then "running" else "paused" end),
-    upload_gb: (.in_flow / 1073741824 | floor),
-    download_gb: (.out_flow / 1073741824 | floor)
+    upload_gb: (.inFlow / 1073741824),
+    download_gb: (.outFlow / 1073741824)
   }'
 ```
