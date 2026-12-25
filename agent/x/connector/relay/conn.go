@@ -13,6 +13,7 @@ import (
 	"github.com/go-gost/core/common/bufpool"
 	mdata "github.com/go-gost/core/metadata"
 	"github.com/go-gost/relay"
+	xnet "github.com/go-gost/x/internal/net"
 	xrelay "github.com/go-gost/x/internal/util/relay"
 )
 
@@ -50,6 +51,20 @@ func (c *tcpConn) Write(b []byte) (n int, err error) {
 	}
 	_, err = c.Conn.Write(b)
 	return
+}
+
+// CloseWrite tells the exit that nothing more will come. The request goes out
+// first if there was no data to send it with.
+func (c *tcpConn) CloseWrite() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if c.wbuf != nil && c.wbuf.Len() > 0 {
+		if _, err := c.wbuf.WriteTo(c.Conn); err != nil {
+			return err
+		}
+	}
+	return xnet.CloseWrite(c.Conn)
 }
 
 type udpConn struct {

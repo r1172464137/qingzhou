@@ -2,10 +2,8 @@ package selector
 
 import (
 	"context"
-	"fmt"
 	"time"
 
-	"github.com/go-gost/core/chain"
 	"github.com/go-gost/core/metadata"
 	"github.com/go-gost/core/selector"
 	mdutil "github.com/go-gost/x/metadata/util"
@@ -25,9 +23,9 @@ func FailFilter[T any](maxFails int, timeout time.Duration) selector.Filter[T] {
 	}
 }
 
-// Filter filters dead objects.
-// For single-node case, skip filtering to ensure availability (matches upstream).
-// For multi-node case, filter out failed nodes to enable failover.
+// Filter leaves out objects that have failed lately, unless all of them have:
+// then they are tried again. Nobody else is left to take over, and after a
+// short break all of them would stay out for the whole time otherwise.
 func (f *failFilter[T]) Filter(ctx context.Context, vs ...T) []T {
 	if len(vs) <= 1 {
 		return vs
@@ -55,27 +53,16 @@ func (f *failFilter[T]) Filter(ctx context.Context, vs ...T) []T {
 
 		if mi, _ := any(v).(selector.Markable); mi != nil {
 			if marker := mi.Marker(); marker != nil {
-				count := marker.Count()
-				timeSince := time.Since(marker.Time())
-				passed := count < int64(maxFails) || timeSince >= failTimeout
-
-				// Debug logging for failover analysis
-				nodeName := "unknown"
-				nodeAddr := "unknown"
-				if node, ok := any(v).(*chain.Node); ok {
-					nodeName = node.Name
-					nodeAddr = node.Addr
-				}
-				fmt.Printf("[FailFilter] node=%s addr=%s count=%d maxFails=%d timeSince=%v failTimeout=%v passed=%v\n",
-					nodeName, nodeAddr, count, maxFails, timeSince, failTimeout, passed)
-
-				if passed {
+				if marker.Count() < int64(maxFails) || time.Since(marker.Time()) >= failTimeout {
 					l = append(l, v)
 				}
 				continue
 			}
 		}
 		l = append(l, v)
+	}
+	if len(l) == 0 {
+		return vs
 	}
 	return l
 }

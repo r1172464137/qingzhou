@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/go-gost/core/admission"
@@ -134,6 +135,7 @@ type defaultService struct {
 	handler  handler.Handler
 	status   *Status
 	options  options
+	closed   atomic.Bool
 }
 
 func NewService(name string, ln listener.Listener, h handler.Handler, opts ...Option) service.Service {
@@ -283,9 +285,14 @@ func (s *defaultService) Serve() error {
 		}
 
 		wg.Add(1)
+		clientConns.add(s.name, sid, conn)
+		if s.closed.Load() {
+			conn.Close() // CloseConnections may have missed it
+		}
 
 		go func() {
 			defer wg.Done()
+			defer clientConns.remove(s.name, sid)
 
 			if v := xmetrics.GetCounter(xmetrics.MetricServiceRequestsCounter,
 				metrics.Labels{"service": s.name, "client": clientIP}); v != nil {
@@ -331,6 +338,7 @@ func (s *defaultService) Status() *Status {
 }
 
 func (s *defaultService) Close() error {
+	s.closed.Store(true)
 	s.execCmds("pre-down", s.options.preDown)
 	defer s.execCmds("post-down", s.options.postDown)
 

@@ -1,16 +1,25 @@
 package kernel
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"maps"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
+	"regexp"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/go-gost/x/identity"
@@ -21,6 +30,7 @@ type instance struct {
 	binDir  string            // main binary directory
 	bins    map[string]string // "" = main binary, else extra name -> path
 	version string
+	binTime time.Time // of the main binary the version was read from
 	logs    *logRing
 	procs   []*process
 	err     string
@@ -78,10 +88,8 @@ func (m *Manager) binDir(t, version string) string {
 // Restore relaunches the kernels recorded by the last Apply so they come back
 // after an agent restart even while the panel is unreachable.
 func (m *Manager) Restore() {
-	m.restoreOnce.Do(func() {
-		m.restore()
-		m.startGeoUpdater()
-	})
+	m.restoreOnce.Do(m.restore)
+	m.startGeoUpdater()
 }
 
 func (m *Manager) restore() {
@@ -95,7 +103,7 @@ func (m *Manager) restore() {
 		return
 	}
 	for _, req := range reqs {
-		if _, err := m.Apply(req); err != nil {
+		if _, err := m.apply(req, true); err != nil {
 			fmt.Printf("⚠️ 恢复内核 %s 失败: %v\n", req.Type, err)
 		}
 	}
@@ -212,7 +220,15 @@ func (m *Manager) ensureBinary(inst *instance, label string, d *Download, dir st
 
 // Apply installs (if needed), writes the configuration and makes the
 // processes match req.Enabled. Unchanged running kernels are left alone.
+// Apply takes over a configuration of the panel. What ran before the agent
+// started comes first: a configuration that does not work goes back to it, and
+// it must not replace a newer one afterwards.
 func (m *Manager) Apply(req ApplyRequest) (State, error) {
+	m.restoreOnce.Do(m.restore)
+	return m.apply(req, false)
+}
+
+func (m *Manager) apply(req ApplyRequest, restoring bool) (State, error) {
 	if err := req.validate(); err != nil {
 		return State{}, err
 	}
@@ -250,18 +266,6 @@ func (m *Manager) Apply(req ApplyRequest) (State, error) {
 		m.setErr(inst, err)
 		return m.state(req.Type, false), err
 	}
-	prevFiles := readFiles(runDir, req.Files)
-	fix := adapters[req.Type].fixFile
-	for _, f := range req.Files {
-		content := f.Content
-		if fix != nil {
-			content = fix(f.Name, content)
-		}
-		if err := writeFileAtomic(filepath.Join(runDir, f.Name), []byte(content), 0o600); err != nil {
-			m.setErr(inst, err)
-			return m.state(req.Type, false), err
-		}
-	}
 
 	m.mu.Lock()
 	changed := inst.req.Hash != req.Hash || inst.bins[""] != mainBin || len(inst.bins) != len(bins)
@@ -271,20 +275,54 @@ func (m *Manager) Apply(req ApplyRequest) (State, error) {
 			running = false
 		}
 	}
-	prev := prevApply{req: inst.req, binDir: inst.binDir, bins: inst.bins, version: inst.version, files: prevFiles}
+	prev := prevApply{req: inst.req, binDir: inst.binDir, bins: inst.bins}
+	m.mu.Unlock()
+	// serving: people are connected through it right now.
+	serving := running && prev.req.Enabled && req.Enabled && changed
+	// realm goes on without an entry it cannot open, so its start tells
+	// nothing. After a restart of the agent that is just as well: one port
+	// must not keep all the others closed.
+	if serving || req.Type == "realm" && req.Enabled && changed && !restoring {
+		if err := m.portTaken(req, prev.req); err != nil {
+			return m.refuse(inst, err)
+		}
+	}
+	prev.files = readFiles(runDir, req.Files)
+	fix := adapters[req.Type].fixFile
+	for _, f := range req.Files {
+		content := f.Content
+		if fix != nil {
+			content = fix(runDir, f.Name, content)
+		}
+		if err := writeFileAtomic(filepath.Join(runDir, f.Name), []byte(content), 0o600); err != nil {
+			m.setErr(inst, err)
+			return m.state(req.Type, false), err
+		}
+	}
+
+	m.mu.Lock()
 	inst.req = req
 	inst.binDir = binDir
 	inst.bins = bins
 	inst.err = ""
-	needVersion := inst.version == "" || changed
 	m.mu.Unlock()
-	if needVersion {
-		v := detectVersion(mainBin, adapters[req.Type].versionArgs)
-		m.mu.Lock()
-		inst.version = v
-		m.mu.Unlock()
-	}
+	m.readVersion(inst, mainBin)
 
+	if serving {
+		done, touched := m.updateRunning(inst, prev)
+		if done {
+			m.persist()
+			return m.state(req.Type, false), nil
+		}
+		if err := testConfig(mainBin, runDir, adapters[req.Type].testArgs); err != nil {
+			// It would not start with this. Without a restart nobody notices.
+			if !touched {
+				m.restoreConfig(inst, runDir, prev)
+				return m.refuse(inst, err)
+			}
+			return m.goBack(inst, runDir, prev, err.Error())
+		}
+	}
 	if !req.Enabled || changed || !running {
 		m.stopProcesses(inst)
 	}
@@ -294,42 +332,255 @@ func (m *Manager) Apply(req ApplyRequest) (State, error) {
 	}
 	if req.Enabled && (changed || !running) {
 		m.startProcesses(inst)
-		time.Sleep(startupProbeIn)
+		m.settle(inst)
 	}
 
-	var failure error
 	if req.Enabled && !m.state(req.Type, false).Running {
-		failed := lastLines(inst.logs, 5)
-		failure = fmt.Errorf("内核启动失败: %s", failed)
+		failed := startFailure(inst.logs)
 		if running && prev.req.Enabled {
 			// It ran before this change: keep the node serving on the
 			// previous config instead of leaving it down.
-			if err := m.rollback(inst, runDir, prev); err != nil {
-				failure = fmt.Errorf("恢复上一次配置失败: %w", err)
-				m.setErr(inst, failure)
-			} else if m.state(req.Type, false).Running {
-				failure = fmt.Errorf("新配置无法启动，已恢复上一次的配置: %s", failed)
-				m.setErr(inst, failure)
-			}
+			return m.goBack(inst, runDir, prev, failed)
 		}
+		m.persist()
+		return m.state(req.Type, false), fmt.Errorf("内核启动失败: %s", failed)
 	}
 
 	m.persist()
-	return m.state(req.Type, false), failure
+	return m.state(req.Type, false), nil
+}
+
+// readVersion asks the binary for its version, once for each binary: a small
+// server takes a while to start a big program.
+func (m *Manager) readVersion(inst *instance, bin string) {
+	var built time.Time
+	if info, err := os.Stat(bin); err == nil {
+		built = info.ModTime()
+	}
+	m.mu.Lock()
+	known := inst.version != "" && inst.binTime.Equal(built)
+	kernelType := inst.req.Type
+	m.mu.Unlock()
+	if known {
+		return
+	}
+	v := detectVersion(bin, adapters[kernelType].versionArgs)
+	m.mu.Lock()
+	inst.version, inst.binTime = v, built
+	m.mu.Unlock()
+}
+
+// tryListen opens a port for a moment. It is a variable for the tests.
+var tryListen = func(network, address string) error {
+	if network == "udp" {
+		c, err := net.ListenPacket(network, address)
+		if err == nil {
+			_ = c.Close()
+		}
+		return err
+	}
+	l, err := net.Listen(network, address)
+	if err == nil {
+		_ = l.Close()
+	}
+	return err
+}
+
+// portTaken tells whether another program has a port that the new
+// configuration needs and no kernel has yet. Finding out by a failed start
+// would cut off everybody on the server twice.
+func (m *Manager) portTaken(req, prev ApplyRequest) error {
+	ours := map[int]bool{}
+	for _, p := range append(m.allPorts(), prev.Ports...) {
+		ours[p.Port] = true
+	}
+	for _, p := range req.Ports {
+		listen, ok := listenAddress(req.Files, p.Port)
+		if ours[p.Port] || !ok {
+			continue
+		}
+		for _, network := range strings.Split(p.Network, ",") {
+			network = strings.TrimSpace(network)
+			if err := tryListen(network, net.JoinHostPort(listen, strconv.Itoa(p.Port))); errors.Is(err, syscall.EADDRINUSE) {
+				return fmt.Errorf("端口 %d（%s）已被这台服务器上的其他程序占用", p.Port, strings.ToUpper(network))
+			}
+		}
+	}
+	return nil
+}
+
+var realmListen = regexp.MustCompile(`(?m)^listen = "(.*):(\d+)"$`)
+
+// listenAddress finds the address an entry listens on.
+func listenAddress(files []File, port int) (string, bool) {
+	for _, f := range files {
+		for _, m := range realmListen.FindAllStringSubmatch(f.Content, -1) {
+			if m[2] == strconv.Itoa(port) {
+				return strings.Trim(m[1], "[]"), true
+			}
+		}
+		var cfg struct {
+			Inbounds []struct {
+				Listen     string          `json:"listen"`
+				Port       json.RawMessage `json:"port"`
+				ListenPort json.RawMessage `json:"listen_port"`
+			} `json:"inbounds"`
+		}
+		if json.Unmarshal([]byte(f.Content), &cfg) != nil {
+			continue
+		}
+		for _, in := range cfg.Inbounds {
+			if want := strconv.Itoa(port); string(in.Port) == want || string(in.ListenPort) == want {
+				return in.Listen, true
+			}
+		}
+	}
+	return "", false
+}
+
+// testConfig lets the binary judge its configuration. Only a clear no counts:
+// whatever else goes wrong shows at the start.
+func testConfig(bin, runDir string, args []string) error {
+	if len(args) == 0 {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, bin, expandArgs(args, runDir, filepath.Dir(bin))...)
+	cmd.Dir = runDir
+	out, err := cmd.CombinedOutput()
+	var exit *exec.ExitError
+	if ctx.Err() != nil || !errors.As(err, &exit) {
+		return nil
+	}
+	return errors.New(objection(string(out)))
+}
+
+// refuse reports a configuration that was not taken; the kernel goes on with
+// the one it has.
+func (m *Manager) refuse(inst *instance, cause error) (State, error) {
+	err := fmt.Errorf("新配置无法使用，仍在运行原来的配置: %w", cause)
+	m.setErr(inst, err)
+	m.persist()
+	return m.state(inst.req.Type, false), err
+}
+
+// goBack restarts the kernel with the configuration it had.
+func (m *Manager) goBack(inst *instance, runDir string, prev prevApply, cause string) (State, error) {
+	failure := fmt.Errorf("内核启动失败: %s", cause)
+	if err := m.rollback(inst, runDir, prev); err != nil {
+		failure = fmt.Errorf("恢复上一次配置失败: %w", err)
+		m.setErr(inst, failure)
+	} else if m.state(prev.req.Type, false).Running {
+		failure = fmt.Errorf("新配置无法启动，已恢复上一次的配置: %s", cause)
+		m.setErr(inst, failure)
+	}
+	m.persist()
+	return m.state(prev.req.Type, false), failure
+}
+
+// socketAnswers is a variable for the tests.
+var socketAnswers = func(path string) bool {
+	c, err := net.DialTimeout("unix", path, time.Second)
+	if err == nil {
+		_ = c.Close()
+	}
+	return err == nil
+}
+
+// settle waits until a kernel that was just started has opened its entries or
+// has given up. On a small server that takes longer than any short pause; a
+// kernel that ends after the pause would pass for a running one, and the
+// configuration that worked before would be gone.
+func (m *Manager) settle(inst *instance) {
+	m.mu.Lock()
+	procs, ready, runDir := inst.procs, adapters[inst.req.Type].ready, m.runDir(inst.req.Type)
+	m.mu.Unlock()
+	socket := ""
+	if ready != nil {
+		socket = ready(runDir)
+	}
+	ended := func() bool {
+		return slices.ContainsFunc(procs, func(p *process) bool {
+			_, _, restarts, _, _ := p.snapshot()
+			return restarts > 0
+		})
+	}
+	for began := time.Now(); !ended(); time.Sleep(50 * time.Millisecond) {
+		if waited := time.Since(began); socket == "" && waited >= startupProbeIn || waited >= startupLimit {
+			return
+		}
+		if socket != "" && socketAnswers(socket) {
+			// The entries open in no particular order: one may still fail.
+			for settled := time.Now(); !ended() && time.Since(settled) < startupSettle; {
+				time.Sleep(50 * time.Millisecond)
+			}
+			return
+		}
+	}
+}
+
+// updateRunning passes a new configuration to the running process when the
+// kernel can take it without a restart. If it is not done, a restart has to
+// follow; touched says that the process is somewhere in between until then.
+func (m *Manager) updateRunning(inst *instance, prev prevApply) (done, touched bool) {
+	m.mu.Lock()
+	req, bins, procs := inst.req, inst.bins, inst.procs
+	m.mu.Unlock()
+	update := adapters[req.Type].update
+	if update == nil || !prev.req.Enabled || len(procs) != 1 || len(req.Files) != 1 || len(prev.req.Files) != 1 ||
+		req.Files[0].Name != prev.req.Files[0].Name || !maps.Equal(bins, prev.bins) || !slices.Equal(req.Args, prev.req.Args) {
+		return false, false
+	}
+	// An allowlist and the entry it protects change together, while the kernel
+	// is stopped: neither may be open to everybody in between.
+	if (hasAllowlist(req.Ports) || hasAllowlist(prev.req.Ports)) && !reflect.DeepEqual(req.Ports, prev.req.Ports) {
+		return false, false
+	}
+	before := prev.files[req.Files[0].Name]
+	after, err := os.ReadFile(filepath.Join(m.runDir(req.Type), req.Files[0].Name))
+	if before == nil || err != nil {
+		return false, false
+	}
+	result, err := update(bins[""], m.runDir(req.Type), before, after, prev.req.UserMarks, func() error {
+		touched = true
+		return m.syncNft()
+	})
+	if err != nil {
+		if !errors.Is(err, errXrayRestart) {
+			inst.logs.add("[青舟] 改为重启内核使配置生效：" + err.Error())
+		}
+		return false, touched
+	}
+	inst.logs.add("[青舟] " + result)
+	return true, touched
+}
+
+func hasAllowlist(ports []Port) bool {
+	return slices.ContainsFunc(ports, func(p Port) bool { return p.Allow != nil })
 }
 
 // prevApply is what an instance ran before an apply, to go back to when the
 // new config does not start.
 type prevApply struct {
-	req     ApplyRequest
-	binDir  string
-	bins    map[string]string
-	version string
-	files   map[string][]byte
+	req    ApplyRequest
+	binDir string
+	bins   map[string]string
+	files  map[string][]byte
 }
 
 func (m *Manager) rollback(inst *instance, runDir string, prev prevApply) error {
 	m.stopProcesses(inst)
+	m.restoreConfig(inst, runDir, prev)
+	if err := m.syncNft(); err != nil {
+		return err
+	}
+	m.startProcesses(inst)
+	m.settle(inst)
+	return nil
+}
+
+func (m *Manager) restoreConfig(inst *instance, runDir string, prev prevApply) {
 	for name, content := range prev.files {
 		path := filepath.Join(runDir, name)
 		if content == nil {
@@ -342,14 +593,8 @@ func (m *Manager) rollback(inst *instance, runDir string, prev prevApply) error 
 	inst.req = prev.req
 	inst.binDir = prev.binDir
 	inst.bins = prev.bins
-	inst.version = prev.version
 	m.mu.Unlock()
-	if err := m.syncNft(); err != nil {
-		return err
-	}
-	m.startProcesses(inst)
-	time.Sleep(startupProbeIn)
-	return nil
+	m.readVersion(inst, prev.bins[""])
 }
 
 // readFiles returns the current contents of the files an apply is about to
@@ -406,6 +651,7 @@ func (m *Manager) startProcesses(inst *instance) {
 			prefix = "[" + spec.Name + "] "
 		}
 		p := newProcess(bin, expandArgs(spec.Args, runDir, filepath.Dir(bin)), runDir, inst.logs)
+		p.socket = adapters[inst.req.Type].socket
 		p.prefix = prefix
 		procs = append(procs, p)
 	}
@@ -435,6 +681,7 @@ func (m *Manager) stopProcesses(inst *instance) {
 
 // Control handles start / stop / restart / remove for an applied kernel.
 func (m *Manager) Control(kernelType, action string) (State, error) {
+	m.restoreOnce.Do(m.restore) // else it would not know the kernel yet
 	m.applyMu.Lock()
 	defer m.applyMu.Unlock()
 
@@ -479,7 +726,7 @@ func (m *Manager) Control(kernelType, action string) (State, error) {
 			return m.state(kernelType, false), err
 		}
 		m.startProcesses(inst)
-		time.Sleep(startupProbeIn)
+		m.settle(inst)
 	default:
 		return State{}, fmt.Errorf("未知操作: %s", action)
 	}
@@ -540,11 +787,24 @@ func (m *Manager) Status(logsFor string) Status {
 		if err := nftAvailable(); err != nil {
 			out.NftError = nftUnavailableText(err)
 		} else {
+			// What was used right before the last entry went is still to report.
 			out.NftAvailable = true
+			out.Counters, out.Users, out.Epoch = m.nft.retired()
 		}
 		return out
 	}
 	counters, users, epoch, err := m.nft.read()
+	if err != nil && m.nft.tableGone() && m.applyMu.TryLock() {
+		// Something has cleared the firewall rules, like a restart of the
+		// nftables service. Without the table nothing is counted, and entries
+		// with an allowlist are open to everybody. A failure here must not
+		// stop those, as in syncNft: it may be this look at it that failed.
+		err = m.nft.sync(m.allPorts(), m.allUserMarks())
+		m.applyMu.Unlock()
+		if err == nil {
+			counters, users, epoch, err = m.nft.read()
+		}
+	}
 	if err != nil {
 		out.NftError = err.Error()
 		return out

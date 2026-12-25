@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -471,6 +472,13 @@ func applyTuning(groupIDs []string, p tuneParams) (tuneStatus, error) {
 		if !tuned {
 			value = backup[k] // no longer chosen: back to the original
 		}
+		cur, _ := readSysctl(k)
+		if sameSysctl(cur, value) {
+			if !tuned {
+				delete(backup, k)
+			}
+			continue // nothing to write, which may not even be allowed
+		}
 		if err := tuneWrite(k, value); err != nil {
 			if os.IsNotExist(err) || errors.Is(err, syscall.EINVAL) {
 				warnings = append(warnings, fmt.Sprintf("%s 不支持 %s，已跳过", k, value))
@@ -479,8 +487,12 @@ func applyTuning(groupIDs []string, p tuneParams) (tuneStatus, error) {
 			}
 			if tuned {
 				failed[k] = true
-				// Retain the original: this key may have been tuned by an
-				// earlier apply, even if the current write failed.
+				// An earlier apply may have changed this key, even if the
+				// current write failed. Without a change there is nothing to
+				// go back to.
+				if sameSysctl(cur, backup[k]) {
+					delete(backup, k)
+				}
 			}
 			continue
 		}
@@ -531,7 +543,16 @@ func applyTuning(groupIDs []string, p tuneParams) (tuneStatus, error) {
 		return tuneStatus{}, err
 	}
 
+	if len(confKeys) > 0 && len(conf) == 0 {
+		return tuneStatus{}, fmt.Errorf("没有一项参数能设置，服务器没有任何改动（常见于 LXC、Docker 等不允许修改内核参数的环境）：%s", warnings[len(warnings)-1])
+	}
 	st := readTuneStatus(p)
 	st.Warnings = warnings
 	return st, nil
+}
+
+// sameSysctl compares two values of a parameter; the kernel separates the
+// parts of one by tabs.
+func sameSysctl(a, b string) bool {
+	return slices.Equal(strings.Fields(a), strings.Fields(b))
 }

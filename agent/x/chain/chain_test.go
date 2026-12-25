@@ -2,6 +2,7 @@ package chain
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	corechain "github.com/go-gost/core/chain"
@@ -33,8 +34,13 @@ func TestChainRoutesThroughSharedHopWithoutOwningLifecycle(t *testing.T) {
 	chain := NewChain("shared-hop")
 	chain.AddHop(hop, false)
 
-	if route := chain.Route(context.Background(), "tcp", "example.com:443"); route == nil {
+	// No server of the hop can be used: nothing may go out directly.
+	route := chain.Route(context.Background(), "tcp", "127.0.0.1:1")
+	if route == nil {
 		t.Fatal("route is nil")
+	}
+	if _, err := route.Dial(context.Background(), "tcp", "127.0.0.1:1"); !errors.Is(err, ErrEmptyRoute) {
+		t.Fatalf("dialled without the hop: %v", err)
 	}
 	if hop.selected != 1 {
 		t.Fatalf("shared hop selected %d times, want 1", hop.selected)

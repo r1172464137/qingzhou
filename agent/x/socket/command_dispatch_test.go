@@ -2,6 +2,7 @@ package socket
 
 import (
 	"net"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -149,5 +150,15 @@ func TestMutationCommandWaitsForRuntimeTransaction(t *testing.T) {
 	}
 	if registry.ServiceRegistry().Get(name) != nil {
 		t.Fatal("service was not removed")
+	}
+}
+
+func TestCommandLogHasNoSecrets(t *testing.T) {
+	got := captureStdout(t, func() {
+		logCommand(CommandMessage{Type: "KernelApply", RequestId: "1_2", Data: map[string]any{"files": map[string]any{"config.json": `{"privateKey":"node-key"}`}}})
+		logCommand(CommandMessage{Type: "KernelStatus", RequestId: "1_3"})
+	})
+	if !strings.Contains(got, "KernelApply") || strings.Contains(got, "node-key") || strings.Contains(got, "KernelStatus") {
+		t.Fatalf("unexpected log: %q", got)
 	}
 }

@@ -178,6 +178,9 @@ func startTuneJob(mode string, maxGB float64) (tuneStatus, error) {
 		defer tuningTasks.Unlock()
 		j.FinishedAt = time.Now().UnixMilli()
 		j.State, j.Stage, j.Message, j.Percent = "succeeded", "done", "调优完成", 100
+		if d := loadTuneDetection(); d != nil && len(d.Warnings) > 0 {
+			j.Message = fmt.Sprintf("调优完成，%d 项没有生效", len(d.Warnings))
+		}
 		if mode == "restore" {
 			j.Message = "已恢复调优前的配置"
 		}

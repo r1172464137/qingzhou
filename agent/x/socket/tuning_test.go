@@ -261,3 +261,23 @@ func TestTuneSizes(t *testing.T) {
 		}
 	}
 }
+
+// In an LXC container the kernel's parameters are read-only: that is not a
+// success, and undoing nothing is not a failure.
+func TestTuneReadOnlyKernel(t *testing.T) {
+	fakeProcSys(t, "cubic bbr")
+	tuneWrite = func(key, _ string) error {
+		return &os.PathError{Op: "open", Path: key, Err: syscall.EROFS}
+	}
+	t.Cleanup(func() { tuneWrite = writeSysctl })
+	if _, err := applyTuning([]string{"bbr", "backlog"}, defaultTuneParams); err == nil || !strings.Contains(err.Error(), "没有任何改动") {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(tuneConfPath); err == nil {
+		t.Fatal("left a file for the next boot")
+	}
+	st, err := applyTuning(nil, defaultTuneParams)
+	if err != nil || len(st.Warnings) != 0 || st.HasBackup {
+		t.Fatalf("%+v %v", st, err)
+	}
+}

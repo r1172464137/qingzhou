@@ -4,19 +4,18 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"io"
 	"math/rand"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"runtime/debug"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -139,11 +138,14 @@ type TcpPingRequest struct {
 
 // TcpPingResponse TCP ping响应结构体
 type TcpPingResponse struct {
-	IP           string  `json:"ip"`
-	Port         int     `json:"port"`
-	Success      bool    `json:"success"`
-	AverageTime  float64 `json:"averageTime"` // 平均连接时间(ms)
-	PacketLoss   float64 `json:"packetLoss"`  // 连接失败率(%)
+	IP          string  `json:"ip"`
+	Port        int     `json:"port"`
+	Success     bool    `json:"success"`
+	AverageTime float64 `json:"averageTime"` // 平均连接时间(ms)
+	PacketLoss  float64 `json:"packetLoss"`  // 连接失败率(%)
+	// Repeated is the share of connections that came about only after a lost
+	// packet had been sent again (%).
+	Repeated     float64 `json:"repeated,omitempty"`
 	ErrorMessage string  `json:"errorMessage,omitempty"`
 	RequestId    string  `json:"requestId,omitempty"`
 }
@@ -907,6 +909,15 @@ func isMutationCommand(commandType string) bool {
 	}
 }
 
+// logCommand notes what came in, but not its data: that holds private keys,
+// passwords and the members' ids. The panel asks for the status every minute;
+// that is not worth a line.
+func logCommand(cmd CommandMessage) {
+	if cmd.Type != "KernelStatus" {
+		fmt.Printf("🔔 收到命令: %s（%s）\n", cmd.Type, cmd.RequestId)
+	}
+}
+
 // routeCommand 路由命令到对应的处理函数
 func (w *WebSocketReporter) routeCommand(ctx context.Context, cmd CommandMessage) {
 	if isMutationCommand(cmd.Type) {
@@ -917,13 +928,7 @@ func (w *WebSocketReporter) routeCommand(ctx context.Context, cmd CommandMessage
 			return
 		}
 	}
-	jsonBytes, errs := json.Marshal(cmd)
-	if errs != nil {
-		fmt.Println("Error marshaling JSON:", errs)
-		return
-	}
-
-	fmt.Println("🔔 收到命令: ", string(jsonBytes))
+	logCommand(cmd)
 	var err error
 	var response CommandResponse
 
@@ -989,7 +994,7 @@ func (w *WebSocketReporter) routeCommand(ctx context.Context, cmd CommandMessage
 
 	// UDP Ping 诊断命令（只读，不需要保存配置）
 	case "UdpPing":
-		var udpPingResult TcpPingResponse
+		var udpPingResult UdpPingResponse
 		udpPingResult, err = w.handleUdpPing(cmd.Data)
 		response.Type = "UdpPingResponse"
 		response.Data = udpPingResult
@@ -1420,117 +1425,14 @@ func (w *WebSocketReporter) handleUpgradeAgent(data interface{}) error {
 		return fmt.Errorf("下载地址不能为空")
 	}
 
-	// 替换架构占位符
-	downloadURL := strings.ReplaceAll(req.DownloadURL, "{ARCH}", runtime.GOARCH)
-	checksumURL := strings.ReplaceAll(req.ChecksumURL, "{ARCH}", runtime.GOARCH)
-
-	w.sendUpgradeProgress("downloading", 0, "开始下载升级包...")
-	fmt.Printf("📦 开始下载升级包: %s\n", downloadURL)
-
-	// 下载新版本二进制
 	binaryPath := identity.BinaryPath()
 	tmpPath := binaryPath + ".new"
-	backupPath := binaryPath + ".old"
-
-	resp, err := http.Get(downloadURL)
-	if err != nil {
-		return fmt.Errorf("下载升级包失败: %v", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("下载升级包失败, HTTP状态码: %d", resp.StatusCode)
-	}
-
-	outFile, err := os.Create(tmpPath)
-	if err != nil {
-		return fmt.Errorf("创建临时文件失败: %v", err)
-	}
-
-	// 带进度的下载
-	totalSize := resp.ContentLength
-	var downloaded int64
-	buf := make([]byte, 32*1024)
-	lastPercent := 0
-	hasher := sha256.New()
-
-	for {
-		n, readErr := resp.Body.Read(buf)
-		if n > 0 {
-			if _, wErr := outFile.Write(buf[:n]); wErr != nil {
-				outFile.Close()
-				os.Remove(tmpPath)
-				return fmt.Errorf("写入升级包失败: %v", wErr)
-			}
-			hasher.Write(buf[:n])
-			downloaded += int64(n)
-			if totalSize > 0 {
-				percent := int(downloaded * 100 / totalSize)
-				if percent-lastPercent >= 10 {
-					lastPercent = percent
-					w.sendUpgradeProgress("downloading", percent, fmt.Sprintf("下载中... %d%%", percent))
-				}
-			}
-		}
-		if readErr != nil {
-			if readErr == io.EOF {
-				break
-			}
-			outFile.Close()
-			os.Remove(tmpPath)
-			return fmt.Errorf("读取升级包失败: %v", readErr)
-		}
-	}
-	outFile.Close()
-
-	if downloaded == 0 {
-		os.Remove(tmpPath)
-		return fmt.Errorf("下载的升级包为空")
-	}
-
-	w.sendUpgradeProgress("downloading", 100, fmt.Sprintf("下载完成 (%d bytes)", downloaded))
-
-	// Checksum 校验
-	if checksumURL != "" {
-		w.sendUpgradeProgress("verifying", 0, "校验文件完整性...")
-		checksumResp, err := http.Get(checksumURL)
-		if err == nil {
-			defer checksumResp.Body.Close()
-			if checksumResp.StatusCode == http.StatusOK {
-				checksumBody, err := io.ReadAll(checksumResp.Body)
-				if err == nil {
-					// 格式: "<hash>  <filename>" 或 "<hash>"
-					expectedHash := strings.TrimSpace(strings.Split(string(checksumBody), " ")[0])
-					actualHash := hex.EncodeToString(hasher.Sum(nil))
-					if !strings.EqualFold(expectedHash, actualHash) {
-						os.Remove(tmpPath)
-						return fmt.Errorf("校验失败: 期望 %s, 实际 %s", expectedHash, actualHash)
-					}
-					fmt.Printf("✅ Checksum 校验通过: %s\n", actualHash)
-				}
-			}
-		}
-		w.sendUpgradeProgress("verifying", 100, "校验通过")
-	}
-
-	if err := os.Chmod(tmpPath, 0755); err != nil {
-		os.Remove(tmpPath)
-		return fmt.Errorf("设置执行权限失败: %v", err)
-	}
-
-	// 备份旧版本
-	w.sendUpgradeProgress("installing", 50, "备份旧版本...")
-	if _, err := os.Stat(binaryPath); err == nil {
-		// 复制旧文件作为备份（不用 rename，因为可能正在运行）
-		oldData, err := os.ReadFile(binaryPath)
-		if err == nil {
-			_ = os.WriteFile(backupPath, oldData, 0755)
-			fmt.Println("📦 旧版本已备份到", backupPath)
-		}
+	arch := func(url string) string { return strings.ReplaceAll(url, "{ARCH}", runtime.GOARCH) }
+	if err := fetchUpgrade(arch(req.DownloadURL), arch(req.ChecksumURL), binaryPath, w.sendUpgradeProgress); err != nil {
+		return err
 	}
 
 	w.sendUpgradeProgress("installing", 80, "准备重启...")
-	fmt.Printf("✅ 升级包下载完成 (%d bytes), 准备重启...\n", downloaded)
 
 	if InContainer() {
 		if err := installAndRestartInContainer(tmpPath, binaryPath); err != nil {
@@ -1598,8 +1500,15 @@ func (w *WebSocketReporter) handleRollbackAgent(data interface{}) error {
 	return nil
 }
 
+// buildAgentRestartScript puts a new version in place, and the one before again
+// when the new one does not stay up.
 func buildAgentRestartScript(tmpPath, binaryPath string) string {
-	return buildAgentServiceScript("mv " + tuneShellQuote(tmpPath) + " " + tuneShellQuote(binaryPath))
+	back := agentServiceCommand("stop") + "; " +
+		"cp " + tuneShellQuote(binaryPath+".old") + " " + tuneShellQuote(binaryPath) + "; " +
+		"systemctl reset-failed " + identity.AgentName + " 2>/dev/null; " + // or it refuses to start once more
+		agentServiceCommand("start")
+	return buildAgentServiceScript("mv "+tuneShellQuote(tmpPath)+" "+tuneShellQuote(binaryPath)) +
+		"; for i in 1 2 3 4 5; do sleep 2; " + agentServiceCommand("status") + " >/dev/null 2>&1 || { " + back + "; break; }; done"
 }
 
 // Both native service managers use the name of the installed executable.
@@ -1608,8 +1517,10 @@ func agentServiceCommand(action string) string {
 	return "(if command -v rc-service >/dev/null 2>&1 && [ -f /etc/alpine-release ]; then rc-service " + name + " " + action + "; else systemctl " + action + " " + name + "; fi)"
 }
 
+// buildAgentServiceScript replaces the program while the service is stopped,
+// and starts it again whatever happens: without it the server is lost.
 func buildAgentServiceScript(replacement string) string {
-	return "sleep 1 && " + agentServiceCommand("stop") + " && " + replacement + " && " + agentServiceCommand("start")
+	return "sleep 1; " + agentServiceCommand("stop") + "; " + replacement + "; " + agentServiceCommand("start")
 }
 
 func agentRestartCommand(script string) *exec.Cmd {
@@ -1665,7 +1576,7 @@ func (w *WebSocketReporter) handleCall(data interface{}) error {
 		return fmt.Errorf("解析call数据失败: %v", err)
 	}
 
-	fmt.Printf("🔔 收到服务端call回调: %v\n", callData)
+	fmt.Printf("🔔 收到服务端call回调: %v\n", callData["type"])
 
 	// 根据call的类型执行不同的操作
 	if callType, exists := callData["type"]; exists {
@@ -1743,6 +1654,29 @@ func getUptime() uint64 {
 	return uptime
 }
 
+// sumTraffic adds up the machine's own network cards. Bridges, tunnels and the
+// interfaces of containers carry the same bytes once more, and a tunnel that
+// restarts begins again at zero. A machine that shows no card (a container of
+// its own, another system) counts everything but the loopback.
+func sumTraffic(counters []psnet.IOCountersStat, isCard func(string) bool) (in, out uint64) {
+	cards := slices.ContainsFunc(counters, func(c psnet.IOCountersStat) bool { return isCard(c.Name) })
+	for _, c := range counters {
+		if cards && !isCard(c.Name) || strings.HasPrefix(c.Name, "lo") {
+			continue
+		}
+		in += c.BytesRecv
+		out += c.BytesSent
+	}
+	return in, out
+}
+
+// isNetworkCard: only an interface with hardware behind it, virtual machines'
+// included, has a device in sysfs.
+func isNetworkCard(name string) bool {
+	_, err := os.Stat(filepath.Join("/sys/class/net", name, "device"))
+	return err == nil
+}
+
 // getNetworkStats 获取网络统计信息
 func getNetworkStats() NetworkStats {
 	var stats NetworkStats
@@ -1753,13 +1687,7 @@ func getNetworkStats() NetworkStats {
 		return stats
 	}
 
-	for _, io := range ioCounters {
-		if io.Name == "lo" || strings.HasPrefix(io.Name, "lo") {
-			continue
-		}
-		stats.BytesReceived += io.BytesRecv
-		stats.BytesTransmitted += io.BytesSent
-	}
+	stats.BytesReceived, stats.BytesTransmitted = sumTraffic(ioCounters, isNetworkCard)
 
 	if lastNetBytesReceived > 0 && stats.BytesReceived >= lastNetBytesReceived {
 		stats.BytesRecvDelta = stats.BytesReceived - lastNetBytesReceived
@@ -1967,7 +1895,7 @@ func (w *WebSocketReporter) handleTcpPing(ctx context.Context, data interface{})
 	}
 
 	// 执行TCP ping操作
-	avgTime, packetLoss, err := tcpPingHost(ctx, req.IP, req.Port, req.Count, req.Timeout)
+	avgTime, packetLoss, repeated, err := tcpPingHost(ctx, req.IP, req.Port, req.Count, req.Timeout)
 	if err != nil && ctx.Err() != nil {
 		if ctx.Err() == context.DeadlineExceeded {
 			return TcpPingResponse{}, fmt.Errorf("TCP探测执行超时（含排队等待）")
@@ -1988,64 +1916,7 @@ func (w *WebSocketReporter) handleTcpPing(ctx context.Context, data interface{})
 		response.Success = true
 		response.AverageTime = avgTime
 		response.PacketLoss = packetLoss
-	}
-
-	return response, nil
-}
-
-func (w *WebSocketReporter) handleUdpPing(data interface{}) (TcpPingResponse, error) {
-	jsonData, err := json.Marshal(data)
-	if err != nil {
-		return TcpPingResponse{}, fmt.Errorf("序列化UDP ping数据失败: %v", err)
-	}
-
-	var req TcpPingRequest
-	if err := json.Unmarshal(jsonData, &req); err != nil {
-		return TcpPingResponse{}, fmt.Errorf("解析UDP ping请求失败: %v", err)
-	}
-
-	if net.ParseIP(req.IP) == nil && !isValidHostname(req.IP) {
-		return TcpPingResponse{
-			IP:           req.IP,
-			Port:         req.Port,
-			Success:      false,
-			ErrorMessage: "无效的IP地址或主机名",
-			RequestId:    req.RequestId,
-		}, nil
-	}
-
-	if req.Port <= 0 || req.Port > 65535 {
-		return TcpPingResponse{
-			IP:           req.IP,
-			Port:         req.Port,
-			Success:      false,
-			ErrorMessage: "无效的端口号，范围应为1-65535",
-			RequestId:    req.RequestId,
-		}, nil
-	}
-
-	if req.Count <= 0 {
-		req.Count = 4
-	}
-	if req.Timeout <= 0 {
-		req.Timeout = 5000
-	}
-
-	avgTime, packetLoss, err := udpPingHost(req.IP, req.Port, req.Count, req.Timeout)
-
-	response := TcpPingResponse{
-		IP:        req.IP,
-		Port:      req.Port,
-		RequestId: req.RequestId,
-	}
-
-	if err != nil {
-		response.Success = false
-		response.ErrorMessage = err.Error()
-	} else {
-		response.Success = true
-		response.AverageTime = avgTime
-		response.PacketLoss = packetLoss
+		response.Repeated = repeated
 	}
 
 	return response, nil
@@ -2256,9 +2127,11 @@ func icmpPing(target string, timeout time.Duration) (time.Duration, error) {
 }
 
 // tcpPingHost 执行TCP连接测试，返回平均连接时间和失败率
-func tcpPingHost(ctx context.Context, ip string, port int, count int, timeoutMs int) (float64, float64, error) {
-	var totalTime float64
-	var successCount int
+// tcpPingHost returns the average time of a connection in ms, and in percent how
+// many attempts failed and how many needed a lost packet to be sent again.
+func tcpPingHost(ctx context.Context, ip string, port int, count int, timeoutMs int) (avg, failed, repeated float64, err error) {
+	var totalTime, repeatedTime float64
+	var successCount, repeatedCount int
 
 	timeout := time.Duration(timeoutMs) * time.Millisecond
 
@@ -2278,10 +2151,10 @@ func tcpPingHost(ctx context.Context, ip string, port int, count int, timeoutMs 
 		dnsDuration := time.Since(dnsStart)
 
 		if err != nil {
-			return 0, 100.0, fmt.Errorf("DNS解析失败: %v", err)
+			return 0, 100, 0, fmt.Errorf("DNS解析失败: %v", err)
 		}
 		if len(addrs) == 0 {
-			return 0, 100.0, fmt.Errorf("DNS解析未返回任何IP地址")
+			return 0, 100, 0, fmt.Errorf("DNS解析未返回任何IP地址")
 		}
 
 		fmt.Printf("✅ DNS解析完成 (%.2fms)，解析到 %d 个IP: %v\n",
@@ -2317,9 +2190,15 @@ func tcpPingHost(ctx context.Context, ip string, port int, count int, timeoutMs 
 			fmt.Printf("  第%d次连接失败: %v (%.2fms)\n", i+1, err, elapsed.Seconds()*1000)
 		} else {
 			fmt.Printf("  第%d次连接成功: %.2fms\n", i+1, elapsed.Seconds()*1000)
+			lost := resent(conn)
 			conn.Close()
-			totalTime += elapsed.Seconds() * 1000 // 转换为毫秒
-			successCount++
+			if lost {
+				repeatedCount++
+				repeatedTime += elapsed.Seconds() * 1000
+			} else {
+				totalTime += elapsed.Seconds() * 1000 // 转换为毫秒
+				successCount++
+			}
 		}
 
 		// 如果不是最后一次，等待一下再进行下次测试
@@ -2333,89 +2212,26 @@ func tcpPingHost(ctx context.Context, ip string, port int, count int, timeoutMs 
 		}
 	}
 
-	if successCount == 0 {
+	if successCount+repeatedCount == 0 {
 		if err := ctx.Err(); err != nil {
-			return 0, 0, err
+			return 0, 0, 0, err
 		}
-		return 0, 100.0, fmt.Errorf("所有TCP连接尝试都失败")
+		return 0, 100, 0, fmt.Errorf("所有TCP连接尝试都失败")
 	}
 
-	avgTime := totalTime / float64(successCount)
-	packetLoss := float64(attempts-successCount) / float64(attempts) * 100
-
-	fmt.Printf("✅ TCP ping完成: 平均连接时间 %.2fms，失败率 %.1f%%\n", avgTime, packetLoss)
-
-	return avgTime, packetLoss, nil
-}
-
-func udpPingHost(ip string, port int, count int, timeoutMs int) (float64, float64, error) {
-	var totalTime float64
-	var successCount int
-
-	timeout := time.Duration(timeoutMs) * time.Millisecond
-	target := net.JoinHostPort(ip, fmt.Sprintf("%d", port))
-
-	fmt.Printf("🔍 开始UDP ping测试: %s，次数: %d，超时: %dms\n", target, count, timeoutMs)
-
-	if net.ParseIP(ip) == nil {
-		fmt.Printf("🔍 检测到域名，正在解析DNS...\n")
-		dnsStart := time.Now()
-
-		addrs, err := net.LookupHost(ip)
-		dnsDuration := time.Since(dnsStart)
-
-		if err != nil {
-			return 0, 100.0, fmt.Errorf("DNS解析失败: %v", err)
-		}
-		if len(addrs) == 0 {
-			return 0, 100.0, fmt.Errorf("DNS解析未返回任何IP地址")
-		}
-
-		fmt.Printf("✅ DNS解析完成 (%.2fms)，解析到 %d 个IP: %v\n",
-			dnsDuration.Seconds()*1000, len(addrs), addrs)
-
-		target = net.JoinHostPort(addrs[0], fmt.Sprintf("%d", port))
-		fmt.Printf("🎯 使用IP地址进行测试: %s\n", target)
+	// The time of a repeated one is how long the kernel waited before it sent
+	// the packet again, and says little about the line.
+	if successCount > 0 {
+		avg = totalTime / float64(successCount)
 	} else {
-		fmt.Printf("🎯 使用IP地址进行测试: %s\n", target)
+		avg = repeatedTime / float64(repeatedCount)
 	}
+	percent := func(n int) float64 { return float64(n) / float64(attempts) * 100 }
+	failed, repeated = percent(attempts-successCount-repeatedCount), percent(repeatedCount)
 
-	addr, err := net.ResolveUDPAddr("udp", target)
-	if err != nil {
-		return 0, 100.0, fmt.Errorf("解析UDP地址失败: %v", err)
-	}
+	fmt.Printf("✅ TCP ping完成: 平均连接时间 %.2fms，失败率 %.1f%%，重传率 %.1f%%\n", avg, failed, repeated)
 
-	for i := 0; i < count; i++ {
-		start := time.Now()
-
-		conn, err := net.DialTimeout("udp", addr.String(), timeout)
-
-		elapsed := time.Since(start)
-
-		if err != nil {
-			fmt.Printf("  第%d次UDP连接失败: %v (%.2fms)\n", i+1, err, elapsed.Seconds()*1000)
-		} else {
-			fmt.Printf("  第%d次UDP连接成功: %.2fms\n", i+1, elapsed.Seconds()*1000)
-			conn.Close()
-			totalTime += elapsed.Seconds() * 1000
-			successCount++
-		}
-
-		if i < count-1 {
-			time.Sleep(100 * time.Millisecond)
-		}
-	}
-
-	if successCount == 0 {
-		return 0, 100.0, fmt.Errorf("所有UDP连接尝试都失败")
-	}
-
-	avgTime := totalTime / float64(successCount)
-	packetLoss := float64(count-successCount) / float64(count) * 100
-
-	fmt.Printf("✅ UDP ping完成: 平均连接时间 %.2fms，失败率 %.1f%%\n", avgTime, packetLoss)
-
-	return avgTime, packetLoss, nil
+	return avg, failed, repeated, nil
 }
 
 // isValidHostname 验证主机名格式

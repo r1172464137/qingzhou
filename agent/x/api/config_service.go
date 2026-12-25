@@ -12,7 +12,6 @@ import (
 	"github.com/go-gost/core/service"
 	"github.com/go-gost/x/config"
 	parser "github.com/go-gost/x/config/parsing/service"
-	kill "github.com/go-gost/x/internal/util/port"
 	"github.com/go-gost/x/registry"
 	xservice "github.com/go-gost/x/service"
 )
@@ -545,20 +544,8 @@ func pauseService(ctx *gin.Context) {
 		return
 	}
 
-	// 获取服务地址用于强制断开连接
-	var serviceAddr string
-	cfg := config.Global()
-	for _, s := range cfg.Services {
-		if s.Name == name {
-			serviceAddr = s.Addr
-			break
-		}
-	}
-
-	// 强制断开端口的所有连接
-	if serviceAddr != "" {
-		_ = kill.ForceClosePortConnections(serviceAddr)
-	}
+	svc.Close()
+	xservice.CloseConnections(name)
 
 	// 更新配置中的暂停状态
 	config.OnUpdate(func(c *config.Config) error {
@@ -631,14 +618,6 @@ func resumeService(ctx *gin.Context) {
 	// 先关闭现有服务
 	existingSvc.Close()
 	registry.ServiceRegistry().Unregister(name)
-
-	// 强制断开端口的所有连接
-	if serviceConfig.Addr != "" {
-		_ = kill.ForceClosePortConnections(serviceConfig.Addr)
-	}
-
-	// 等待端口释放
-	time.Sleep(500 * time.Millisecond)
 
 	// 重新解析并启动服务
 	svc, err := parser.ParseService(serviceConfig)
@@ -921,10 +900,9 @@ func pauseServices(ctx *gin.Context) {
 			return
 		}
 
-		// 强制断开端口的所有连接
-		if serviceConfig.Addr != "" {
-			_ = kill.ForceClosePortConnections(serviceConfig.Addr)
-		}
+		// 暂停服务
+		stp.service.Close()
+		xservice.CloseConnections(stp.name)
 
 		// 记录已暂停的服务
 		pausedServices = append(pausedServices, struct {
@@ -1051,14 +1029,6 @@ func resumeServices(ctx *gin.Context) {
 		// 先关闭现有服务
 		str.service.Close()
 		registry.ServiceRegistry().Unregister(str.name)
-
-		// 强制断开端口的所有连接
-		if str.serviceConfig.Addr != "" {
-			_ = kill.ForceClosePortConnections(str.serviceConfig.Addr)
-		}
-
-		// 等待端口释放
-		time.Sleep(500 * time.Millisecond)
 
 		// 重新解析并启动服务
 		svc, err := parser.ParseService(str.serviceConfig)

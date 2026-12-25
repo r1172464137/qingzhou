@@ -5,7 +5,9 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"net"
+	"sync/atomic"
 	"time"
 
 	"github.com/go-gost/core/chain"
@@ -75,6 +77,28 @@ func (h *forwardHandler) Init(md md.Metadata) (err error) {
 func (h *forwardHandler) Forward(hop hop.Hop) {
 	h.hop = hop
 }
+
+// answerConn remembers how a target answered. Behind a tunnel a target that
+// cannot be reached shows only when its answer is read. That must be told from
+// a client that hangs up, which says nothing about the target.
+type answerConn struct {
+	net.Conn
+	answered, failed atomic.Bool
+}
+
+func (c *answerConn) Read(b []byte) (int, error) {
+	n, err := c.Conn.Read(b)
+	if n > 0 {
+		c.answered.Store(true)
+	} else if err != nil && err != io.EOF {
+		c.failed.Store(true)
+	}
+	return n, err
+}
+
+func (c *answerConn) CloseWrite() error { return xnet.CloseWrite(c.Conn) }
+
+func (c *answerConn) refused() bool { return c.failed.Load() && !c.answered.Load() }
 
 func (h *forwardHandler) Handle(ctx context.Context, conn net.Conn, opts ...handler.HandleOption) (err error) {
 	defer conn.Close()
@@ -253,10 +277,11 @@ func (h *forwardHandler) Handle(ctx context.Context, conn net.Conn, opts ...hand
 		}
 		defer cc.Close()
 
-		cc = proxyproto.WrapClientConn(h.md.proxyProtocol, conn.RemoteAddr(), conn.LocalAddr(), cc)
+		answer := &answerConn{Conn: cc}
+		cc = proxyproto.WrapClientConn(h.md.proxyProtocol, conn.RemoteAddr(), conn.LocalAddr(), answer)
 
 		if err := xnet.Transport(conn, cc); err != nil {
-			if marker := target.Marker(); marker != nil {
+			if marker := target.Marker(); marker != nil && answer.refused() {
 				marker.Mark()
 				h.options.Logger.Debugf("[handler.transport] transport failed, marked node=%s count=%d err=%v",
 					target.Addr, marker.Count(), err)

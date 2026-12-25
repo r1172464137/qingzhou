@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	psnet "github.com/shirou/gopsutil/v3/net"
 )
 
 func captureStdout(t *testing.T, fn func()) string {
@@ -267,5 +268,22 @@ func TestCollectSystemInfoReportsCapacity(t *testing.T) {
 		if !strings.Contains(string(raw), key) {
 			t.Fatalf("report lacks %s: %s", key, raw)
 		}
+	}
+}
+
+func TestSumTrafficCountsEveryByteOnce(t *testing.T) {
+	counters := []psnet.IOCountersStat{
+		{Name: "lo", BytesRecv: 900, BytesSent: 900},
+		{Name: "ens33", BytesRecv: 1000, BytesSent: 500},
+		{Name: "br-86e47c67eb25", BytesRecv: 300, BytesSent: 200},
+		{Name: "vethc4572f2", BytesRecv: 200, BytesSent: 300},
+		{Name: "tun0", BytesRecv: 50, BytesSent: 40},
+	}
+	if in, out := sumTraffic(counters, func(name string) bool { return name == "ens33" }); in != 1000 || out != 500 {
+		t.Fatalf("with a card: %d in, %d out", in, out)
+	}
+	container := []psnet.IOCountersStat{{Name: "lo", BytesRecv: 9}, {Name: "eth0", BytesRecv: 70, BytesSent: 30}}
+	if in, out := sumTraffic(container, func(string) bool { return false }); in != 70 || out != 30 {
+		t.Fatalf("without a card: %d in, %d out", in, out)
 	}
 }
