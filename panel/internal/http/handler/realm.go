@@ -3,8 +3,6 @@ package handler
 import (
 	"errors"
 	"fmt"
-	"go-backend/internal/store/repo"
-	"log"
 	"net"
 	"strconv"
 	"strings"
@@ -13,6 +11,7 @@ import (
 	"go-backend/internal/kernel"
 	runtimenft "go-backend/internal/runtime/nftables"
 	"go-backend/internal/store/model"
+
 	"gorm.io/gorm"
 )
 
@@ -115,7 +114,7 @@ func (h *Handler) realmNodeEndpoints(nodeID int64, override map[int64]bool) ([]k
 			e := kernel.RealmEndpoint{
 				ForwardID:   f.ID,
 				Listen:      realmListenAddr(node, fp.Port, fp.InIP),
-				Remotes:     splitRemoteTargets(f.RemoteAddr),
+				Remotes:     h.realmTargetsInUse(nodeID, splitRemoteTargets(f.RemoteAddr)),
 				IPHash:      realmIPHash(f.Strategy),
 				Interface:   strings.TrimSpace(node.InterfaceName),
 				AcceptProxy: receive > 0,
@@ -207,6 +206,19 @@ func (h *Handler) syncRealmNodes(nodeIDs []int64, override map[int64]bool) ([]st
 		if k == nil {
 			continue
 		}
+		forwardIDs := make([]int64, 0, len(endpoints))
+		for _, e := range endpoints {
+			forwardIDs = append(forwardIDs, e.ForwardID)
+		}
+		// Before the first report, as after a restore on a new panel, the
+		// counters of a server may have run for long.
+		known, err := h.repo.HasKernelReport(nodeID)
+		if err == nil && known {
+			err = h.repo.StartForwardCounters(nodeID, forwardIDs, "realm:", time.Now().UnixMilli())
+		}
+		if err != nil {
+			return warnings, err
+		}
 		install := k.InstalledVersion == ""
 		if err := h.applyKernelWith(k.ID, kernelApplyOptions{install: install, realmOverride: override}); err != nil {
 			if isNodeOfflineOrTimeoutError(err) {
@@ -228,14 +240,7 @@ func (h *Handler) syncRealmForward(forward *forwardRecord, override map[int64]bo
 	if err != nil {
 		return nil, err
 	}
-	warnings, err := h.syncRealmNodes(forwardPortNodeIDs(ports), override)
-	if err != nil {
-		return warnings, err
-	}
-	if forward.SpeedID.Valid || forward.IPSpeedID.Valid || forward.MaxConn > 0 || forward.IPMaxConn > 0 {
-		warnings = append(warnings, "realm 引擎不支持限速和连接数限制，这些设置不生效")
-	}
-	return warnings, nil
+	return h.syncRealmNodes(forwardPortNodeIDs(ports), override)
 }
 
 // controlRealmForward pauses, resumes or removes a realm forward.
@@ -246,54 +251,35 @@ func (h *Handler) controlRealmForward(forward *forwardRecord, commandType string
 }
 
 // switchTunnelEngine moves a tunnel's forwards between realm and the agent's
-// forwarder on its old and new entry nodes.
-func (h *Handler) switchTunnelEngine(tunnelID int64, fromRealm bool, oldEntryNodeIDs, newEntryNodeIDs []int64) {
+// forwarder on its old and new entry nodes. It returns what did not work.
+func (h *Handler) switchTunnelEngine(tunnelID int64, fromRealm bool, oldEntryNodeIDs, newEntryNodeIDs []int64) []string {
 	forwards, err := h.listForwardsByTunnel(tunnelID)
 	if err != nil {
-		return
+		return []string{err.Error()}
 	}
 	nodes := append(append([]int64{}, oldEntryNodeIDs...), newEntryNodeIDs...)
+	var problems []string
+	note := func(missed []string, err error) {
+		problems = append(problems, missed...)
+		if err != nil {
+			problems = append(problems, err.Error())
+		}
+	}
 	if fromRealm {
 		// Free the ports first, then start the agent's services.
-		if _, err := h.syncRealmNodes(nodes, nil); err != nil {
-			log.Printf("realm engine switch tunnel_id=%d err=%v", tunnelID, err)
-		}
-		for i := range forwards {
-			_ = h.syncForwardServices(&forwards[i], "UpdateService", true)
-		}
-		return
+		note(h.syncRealmNodes(nodes, nil))
+		note(h.syncTunnelForwards(tunnelID))
+		return problems
 	}
 	for i := range forwards {
 		for _, nodeID := range uniqueInt64s(nodes) {
 			_ = h.deleteForwardServicesOnNode(&forwards[i], nodeID)
 		}
 	}
-	if _, err := h.syncRealmNodes(nodes, nil); err != nil {
-		log.Printf("realm engine switch tunnel_id=%d err=%v", tunnelID, err)
-	}
+	note(h.syncRealmNodes(nodes, nil))
+	return problems
 }
 
-// applyRealmCounters credits realm forwards with the traffic the agent
-// counted on their ports, the same way nftables forwards are accounted.
-func (h *Handler) applyRealmCounters(nodeID int64, epoch string, counters []agentKernelCounter, now time.Time) {
-	sequence, err := h.repo.NextCounterSnapshot(nodeID, "kernel")
-	if err != nil {
-		return
-	}
-	var batch flowUploadBatch
-	applied, err := h.repo.ApplyCounterSnapshot(nodeID, "kernel", sequence, epoch, func(tx *repo.Repository) error {
-		var err error
-		batch, err = (&Handler{repo: tx}).applyRealmCountersTx(nodeID, epoch, counters, now)
-		return err
-	})
-	if err != nil {
-		log.Printf("realm accounting failed: %v", err)
-		return
-	}
-	if applied {
-		h.enforceFlowUploadBatch(nodeID, batch)
-	}
-}
 func (h *Handler) applyRealmCountersTx(nodeID int64, epoch string, counters []agentKernelCounter, now time.Time) (flowUploadBatch, error) {
 
 	samples := make([]runtimenft.CounterSample, 0, len(counters))

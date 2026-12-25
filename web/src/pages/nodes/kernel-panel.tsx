@@ -157,11 +157,10 @@ export function KernelPanel({
     try {
       const res = await controlKernel(k.id, action);
 
-      if (res.code === 0) {
-        toast.success("操作成功");
-      } else {
-        toast.error(res.msg || "操作失败");
-      }
+      if (res.code !== 0) toast.error(res.msg || "操作失败");
+      else if (res.msg && res.msg !== "操作成功")
+        toast(res.msg, { icon: "⚠️" });
+      else toast.success("操作成功");
       onChanged();
     } finally {
       setBusy(null);
@@ -234,9 +233,20 @@ export function KernelPanel({
 
   const releaseItems =
     releases?.type === installForm.kernelType ? releases.items : [];
+  const newestRelease = releaseItems
+    .filter((r) => !r.prerelease)
+    .map((r) => r.version)
+    .sort((a, b) => b.localeCompare(a, undefined, { numeric: true }))[0];
+  const latestLabel = `最新版（${newestRelease ?? "latest"}）`;
   const pinnedVersions =
     caps?.kernels.find((k) => k.type === installForm.kernelType)?.versions ??
     [];
+  const installedKernel = kernels.find(
+    (k) =>
+      String(k.nodeId) === installForm.nodeId &&
+      k.kernelType === installForm.kernelType &&
+      k.installedVersion,
+  );
 
   const nodeGroups = groupItems(
     kernels,
@@ -435,6 +445,7 @@ export function KernelPanel({
 
       <Modal
         classNames={{ base: modalBase }}
+        isDismissable={false}
         isOpen={installOpen}
         placement="center"
         onOpenChange={setInstallOpen}
@@ -443,10 +454,13 @@ export function KernelPanel({
           {(onClose) => (
             <>
               <ModalHeader className="flex flex-col gap-1">
-                <h2 className="text-xl font-bold">安装内核</h2>
+                <h2 className="text-xl font-bold">
+                  {installedKernel ? "更换内核版本" : "安装内核"}
+                </h2>
                 <p className="text-small text-default-500">
-                  服务器会从官方 Release 下载并校验
-                  SHA256，首次安装可能需要一两分钟
+                  {installedKernel
+                    ? `当前是 ${shortVersion(installedKernel.installedVersion)}。更换时内核会重启，经过它的连接会断开一下，客户端随后自动重连`
+                    : "服务器会从官方 Release 下载并校验 SHA256，首次安装可能需要一两分钟"}
                 </p>
               </ModalHeader>
               <ModalBody>
@@ -557,11 +571,8 @@ export function KernelPanel({
                           }}
                         >
                           {[
-                            <SelectItem
-                              key="latest"
-                              textValue="最新版（latest）"
-                            >
-                              最新版（latest）
+                            <SelectItem key="latest" textValue={latestLabel}>
+                              {latestLabel}
                             </SelectItem>,
                             ...releaseItems.map((r) => (
                               <SelectItem
@@ -616,7 +627,7 @@ export function KernelPanel({
                   isLoading={installing}
                   onPress={doInstall}
                 >
-                  安装
+                  {installedKernel ? "更换" : "安装"}
                 </Button>
               </ModalFooter>
             </>

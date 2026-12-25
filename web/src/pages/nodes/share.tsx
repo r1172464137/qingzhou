@@ -16,8 +16,7 @@ import {
   ModalHeader,
 } from "@/shadcn-bridge/heroui/modal";
 
-const modalBase =
-  "!w-[calc(100%-32px)] !mx-auto sm:!w-full overflow-hidden";
+const modalBase = "!w-[calc(100%-32px)] !mx-auto sm:!w-full overflow-hidden";
 
 export async function copyText(text: string, label = "已复制") {
   await copyWithToast(text, label);
@@ -66,7 +65,7 @@ export function QrImage({ text, size = 220 }: { text: string; size?: number }) {
 
 function ShareEntryCard({ entry }: { entry: InboundShareEntry }) {
   const [showQr, setShowQr] = useState(false);
-  // Snell has no common link format; its Surge line is all there is.
+  // Snell and HTTP have no common link format; the Surge line is all there is.
   const surgeOnly = !entry.uri;
   // WireGuard apps import a config file or scan it as a QR code.
   const [asConf, setAsConf] = useState(Boolean(entry.conf));
@@ -143,8 +142,8 @@ function ShareEntryCard({ entry }: { entry: InboundShareEntry }) {
 
       {surgeOnly && (
         <p className="text-xs text-default-500">
-          Snell 没有通用分享链接，粘贴到 Surge 配置的 [Proxy] 段，或使用 Surge
-          订阅。
+          这种协议没有通用的分享链接，请粘贴到 Surge 配置的 [Proxy] 段，或使用
+          Surge 订阅。
         </p>
       )}
       {asConf && (

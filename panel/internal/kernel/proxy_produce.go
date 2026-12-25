@@ -16,6 +16,7 @@ func proxyURI(e Endpoint) (string, bool) {
 	p := e.Proxy.forEndpoint(e)
 	hp := hostPort(e.Host, e.Port)
 	frag := "#" + url.PathEscape(e.Name)
+	pin := certPin(p.str("fingerprint"))
 	switch p.Type() {
 	case "ss":
 		cipher, pw := p.str("cipher"), p.str("password")
@@ -32,13 +33,17 @@ func proxyURI(e Endpoint) (string, bool) {
 		v := map[string]interface{}{"v": "2", "ps": e.Name, "add": strings.Trim(e.Host, "[]"), "port": strconv.Itoa(e.Port),
 			"id": p.str("uuid"), "aid": strconv.Itoa(p.num("alterId")), "scy": firstNonEmptyString(p.str("cipher"), "auto"),
 			"net": "tcp", "type": "none", "host": "", "path": "", "tls": ""}
-		host, path, service, _ := transportFields(p)
+		host, path, service, mode := transportFields(p)
 		switch n := p.network(); n {
-		case "ws", "grpc", "h2":
+		case "ws", "grpc", "h2", "xhttp":
 			v["net"] = n
 			v["host"], v["path"] = host, path
-			if n == "grpc" {
-				v["path"], v["type"] = service, "gun"
+			switch n {
+			case "grpc":
+				v["path"], v["type"] = service, firstNonEmptyString(mode, "gun")
+			case "xhttp":
+				v["type"] = firstNonEmptyString(mode, defaultXHTTPMode)
+				setIfMap(v, "extra", xhttpExtraJSON(p))
 			}
 		case "http":
 			v["type"], v["host"], v["path"] = "http", host, path
@@ -53,6 +58,7 @@ func proxyURI(e Endpoint) (string, bool) {
 			if p.flag("skip-cert-verify") {
 				v["allowInsecure"] = "1"
 			}
+			setIfMap(v, "pcs", pin)
 		}
 		b, _ := json.Marshal(v)
 		return "vmess://" + base64.StdEncoding.EncodeToString(b), true
@@ -80,9 +86,13 @@ func proxyURI(e Endpoint) (string, bool) {
 			setIf(q, "path", path)
 			setIf(q, "host", host)
 			setIf(q, "mode", mode)
+			if p.network() == "xhttp" {
+				setIf(q, "extra", xhttpExtraJSON(p))
+			}
 		case "grpc":
 			q.Set("serviceName", service)
-			q.Set("mode", "gun")
+			q.Set("mode", firstNonEmptyString(mode, "gun"))
+			setIf(q, "authority", host)
 		}
 		switch {
 		case len(p.sub("reality-opts")) > 0:
@@ -104,8 +114,10 @@ func proxyURI(e Endpoint) (string, bool) {
 			if p.flag("skip-cert-verify") {
 				q.Set("allowInsecure", "1")
 			}
+			setIf(q, "pcs", pin)
 		}
-		return p.Type() + "://" + user + "@" + hp + "?" + q.Encode() + frag, true
+		// Some clients take "+" literally, which would change the headers in extra.
+		return p.Type() + "://" + user + "@" + hp + "?" + strings.ReplaceAll(q.Encode(), "+", "%20") + frag, true
 	case "hysteria2":
 		q := url.Values{}
 		setIf(q, "sni", p.serverName())
@@ -115,7 +127,7 @@ func proxyURI(e Endpoint) (string, bool) {
 		setIf(q, "obfs", p.str("obfs"))
 		setIf(q, "obfs-password", p.str("obfs-password"))
 		setIf(q, "mport", p.str("ports"))
-		setIf(q, "pinSHA256", p.str("fingerprint"))
+		setIf(q, "pinSHA256", pin)
 		if alpn := p.strs("alpn"); len(alpn) > 0 {
 			q.Set("alpn", strings.Join(alpn, ","))
 		}
@@ -131,6 +143,7 @@ func proxyURI(e Endpoint) (string, bool) {
 		if p.flag("skip-cert-verify") {
 			q.Set("allow_insecure", "1")
 		}
+		setIf(q, "pcs", pin)
 		if p.flag("disable-sni") {
 			q.Set("disable_sni", "1")
 		}
@@ -142,6 +155,7 @@ func proxyURI(e Endpoint) (string, bool) {
 		if p.flag("skip-cert-verify") {
 			q.Set("insecure", "1")
 		}
+		setIf(q, "pcs", pin)
 		return "anytls://" + url.PathEscape(p.str("password")) + "@" + hp + "/?" + q.Encode() + frag, true
 	case "socks5":
 		auth := ""
@@ -198,7 +212,8 @@ func setIf(q url.Values, k, v string) {
 	}
 }
 
-// transportFields extracts host / path / gRPC service / XHTTP mode.
+// transportFields extracts host (for gRPC the authority) / path / gRPC service
+// / gRPC or XHTTP mode.
 func transportFields(p Proxy) (host, path, service, mode string) {
 	switch p.network() {
 	case "ws":
@@ -206,7 +221,8 @@ func transportFields(p Proxy) (host, path, service, mode string) {
 		path = wo.str("path")
 		host = firstNonEmptyString(wo.sub("headers").str("Host"), wo.sub("headers").str("host"))
 	case "grpc":
-		service = p.sub("grpc-opts").str("grpc-service-name")
+		g := p.sub("grpc-opts")
+		service, host, mode = g.str("grpc-service-name"), g.str(grpcAuthorityKey), g.str(grpcModeKey)
 	case "h2":
 		ho := p.sub("h2-opts")
 		path = ho.str("path")
@@ -223,7 +239,8 @@ func transportFields(p Proxy) (host, path, service, mode string) {
 		}
 	case "xhttp":
 		xo := p.sub("xhttp-opts")
-		path, host, mode = xo.str("path"), xo.str("host"), xo.str("mode")
+		path, mode = xo.str("path"), xo.str("mode")
+		host = firstNonEmptyString(xo.str("host"), xo.sub("headers").str("Host"), xo.sub("headers").str("host"))
 	}
 	return
 }
@@ -268,6 +285,8 @@ func proxyClash(e Endpoint) (yamlNode, bool) {
 		return nil, false
 	}
 	delete(p, "shadow-tls") // panel-only key for Snell over ShadowTLS
+	delete(p.sub("grpc-opts"), grpcModeKey)
+	delete(p.sub("grpc-opts"), grpcAuthorityKey)
 	node := yamlNode{{"name", e.Name}, {"type", p.Type()}, {"server", p.str("server")}, {"port", e.Port}}
 	keys := make([]string, 0, len(p))
 	for k := range p {
@@ -372,7 +391,10 @@ func proxySingbox(e Endpoint) ([]map[string]interface{}, bool) {
 		o["type"] = "vmess"
 		o["uuid"] = p.str("uuid")
 		o["alter_id"] = p.num("alterId")
-		o["security"] = firstNonEmptyString(p.str("cipher"), "auto")
+		o["security"] = p.str("cipher")
+		if o["security"] == "" || o["security"] == "auto" {
+			o["security"] = singboxVMessCipher
+		}
 		if !transport() {
 			return nil, false
 		}
@@ -404,8 +426,10 @@ func proxySingbox(e Endpoint) ([]map[string]interface{}, bool) {
 			o["obfs"] = map[string]interface{}{"type": ob, "password": p.str("obfs-password")}
 		}
 		if ports := p.str("ports"); ports != "" {
-			delete(o, "server_port")
-			o["server_ports"] = []string{strings.ReplaceAll(ports, "-", ":")}
+			if list := singboxPorts(ports); len(list) > 0 {
+				delete(o, "server_port")
+				o["server_ports"] = list
+			}
 		}
 		tls(true)
 	case "tuic":
@@ -468,7 +492,7 @@ func proxySingbox(e Endpoint) ([]map[string]interface{}, bool) {
 
 func proxySurge(e Endpoint) (string, bool) {
 	p := e.Proxy.forEndpoint(e)
-	name := strings.NewReplacer(",", " ", "=", " ", "\n", " ").Replace(e.Name)
+	name := lineName(e.Name)
 	host := strings.Trim(e.Host, "[]")
 	port := strconv.Itoa(e.Port)
 	var parts []string
@@ -539,7 +563,7 @@ func proxySurge(e Endpoint) (string, bool) {
 		}
 	case "trojan":
 		parts = append(parts, "trojan", host, port, "password="+p.str("password"))
-		if !ws() {
+		if len(p.sub("reality-opts")) > 0 || !ws() { // Surge has no Reality
 			return "", false
 		}
 		tlsTail()
@@ -587,6 +611,22 @@ func proxySurge(e Endpoint) (string, bool) {
 		return "", false
 	}
 	return name + " = " + strings.Join(parts, ", "), true
+}
+
+// singboxPorts writes Mihomo's port hopping, as in "443,5000-6000", as sing-box
+// wants it.
+func singboxPorts(ports string) []string {
+	var out []string
+	for _, part := range strings.FieldsFunc(ports, func(r rune) bool { return strings.ContainsRune(",;/ ", r) }) {
+		if r := checkedRange(part, [2]int{1, 65535}); r != "" {
+			from, to, isRange := strings.Cut(r, "-")
+			if !isRange {
+				to = from
+			}
+			out = append(out, from+":"+to)
+		}
+	}
+	return out
 }
 
 func maxInt(a, b int) int {

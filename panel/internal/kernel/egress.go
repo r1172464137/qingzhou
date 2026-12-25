@@ -58,7 +58,7 @@ func ValidateOutboundIPExtra(kernelType, strategy string, extra json.RawMessage)
 // applyOutboundIPPolicies runs after chain/split/user rules have been built.
 // Only scoped direct outbounds are cloned; their user accounting marks remain
 // intact and automatic inbounds keep using the original shared outbounds.
-func applyOutboundIPPolicies(kernelType string, cfg obj, inbounds []Inbound, preferGoDNS bool) error {
+func applyOutboundIPPolicies(kernelType string, cfg obj, inbounds []Inbound, opts RenderOptions) error {
 	var restricted []Inbound
 	for _, in := range inbounds {
 		strategy, err := NormalizeOutboundIPStrategy(kernelType, in.OutboundIPStrategy)
@@ -120,7 +120,7 @@ func applyOutboundIPPolicies(kernelType string, cfg obj, inbounds []Inbound, pre
 		} else {
 			if !resolverAdded[resolverTag] {
 				resolver := obj{"type": "local", "tag": resolverTag}
-				if preferGoDNS {
+				if opts.SingboxPreferGoDNS {
 					resolver["prefer_go"] = true
 				}
 				resolvers = append(resolvers, resolver)
@@ -147,19 +147,16 @@ func applyOutboundIPPolicies(kernelType string, cfg obj, inbounds []Inbound, pre
 					// IPv6v4 strategies only fall back when DNS returns no IPs.
 					sockopt["domainStrategy"] = "ForceIP"
 					sockopt["happyEyeballs"] = obj{"prioritizeIPv6": family == 6, "tryDelayMs": 250, "interleave": 1, "maxConcurrentTry": 4}
+					if opts.XrayResolvesFirst && family == 6 {
+						// Left alone it would pick an IPv4 address.
+						setFreedomStrategy(ob, "ForceIPv6v4")
+					}
 				} else {
 					sockopt["domainStrategy"] = domainStrategy
 					ob["sendThrough"] = bindAddress
 					// Older Xray UDP packet writers resolve domains through
 					// freedom settings rather than transport sockopt.
-					if ob["protocol"] == "freedom" {
-						settings, _ := ob["settings"].(obj)
-						if settings == nil {
-							settings = obj{}
-							ob["settings"] = settings
-						}
-						settings["domainStrategy"] = domainStrategy
-					}
+					setFreedomStrategy(ob, domainStrategy)
 				}
 			} else if ob["detour"] == nil {
 				ob["domain_resolver"] = obj{"server": resolverTag, "strategy": in.OutboundIPStrategy}
@@ -382,4 +379,16 @@ func validateOutboundIPServers(strategy string, value interface{}) error {
 		}
 	}
 	return nil
+}
+
+func setFreedomStrategy(outbound obj, strategy string) {
+	if outbound["protocol"] != "freedom" {
+		return
+	}
+	settings, _ := outbound["settings"].(obj)
+	if settings == nil {
+		settings = obj{}
+		outbound["settings"] = settings
+	}
+	settings["domainStrategy"] = strategy
 }

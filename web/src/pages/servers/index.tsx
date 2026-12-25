@@ -64,10 +64,18 @@ export default function NodeHubPage() {
     }
   };
 
-  // The request is consumed once; a reload must not reopen the dialog.
+  // The request is consumed once; a reload must not reopen the dialog. It may
+  // also come while the page is open, from the quick search.
   useEffect(() => {
-    if (location.state)
-      navigate(location.pathname + location.search, { replace: true });
+    const request = location.state as NodeHubState | null;
+
+    if (!request) return;
+    if (request.install || request.tab)
+      setTabState(request.install ? "kernels" : request.tab!);
+    if (request.install) setInstall(request.install);
+    setMonitorNode(request.monitor ?? null);
+    setSelectedKernel(request.kernel);
+    navigate(location.pathname + location.search, { replace: true });
   }, [location.state, location.pathname, navigate]);
 
   return (

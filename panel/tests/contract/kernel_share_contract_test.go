@@ -328,8 +328,10 @@ func TestInboundProxyProtocolAndWhitelistContract(t *testing.T) {
 	if got := mustQueryString(t, r, `SELECT whitelist_extra FROM node_inbound WHERE id = ?`, inboundID); got != "203.0.113.9/32, 10.0.0.0/8" {
 		t.Fatalf("whitelist not normalized: %q", got)
 	}
-	if mustQueryInt(t, r, `SELECT proxy_protocol_send FROM forward WHERE id = ?`, forwardID) != 1 {
-		t.Fatal("relay forward must start sending PROXY protocol")
+	// The server is not connected here. The relay waits for it: PROXY protocol
+	// sent to a server that does not expect it yet would break every connection.
+	if mustQueryInt(t, r, `SELECT proxy_protocol_send FROM forward WHERE id = ?`, forwardID) != 0 {
+		t.Fatal("relay forward must not send PROXY protocol before the server expects it")
 	}
 
 	list := kernelContractPost(t, router, admin, "/api/v1/inbound/list", `{}`)

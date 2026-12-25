@@ -35,8 +35,11 @@ type githubState struct {
 	kind        string // "login" or "bind"
 	userID      int64
 	redirectURI string
+	address     string
 	expires     time.Time
 }
+
+func (s githubState) startedBy() (string, time.Time) { return s.address, s.expires }
 
 type githubAccount struct {
 	ID    int64  `json:"id"`
@@ -63,16 +66,8 @@ func (h *Handler) putGithubState(s githubState) (string, bool) {
 	id := base64.RawURLEncoding.EncodeToString(buf)
 	h.githubMu.Lock()
 	defer h.githubMu.Unlock()
-	now := time.Now()
-	for k, v := range h.githubPending {
-		if now.After(v.expires) {
-			delete(h.githubPending, k)
-		}
-	}
-	if len(h.githubPending) >= 1000 {
-		return "", false
-	}
-	s.expires = now.Add(githubStateTTL)
+	makeRoom(h.githubPending, s.address)
+	s.expires = time.Now().Add(githubStateTTL)
 	h.githubPending[id] = s
 	return id, true
 }
@@ -171,7 +166,8 @@ func (h *Handler) githubStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 // loginMethods tells the login page which ways in to offer, without a
-// login: the password form only while password login is allowed.
+// login: the password form only while password login is allowed, and whether
+// it asks for a captcha.
 func (h *Handler) loginMethods(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost && r.Method != http.MethodGet {
 		response.WriteJSON(w, response.ErrDefault("请求失败"))
@@ -191,7 +187,12 @@ func (h *Handler) loginMethods(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	methods := map[string]bool{"password": password, "github": cfg.GithubEnabled, "passkey": wa != nil}
+	captcha, err := h.captchaEnabled()
+	if err != nil {
+		response.WriteJSON(w, response.ErrDefault("读取登录方式失败"))
+		return
+	}
+	methods := map[string]bool{"password": password, "github": cfg.GithubEnabled, "passkey": wa != nil, "captcha": captcha}
 	w.Header().Set("Cache-Control", "no-store")
 	if r.URL.Path == "/api/v1/user/login/methods" {
 		response.WriteJSON(w, response.OK(methods))
@@ -236,7 +237,7 @@ func (h *Handler) githubLoginBegin(w http.ResponseWriter, r *http.Request) {
 		response.WriteJSON(w, response.ErrDefault("请求参数错误"))
 		return
 	}
-	authURL, ok := h.githubAuthorizeURL(clientID, githubState{kind: "login", redirectURI: req.RedirectURI})
+	authURL, ok := h.githubAuthorizeURL(clientID, githubState{kind: "login", redirectURI: req.RedirectURI, address: signInAddress(r)})
 	if !ok {
 		response.WriteJSON(w, response.ErrDefault("请稍后再试"))
 		return
@@ -271,7 +272,7 @@ func (h *Handler) githubLoginFinish(w http.ResponseWriter, r *http.Request) {
 	}
 	link, err := h.repo.GetUserGithubByGithubID(account.ID)
 	if err != nil || link == nil {
-		response.WriteJSON(w, response.ErrDefault("该 GitHub 账号未绑定面板用户，请先用密码登录后在个人中心绑定"))
+		refuseSignIn(w, r, "GitHub "+account.Login, -1, "该 GitHub 账号未绑定面板用户，请先用密码登录后在个人中心绑定")
 		return
 	}
 	user, err := h.repo.GetUserByID(link.UserID)
@@ -280,11 +281,11 @@ func (h *Handler) githubLoginFinish(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if user.Status != 1 {
-		response.WriteJSON(w, response.ErrDefault("账号被停用"))
+		refuseSignIn(w, r, user.User, -1, "账号被停用")
 		return
 	}
 	if user.RoleID != 0 {
-		response.WriteJSON(w, response.ErrDefault("只有管理员可以登录"))
+		refuseSignIn(w, r, user.User, -1, "只有管理员可以登录")
 		return
 	}
 	token, err := h.issueLoginToken(user, loginTime(user.PasswordChangedAt))
@@ -292,7 +293,7 @@ func (h *Handler) githubLoginFinish(w http.ResponseWriter, r *http.Request) {
 		response.WriteJSON(w, response.ErrDefault("登录失败"))
 		return
 	}
-	response.WriteJSON(w, response.OK(map[string]interface{}{"token": token, "name": user.User, "role_id": user.RoleID, "requirePasswordChange": user.User == "admin_user"}))
+	response.WriteJSON(w, response.OK(map[string]interface{}{"token": token, "name": user.User, "role_id": user.RoleID, "requirePasswordChange": hasInitialPassword(user)}))
 }
 
 func (h *Handler) githubInfo(w http.ResponseWriter, r *http.Request) {
@@ -357,7 +358,7 @@ func (h *Handler) githubBindBegin(w http.ResponseWriter, r *http.Request) {
 		response.WriteJSON(w, response.ErrDefault("已绑定 GitHub 账号，请先解绑"))
 		return
 	}
-	authURL, ok := h.githubAuthorizeURL(clientID, githubState{kind: "bind", userID: userID, redirectURI: req.RedirectURI})
+	authURL, ok := h.githubAuthorizeURL(clientID, githubState{kind: "bind", userID: userID, redirectURI: req.RedirectURI, address: signInAddress(r)})
 	if !ok {
 		response.WriteJSON(w, response.ErrDefault("请稍后再试"))
 		return

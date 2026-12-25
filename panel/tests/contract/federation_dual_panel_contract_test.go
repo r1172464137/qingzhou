@@ -437,6 +437,49 @@ func TestFederationDualPanelRemoteEntryRuntimeContract(t *testing.T) {
 	createTunnel("dual-panel-remote-entry-offline")
 }
 
+// A share that is imported twice would be two servers with the same ports.
+func TestFederationShareIsImportedOnceContract(t *testing.T) {
+	providerRouter, providerRepo := setupContractRouter(t, "provider-import-jwt")
+	provider := httptest.NewServer(providerRouter)
+	insertPeerShare(t, providerRepo, &repo.PeerShare{
+		Name:           "once",
+		NodeID:         insertContractNode(t, providerRepo, "provider-node", "198.51.100.21", "46000-46010", "provider-node-secret", 1),
+		Token:          "share-once-token",
+		PortRangeStart: 46000,
+		PortRangeEnd:   46010,
+		IsActive:       1,
+	})
+
+	secret := "consumer-import-jwt"
+	consumer, consumerRepo := setupContractRouter(t, secret)
+	admin := mustAdminToken(t, secret)
+	importRemoteNodeForContract(t, consumer, admin, provider.URL, "share-once-token")
+	again := requestContractEnvelope(t, consumer, admin, "/api/v1/federation/node/import", map[string]string{"remoteUrl": provider.URL + "/", "token": "share-once-token"})
+	if again.Code == 0 || !strings.Contains(again.Msg, "「provider-node（远程）」") {
+		t.Fatalf("imported again: %d %s", again.Code, again.Msg)
+	}
+
+	// Once the other panel has another address, its server is reached there.
+	if err := consumerRepo.DB().Exec(`
+		INSERT INTO federation_tunnel_binding(tunnel_id, node_id, chain_type, remote_url, resource_key, remote_binding_id, allocated_port, created_time, updated_time)
+		VALUES(1, ?, 3, ?, 'key', 'binding', 46000, 0, 0)
+	`, queryRemoteNodeIDByToken(t, consumerRepo, "share-once-token"), provider.URL).Error; err != nil {
+		t.Fatalf("insert binding: %v", err)
+	}
+	provider.Close()
+	moved := httptest.NewServer(providerRouter)
+	defer moved.Close()
+	importRemoteNodeForContract(t, consumer, admin, moved.URL, "share-once-token")
+	for table, query := range map[string]string{
+		"node":                      `SELECT group_concat(remote_url) FROM node WHERE is_remote = 1`,
+		"federation_tunnel_binding": `SELECT remote_url FROM federation_tunnel_binding`,
+	} {
+		if got := mustQueryString(t, consumerRepo, query); got != moved.URL {
+			t.Fatalf("%s has %s, want %s", table, got, moved.URL)
+		}
+	}
+}
+
 func insertContractNode(t *testing.T, r *repo.Repository, name, ip, portRange, secret string, status int) int64 {
 	t.Helper()
 	now := time.Now().UnixMilli()

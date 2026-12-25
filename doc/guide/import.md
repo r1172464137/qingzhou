@@ -4,7 +4,7 @@
 
 ## 支持的输入
 
-- 分享链接（每行一个）：`ss://`（含 obfs / v2ray-plugin / shadow-tls 插件）、`vmess://`（v2rayN 格式）、`vless://`（含 Reality、WS、gRPC、H2、XHTTP）、`trojan://`、`hysteria2://` / `hy2://`、`tuic://`、`anytls://`、`socks5://`
+- 分享链接（每行一个）：`ss://`（含 obfs / v2ray-plugin / shadow-tls 插件）、`vmess://`（v2rayN 格式）、`vless://`（含 Reality、WS、gRPC、H2、XHTTP；XHTTP 的 mode、extra 和 gRPC 的 multi、authority 一并保留）、`trojan://`、`hysteria2://` / `hy2://`、`tuic://`、`anytls://`、`socks5://`
 - base64 订阅内容
 - Clash / Mihomo 配置（读取 `proxies`）
 - sing-box 配置（读取 `outbounds`）
@@ -31,6 +31,9 @@
 
 - 暂不支持 WireGuard、SSR、Hysteria v1 等类型，导入时会逐条提示
 - 经中转连接时，原节点用域名连接的，会自动把域名保留为 TLS SNI 和 WebSocket Host；Hysteria2 端口跳跃只在直连线路上保留
+- XHTTP 单独的下载地址（downloadSettings）也只在直连线路上保留；经中转或用作出站时，上传和下载走同一个地址
+- Xray 的 JSON 配置不能导入，请用分享链接
+- 旧版本导入的 XHTTP、gRPC 节点可能缺少上面这些参数：订阅源里的节点下次更新时自动补上，单独导入的点击该节点 → **编辑**，重新粘贴一次链接
 - 面板不会部署、修改这些节点，也没有流量统计、白名单、换密钥等功能
 - 原节点的地址或参数变了，点击该节点 → **编辑**，修改地址或粘贴新的链接替换参数，相关中转会自动指向新地址
 - 勾选“只通过我的转发访问”后，订阅和分享中不再包含直连线路，只放你自己机器上的中转线路（该节点没有中转时就不会出现在订阅里）

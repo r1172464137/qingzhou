@@ -178,8 +178,8 @@ func (h *Handler) reconcilePeerShareRoleRuntimes(nodeID int64, pendingOnly bool)
 			reconcileErr = errors.Join(reconcileErr, err)
 			continue
 		}
-		if share == nil || share.IsActive != 1 || (share.ExpiryTime > 0 && share.ExpiryTime <= time.Now().UnixMilli()) || isPeerShareFlowExceeded(share) {
-			reconcileErr = errors.Join(reconcileErr, h.releasePeerShareRuntimeLocked(runtime))
+		if !peerShareUsable(share, time.Now()) {
+			reconcileErr = errors.Join(reconcileErr, h.repo.MarkPeerShareStopped(runtime.ShareID, time.Now().UnixMilli()), h.releasePeerShareRuntimeLocked(runtime))
 			continue
 		}
 		if err := h.applyPeerShareRoleRuntime(runtime); err != nil {

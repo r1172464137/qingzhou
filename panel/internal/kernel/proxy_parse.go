@@ -1,6 +1,8 @@
 package kernel
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -27,11 +29,15 @@ func ParseImport(text string) ([]ImportedNode, []string) {
 	switch {
 	case strings.HasPrefix(text, "{"):
 		return parseSingboxProfile(text)
+	case strings.HasPrefix(text, "[") && json.Valid([]byte(text)):
+		return nil, []string{errOtherJSON}
 	case looksLikeClash(text):
 		return parseClashProfile(text)
 	}
 	return parseLines(text)
 }
+
+const errOtherJSON = "JSON 只支持 sing-box 配置。Xray 的 JSON 请改用分享链接导入，XHTTP 的其他参数写在链接的 extra 里"
 
 func decodeSubscriptionBase64(text string) (string, bool) {
 	if strings.Contains(text, "://") || strings.ContainsAny(text, " :{") {
@@ -111,6 +117,7 @@ func finishProxy(p Proxy) (ImportedNode, error) {
 	}
 	p["server"] = host
 	p["port"] = port
+	p.fixVMessCipher()
 	delete(p, "name")
 	return ImportedNode{Name: name, Host: host, Port: port, Proxy: p}, nil
 }
@@ -306,9 +313,28 @@ func parseVMessURI(rest string) (Proxy, error) {
 		if Proxy(v).flag("allowInsecure") || j.flag("skip-cert-verify") {
 			p["skip-cert-verify"] = true
 		}
+		p.set("fingerprint", certPin(j.str("pcs")))
 	}
-	applyTransport(p, strings.ToLower(j.str("net")), j.str("type"), j.str("host"), j.str("path"), j.str("path"), "")
+	netType, host := strings.ToLower(j.str("net")), j.str("host")
+	if netType == "grpc" {
+		host = firstNonEmptyString(j.str("authority"), host) // 3x-ui, v2rayN
+	}
+	applyTransport(p, netType, j.str("type"), host, j.str("path"), j.str("path"),
+		firstNonEmptyString(j.str("mode"), j.str("type")), vmessXHTTPExtra(j))
 	return p, nil
+}
+
+// certPin reads the certificate fingerprint of a link or profile: the SHA-256
+// in hex, maybe with colons. Of several, the first is the server's own
+// certificate. A broken one is left out: Mihomo and Xray would refuse their
+// whole configuration over it.
+func certPin(s string) string {
+	s, _, _ = strings.Cut(s, ",")
+	s = strings.ToLower(strings.ReplaceAll(strings.TrimSpace(s), ":", ""))
+	if sum, err := hex.DecodeString(s); err != nil || len(sum) != sha256.Size {
+		return ""
+	}
+	return s
 }
 
 // parseUserURI handles vless / trojan / hysteria2 / tuic / anytls links,
@@ -322,6 +348,7 @@ func parseUserURI(typ, rest string) (Proxy, error) {
 	p := Proxy{"type": typ, "name": name, "server": host, "port": port, "udp": true}
 	insecure := q.Get("allowInsecure") == "1" || q.Get("insecure") == "1" || q.Get("allow_insecure") == "1" ||
 		strings.EqualFold(q.Get("allowInsecure"), "true") || strings.EqualFold(q.Get("insecure"), "true")
+	pin := certPin(firstNonEmptyString(q.Get("pcs"), q.Get("pinSHA256")))
 	sni := firstNonEmptyString(q.Get("sni"), q.Get("peer"), q.Get("servername"))
 	alpn := strings.Split(q.Get("alpn"), ",")
 	if q.Get("alpn") == "" {
@@ -354,6 +381,7 @@ func parseUserURI(typ, rest string) (Proxy, error) {
 			p.set("client-fingerprint", q.Get("fp"))
 			p.set("alpn", alpn)
 			p.set("skip-cert-verify", insecure)
+			p.set("fingerprint", pin)
 			if sec == "reality" {
 				ro := Proxy{}
 				ro.set("public-key", q.Get("pbk"))
@@ -368,22 +396,27 @@ func parseUserURI(typ, rest string) (Proxy, error) {
 			}
 		}
 		netType := strings.ToLower(firstNonEmptyString(q.Get("type"), "tcp"))
-		applyTransport(p, netType, q.Get("headerType"), q.Get("host"), q.Get("path"), q.Get("serviceName"), q.Get("mode"))
+		host := q.Get("host")
+		if netType == "grpc" {
+			host = q.Get("authority")
+		}
+		applyTransport(p, netType, q.Get("headerType"), host, q.Get("path"), q.Get("serviceName"), q.Get("mode"), parseXHTTPExtra(q.Get("extra")))
 	case "hysteria2":
 		p["password"] = user
 		p.set("sni", sni)
 		p.set("skip-cert-verify", insecure)
+		p.set("fingerprint", pin)
 		p.set("alpn", alpn)
 		p.set("obfs", q.Get("obfs"))
 		p.set("obfs-password", q.Get("obfs-password"))
 		p.set("ports", firstNonEmptyString(q.Get("mport"), q.Get("ports")))
-		p.set("fingerprint", q.Get("pinSHA256"))
 	case "tuic":
 		uuid, password, _ := strings.Cut(user, ":")
 		p["uuid"] = uuid
 		p["password"] = password
 		p.set("sni", sni)
 		p.set("skip-cert-verify", insecure)
+		p.set("fingerprint", pin)
 		if alpn == nil {
 			alpn = []string{"h3"}
 		}
@@ -397,14 +430,16 @@ func parseUserURI(typ, rest string) (Proxy, error) {
 		p["password"] = user
 		p.set("sni", sni)
 		p.set("skip-cert-verify", insecure)
+		p.set("fingerprint", pin)
 		p.set("alpn", alpn)
 		p.set("client-fingerprint", q.Get("fp"))
 	}
 	return p, nil
 }
 
-// applyTransport sets Mihomo network options from share-link fields.
-func applyTransport(p Proxy, netType, headerType, host, path, serviceName, mode string) {
+// applyTransport sets Mihomo network options from share-link fields. For gRPC
+// host is the authority; extra holds XHTTP's other settings.
+func applyTransport(p Proxy, netType, headerType, host, path, serviceName, mode string, extra Proxy) {
 	switch netType {
 	case "", "tcp", "raw":
 		if headerType == "http" {
@@ -431,7 +466,12 @@ func applyTransport(p Proxy, netType, headerType, host, path, serviceName, mode 
 		p.set("ws-opts", wo)
 	case "grpc":
 		p["network"] = "grpc"
-		p["grpc-opts"] = map[string]interface{}{"grpc-service-name": serviceName}
+		g := Proxy{"grpc-service-name": serviceName}
+		if mode == "multi" {
+			g[grpcModeKey] = mode
+		}
+		g.set(grpcAuthorityKey, host)
+		p["grpc-opts"] = map[string]interface{}(g)
 	case "h2", "http":
 		p["network"] = "h2"
 		ho := Proxy{}
@@ -445,7 +485,11 @@ func applyTransport(p Proxy, netType, headerType, host, path, serviceName, mode 
 		xo := Proxy{}
 		xo.set("path", path)
 		xo.set("host", host)
-		xo.set("mode", mode)
+		switch mode {
+		case "auto", "packet-up", "stream-up", "stream-one": // xhttpModes; Xray refuses others, such as the "none" of VMess links
+			xo.set("mode", mode)
+		}
+		xo.set("extra", extra)
 		p.set("xhttp-opts", xo)
 	default:
 		p["network"] = netType
@@ -553,6 +597,11 @@ func parseSingboxProfile(text string) ([]ImportedNode, []string) {
 	if err := json.Unmarshal([]byte(text), &doc); err != nil {
 		return nil, []string{"sing-box 配置解析失败：" + err.Error()}
 	}
+	if len(doc.Outbounds) > 0 {
+		if o := Proxy(doc.Outbounds[0]); o.str("type") == "" && o.str("protocol") != "" {
+			return nil, []string{errOtherJSON}
+		}
+	}
 	byTag := map[string]Proxy{}
 	for _, o := range doc.Outbounds {
 		byTag[Proxy(o).str("tag")] = Proxy(o)
@@ -630,7 +679,7 @@ func singboxToProxy(o Proxy, byTag map[string]Proxy) (Proxy, error) {
 		p.set("obfs", obfs.str("type"))
 		p.set("obfs-password", obfs.str("password"))
 		if ports := o.strs("server_ports"); len(ports) > 0 {
-			p["ports"] = strings.ReplaceAll(ports[0], ":", "-")
+			p["ports"] = strings.ReplaceAll(strings.Join(ports, ","), ":", "-")
 		}
 	}
 	if tls := o.sub("tls"); tls.flag("enabled") {
@@ -656,12 +705,44 @@ func singboxToProxy(o Proxy, byTag map[string]Proxy) (Proxy, error) {
 		if netType == "http" {
 			netType = "h2"
 		}
-		applyTransport(p, netType, "", host, t.str("path"), t.str("service_name"), "")
+		applyTransport(p, netType, "", host, t.str("path"), t.str("service_name"), t.str("mode"), nil)
 	}
 	return p, nil
 }
 
 // ---- Surge / Loon ----
+
+// loonFields gives the fields of a Loon line the names Surge has for them.
+// Loon writes the credentials without a name after the port.
+func loonFields(typ string, kv Proxy, positional []string) {
+	name := func(surge, loon string) {
+		if v := kv.str(loon); v != "" && kv.str(surge) == "" {
+			kv[surge] = v
+		}
+	}
+	name("sni", "tls-name")
+	name("tls", "over-tls")
+	name("port-hopping", "server-ports")
+	name("obfs", "obfs-name")
+	if host := kv.str("host"); host != "" && kv.str("ws-headers") == "" {
+		kv["ws-headers"] = "Host:" + host
+	}
+	if len(positional) == 0 {
+		return
+	}
+	secret := strings.Trim(positional[len(positional)-1], `"`)
+	switch typ {
+	case "vmess":
+		kv["username"] = secret
+		if len(positional) > 1 {
+			kv["encrypt-method"] = positional[0]
+		}
+	case "vless":
+		kv["username"] = secret
+	case "trojan", "hysteria2", "anytls":
+		kv["password"] = secret
+	}
+}
 
 // parseSurgeLine parses "name = type, server, port, key=value, ...".
 func parseSurgeLine(line string) (Proxy, error) {
@@ -681,12 +762,13 @@ func parseSurgeLine(line string) (Proxy, error) {
 	kv := Proxy{}
 	var positional []string
 	for _, f := range fields[3:] {
-		if k, v, ok := strings.Cut(f, "="); ok {
+		if k, v, ok := strings.Cut(f, "="); ok && !strings.HasPrefix(f, `"`) { // a quoted password may hold "="
 			kv[strings.ToLower(strings.TrimSpace(k))] = strings.Trim(strings.TrimSpace(v), `"`)
 		} else {
 			positional = append(positional, f)
 		}
 	}
+	loonFields(typ, kv, positional)
 	p := Proxy{"name": strings.TrimSpace(name), "server": fields[1], "port": port}
 	tlsCommon := func(sniKey string) {
 		p.set(sniKey, kv.str("sni"))
@@ -700,7 +782,6 @@ func parseSurgeLine(line string) (Proxy, error) {
 		if len(positional) >= 2 && p.str("cipher") == "" { // Loon: ss, host, port, method, "password"
 			p["cipher"], p["password"] = positional[0], strings.Trim(positional[1], `"`)
 		}
-		p["udp"] = kv.flag("udp-relay") || kv.flag("udp")
 		if obfs := kv.str("obfs"); obfs != "" {
 			p["plugin"] = "obfs"
 			po := Proxy{"mode": obfs}
@@ -711,7 +792,7 @@ func parseSurgeLine(line string) (Proxy, error) {
 	case "vmess":
 		p["type"] = "vmess"
 		p["uuid"] = kv.str("username")
-		p["cipher"] = "auto"
+		p["cipher"] = firstNonEmptyString(kv.str("encrypt-method"), "auto")
 		p["alterId"] = 0
 		if kv.str("vmess-aead") == "false" {
 			p["alterId"] = 1
@@ -719,6 +800,20 @@ func parseSurgeLine(line string) (Proxy, error) {
 		if kv.flag("tls") {
 			p["tls"] = true
 			tlsCommon("servername")
+		}
+		applySurgeWS(p, kv)
+	case "vless": // Loon only
+		p["type"] = "vless"
+		p["uuid"] = kv.str("username")
+		p.set("flow", kv.str("flow"))
+		if kv.flag("tls") {
+			p["tls"] = true
+			tlsCommon("servername")
+			if key := kv.str("public-key"); key != "" {
+				ro := Proxy{"public-key": key}
+				ro.set("short-id", kv.str("short-id"))
+				p["reality-opts"] = map[string]interface{}(ro)
+			}
 		}
 		applySurgeWS(p, kv)
 	case "trojan":
@@ -759,7 +854,7 @@ func parseSurgeLine(line string) (Proxy, error) {
 	case "socks5", "socks5-tls":
 		p["type"] = "socks5"
 		applySurgeAuth(p, kv, positional)
-		if typ == "socks5-tls" {
+		if typ == "socks5-tls" || kv.flag("tls") {
 			p["tls"] = true
 			tlsCommon("servername")
 		}
@@ -772,6 +867,12 @@ func parseSurgeLine(line string) (Proxy, error) {
 		}
 	default:
 		return nil, fmt.Errorf("暂不支持 %s 类型的节点", typ)
+	}
+	if t := p.Type(); t != "http" && t != "snell" {
+		// Mihomo sends UDP past a node without this. Surge and Loon mostly do
+		// not write down what a node can do.
+		stated := firstNonEmptyString(kv.str("udp-relay"), kv.str("udp"))
+		p["udp"] = stated == "" || Proxy{"udp": stated}.flag("udp")
 	}
 	return p, nil
 }
@@ -789,7 +890,7 @@ func applySurgeAuth(p Proxy, kv Proxy, positional []string) {
 	p.set("username", kv.str("username"))
 	p.set("password", kv.str("password"))
 	if p.str("username") == "" && len(positional) >= 2 {
-		p["username"], p["password"] = positional[0], positional[1]
+		p["username"], p["password"] = positional[0], strings.Trim(positional[1], `"`)
 	}
 }
 

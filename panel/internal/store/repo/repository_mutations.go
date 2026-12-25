@@ -1,11 +1,9 @@
 package repo
 
 import (
-	"crypto/rand"
 	"database/sql"
 	"errors"
 	"fmt"
-	"math/big"
 	"sort"
 	"strconv"
 	"strings"
@@ -246,27 +244,11 @@ func (r *Repository) DeleteNodeCascade(nodeID int64) error {
 		if err := tx.Where("node_id = ?", nodeID).Delete(&model.NodeTraffic{}).Error; err != nil {
 			return err
 		}
+		if err := tx.Where("node_id = ?", nodeID).Delete(&model.NodeSSHConfig{}).Error; err != nil {
+			return err
+		}
 		return tx.Where("id = ?", nodeID).Delete(&model.Node{}).Error
 	})
-}
-
-func (r *Repository) GetNodeRemoteFields(nodeID int64) (isRemote int, remoteURL, remoteToken sql.NullString, err error) {
-	if r == nil || r.db == nil {
-		return 0, sql.NullString{}, sql.NullString{}, errors.New("repository not initialized")
-	}
-	return r.GetNodeRemoteFieldsTx(r.db, nodeID)
-}
-
-func (r *Repository) GetNodeRemoteFieldsTx(tx *gorm.DB, nodeID int64) (isRemote int, remoteURL, remoteToken sql.NullString, err error) {
-	if tx == nil {
-		return 0, sql.NullString{}, sql.NullString{}, errors.New("database unavailable")
-	}
-	var node model.Node
-	err = tx.Select("is_remote", "remote_url", "remote_token").Where("id = ?", nodeID).First(&node).Error
-	if err != nil {
-		return 0, sql.NullString{}, sql.NullString{}, normalizeNotFoundErr(err)
-	}
-	return node.IsRemote, node.RemoteURL, node.RemoteToken, nil
 }
 
 func (r *Repository) GetNodePortRange(nodeID int64) (string, error) {
@@ -306,7 +288,7 @@ func (r *Repository) UpdateTunnelOrder(tunnelID int64, inx int, now int64) {
 		Updates(map[string]interface{}{"inx": inx, "updated_time": now}).Error
 }
 
-func (r *Repository) UpdateTunnelTx(tx *gorm.DB, tunnelID int64, name string, typeVal int, flow int64, trafficRatio float64, status int, inIP, ipPreference string, protocol string, probeTargetHost string, probeTargetPort int, now int64) error {
+func (r *Repository) UpdateTunnelTx(tx *gorm.DB, tunnelID int64, name string, typeVal int, flow int64, trafficRatio float64, status int, entryAddress, ipPreference string, protocol string, probeTargetHost string, probeTargetPort int, now int64) error {
 	if tx == nil {
 		return errors.New("database unavailable")
 	}
@@ -318,7 +300,7 @@ func (r *Repository) UpdateTunnelTx(tx *gorm.DB, tunnelID int64, name string, ty
 			"flow":              flow,
 			"traffic_ratio":     trafficRatio,
 			"status":            status,
-			"in_ip":             nullStringFromInterface(inIP),
+			"entry_address":     entryAddress,
 			"ip_preference":     ipPreference,
 			"protocol":          protocol,
 			"probe_target_host": probeTargetHost,
@@ -333,6 +315,13 @@ func (r *Repository) SetTunnelEngineTx(tx *gorm.DB, tunnelID int64, engine strin
 		return errors.New("database unavailable")
 	}
 	return tx.Model(&model.Tunnel{}).Where("id = ?", tunnelID).Update("engine", engine).Error
+}
+
+func (r *Repository) SetTunnelStatusTx(tx *gorm.DB, tunnelID int64, status int) error {
+	if tx == nil {
+		return errors.New("database unavailable")
+	}
+	return tx.Model(&model.Tunnel{}).Where("id = ?", tunnelID).Update("status", status).Error
 }
 
 func (r *Repository) DeleteChainTunnelsByTunnelTx(tx *gorm.DB, tunnelID int64) error {
@@ -460,17 +449,10 @@ func (r *Repository) pickNodePortTx(tx *gorm.DB, nodeID int64, allocated map[int
 	if len(available) == 0 {
 		return 0, errors.New("服务器端口已满，无可用端口")
 	}
-	if !randomPick {
-		allocated[nodeID] = available[0]
-		return available[0], nil
+	port := available[0]
+	if randomPick {
+		port = RandomPort(available)
 	}
-
-	idx, err := rand.Int(rand.Reader, big.NewInt(int64(len(available))))
-	if err != nil {
-		allocated[nodeID] = available[0]
-		return available[0], nil
-	}
-	port := available[idx.Int64()]
 	allocated[nodeID] = port
 	return port, nil
 }
@@ -493,6 +475,9 @@ func (r *Repository) DeleteTunnelCascade(tunnelID int64) error {
 	return r.db.Transaction(func(tx *gorm.DB) error {
 		forwardIDs := tx.Model(&model.Forward{}).Select("id").Where("tunnel_id = ?", tunnelID)
 		if err := tx.Where("forward_id IN (?)", forwardIDs).Delete(&model.ForwardPort{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Where("forward_id IN (?)", forwardIDs).Delete(&model.NodeInboundRelay{}).Error; err != nil {
 			return err
 		}
 		if err := tx.Where("tunnel_id = ?", tunnelID).Delete(&model.Forward{}).Error; err != nil {
@@ -627,18 +612,6 @@ func (r *Repository) ReplaceForwardPorts(forwardID int64, entries []struct {
 	})
 }
 
-func (r *Repository) UpdateForwardPortBindIP(forwardID, nodeID int64, port int, inIP string) error {
-	if r == nil || r.db == nil {
-		return errors.New("repository not initialized")
-	}
-	if forwardID <= 0 || nodeID <= 0 || port <= 0 {
-		return nil
-	}
-	return r.db.Model(&model.ForwardPort{}).
-		Where("forward_id = ? AND node_id = ? AND port = ?", forwardID, nodeID, port).
-		Update("in_ip", sql.NullString{String: inIP, Valid: strings.TrimSpace(inIP) != ""}).Error
-}
-
 func (r *Repository) RollbackForwardFields(id, userID int64, userName, name string, tunnelID int64, remoteAddr, strategy string, status int, speedID interface{}, maxConn int, ipMaxConn int, ipSpeedID interface{}, proxyProtocol int, proxyProtocolReceive int, proxyProtocolSend int, now int64) {
 	if r == nil || r.db == nil {
 		return
@@ -665,33 +638,24 @@ func (r *Repository) RollbackForwardFields(id, userID int64, userName, name stri
 		}).Error
 }
 
-func (r *Repository) GetUsedPortsOnNodeAsMap(nodeID int64) (map[int]bool, error) {
-	if r == nil || r.db == nil {
-		return nil, errors.New("repository not initialized")
-	}
-	used := make(map[int]bool)
-	var forwardPorts []int
-	if err := r.db.Model(&model.ForwardPort{}).Where("node_id = ?", nodeID).Pluck("port", &forwardPorts).Error; err != nil {
-		return nil, err
-	}
-	for _, p := range forwardPorts {
-		used[p] = true
-	}
-	var chainPorts []int
-	if err := r.db.Model(&model.ChainTunnel{}).Where("node_id = ? AND port > 0", nodeID).Pluck("port", &chainPorts).Error; err != nil {
-		return nil, err
-	}
-	for _, p := range chainPorts {
-		used[p] = true
-	}
-	return used, nil
-}
-
 // RevokedUserTunnelPair holds the (userID, tunnelID) of a deleted user_tunnel row,
 // so the handler layer can clean up associated forwarding rules.
 type RevokedUserTunnelPair struct {
 	UserID   int64
 	TunnelID int64
+}
+
+// UpdateSharedTunnelPortsTx keeps the ports other panels have chosen for a
+// tunnel when it was set up again.
+func (r *Repository) UpdateSharedTunnelPortsTx(tx *gorm.DB, tunnelID int64, bindings []FederationTunnelBinding) error {
+	for _, b := range bindings {
+		if err := tx.Model(&model.ChainTunnel{}).
+			Where("tunnel_id = ? AND node_id = ? AND chain_type = ?", tunnelID, b.NodeID, strconv.Itoa(b.ChainType)).
+			Update("port", b.AllocatedPort).Error; err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (r *Repository) ReplaceFederationTunnelBindingsTx(tx *gorm.DB, tunnelID int64, bindings []FederationTunnelBinding) error {
@@ -815,23 +779,6 @@ func (r *Repository) CreateForwardTx(userID int64, userName, name string, tunnel
 		return nil
 	})
 	return forwardID, err
-}
-
-func (r *Repository) BatchUpdateForwardStatus(ids []int64, status int) (int, int) {
-	if r == nil || r.db == nil {
-		return 0, len(ids)
-	}
-	s := 0
-	f := 0
-	now := time.Now().UnixMilli()
-	for _, id := range ids {
-		if err := r.db.Model(&model.Forward{}).Where("id = ?", id).Updates(map[string]interface{}{"status": status, "updated_time": now}).Error; err != nil {
-			f++
-		} else {
-			s++
-		}
-	}
-	return s, f
 }
 
 func (r *Repository) CreateTunnelTx(tx *gorm.DB, name string, trafficRatio float64, typeVal int, flow int64, now int64, status int, inIP interface{}, inx int, ipPreference string, probeTargetHost string, probeTargetPort int) (int64, error) {
@@ -1028,20 +975,18 @@ func (r *Repository) AdvanceNodeRenewalCycles(now int64) (int, error) {
 			continue
 		}
 
-		anchorTime := node.ExpiryTime.Int64
-		for anchorTime <= now {
-			nextAnchor := advanceByMonths(anchorTime, cycleMonths)
-			if nextAnchor <= anchorTime {
-				break
-			}
-			anchorTime = nextAnchor
+		// Always counted from the date there is: month by month the 31st
+		// would become the 28th on the way through February.
+		due := node.ExpiryTime.Int64
+		for months := cycleMonths; due <= now; months += cycleMonths {
+			due = advanceByMonths(node.ExpiryTime.Int64, months)
 		}
 
-		if anchorTime == node.ExpiryTime.Int64 {
+		if due == node.ExpiryTime.Int64 {
 			continue
 		}
 
-		if err := r.db.Model(&model.Node{}).Where("id = ?", node.ID).Update("expiry_time", anchorTime).Error; err != nil {
+		if err := r.db.Model(&model.Node{}).Where("id = ?", node.ID).Update("expiry_time", due).Error; err != nil {
 			continue
 		}
 		advanced++
@@ -1050,8 +995,14 @@ func (r *Repository) AdvanceNodeRenewalCycles(now int64) (int, error) {
 	return advanced, nil
 }
 
+// advanceByMonths moves a date on by whole months. A day the month does not
+// have becomes its last one: 31 January is followed by 28 February, not by 3
+// March, when the bill is overdue.
 func advanceByMonths(timestamp int64, months int) int64 {
-	t := time.Unix(timestamp/1000, 0)
+	t := time.UnixMilli(timestamp).UTC() // as the form has it
 	next := t.AddDate(0, months, 0)
+	if next.Day() != t.Day() {
+		next = next.AddDate(0, 0, -next.Day())
+	}
 	return next.UnixMilli()
 }

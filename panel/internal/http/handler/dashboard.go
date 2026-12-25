@@ -2,6 +2,8 @@ package handler
 
 import (
 	"net/http"
+	"slices"
+	"strings"
 	"time"
 
 	"go-backend/internal/http/response"
@@ -24,8 +26,21 @@ type dashboardInbound struct {
 	Enabled       bool   `json:"enabled"`
 	External      bool   `json:"external"`
 	ProbeDown     bool   `json:"probeDown"`
+	ProbeError    string `json:"probeError,omitempty"`
+	Chained       bool   `json:"chained,omitempty"`
 	UploadBytes   int64  `json:"uploadBytes"`
 	DownloadBytes int64  `json:"downloadBytes"`
+}
+
+// dashboardExit is a node or a policy with an exit that is down.
+type dashboardExit struct {
+	Kind   string `json:"kind"` // "inbound" or "policy"
+	ID     int64  `json:"id"`
+	Name   string `json:"name"`
+	Exit   string `json:"exit"`
+	Reason string `json:"reason"`
+	// Default: everything goes this way, not just what a rule sends there.
+	Default bool `json:"default"`
 }
 
 type dashboardSubscription struct {
@@ -84,40 +99,88 @@ func (h *Handler) dashboard(w http.ResponseWriter, r *http.Request) {
 	byID := make(map[int64]*model.Node, len(nodes))
 	for _, n := range nodes {
 		id := n["id"].(int64)
-		byID[id] = &model.Node{Name: n["name"].(string), Status: n["status"].(int)}
+		byID[id] = &model.Node{Name: n["name"].(string), Status: n["status"].(int), ForwardMode: asString(n["forwardMode"])}
 		servers = append(servers, map[string]interface{}{
 			"id": id, "name": n["name"], "status": n["status"], "serverIp": n["serverIp"],
 			"serverIpV4": n["serverIpV4"], "expiryTime": n["expiryTime"], "expiryReminderDismissed": n["expiryReminderDismissed"],
 		})
 	}
-	kernelStatus := make(map[int64]string, len(kernels))
 	kernelViews := make([]dashboardKernel, 0, len(kernels))
 	for _, k := range kernels {
 		node := byID[k.NodeID]
-		kernelStatus[k.ID] = kernelStatusOnNode(k.Status, node)
-		view := dashboardKernel{ID: k.ID, KernelType: k.KernelType, Status: kernelStatus[k.ID], Synced: k.ConfigHash != "" && k.ConfigHash == k.AppliedHash}
+		view := dashboardKernel{ID: k.ID, KernelType: k.KernelType, Status: kernelStatusOnNode(k.Status, node), Synced: k.ConfigHash != "" && k.ConfigHash == k.AppliedHash}
 		if node != nil {
 			view.NodeName = node.Name
 		}
 		kernelViews = append(kernelViews, view)
 	}
+	states := nodeStates(kernels, rows, byID)
 	inbounds := make([]dashboardInbound, 0, len(rows))
 	for _, row := range rows {
-		probe := h.inboundProbeView(&row)
 		item := dashboardInbound{
 			ID: row.ID, Name: row.Name, Enabled: row.Enabled == 1, External: isExternalInbound(&row),
-			KernelStatus: kernelStatus[row.KernelID], ProbeDown: probe != nil && !probe.Skipped && !probe.OK,
+			KernelStatus: states[row.ID].status, Chained: row.OutboundID != 0,
 			UploadBytes: row.UploadBytes, DownloadBytes: row.DownloadBytes,
+		}
+		if probe := h.inboundProbeView(&row); probe != nil && !probe.Skipped && !probe.OK {
+			item.ProbeDown, item.ProbeError = true, probe.Error
 		}
 		if node := byID[row.NodeID]; node != nil {
 			item.NodeName = node.Name
 		}
 		inbounds = append(inbounds, item)
 	}
-	activeRelays := 0
+	policies, err := h.repo.ListRoutePolicies()
+	if err != nil {
+		response.WriteJSON(w, response.ErrDefault("无法读取策略"))
+		return
+	}
+	exits := h.newExitCheck(rows, states)
+	brokenExits := []dashboardExit{}
+	// One entry for each node or policy, however many of its exits are down.
+	report := func(kind, name string, user exitUse, route model.NodeInbound) {
+		item := dashboardExit{Kind: kind, ID: user.user, Name: name}
+		var names, reasons []string
+		for _, p := range exits.problems(user, route) {
+			names = append(names, firstNonEmpty(p.Name, "已删除的节点"))
+			if !slices.Contains(reasons, p.Reason) {
+				reasons = append(reasons, p.Reason)
+			}
+			item.Default = item.Default || p.Default
+		}
+		if len(names) > 0 {
+			item.Exit, item.Reason = strings.Join(names, "、"), strings.Join(reasons, "；")
+			brokenExits = append(brokenExits, item)
+		}
+	}
+	for _, row := range rows {
+		if row.Enabled == 1 {
+			report("inbound", row.Name, exitUse{user: row.ID}, row)
+		}
+	}
+	for _, p := range policies {
+		if len(p.MemberIDs) > 0 {
+			report("policy", p.Name, exitUse{policy: true, user: p.ID}, policyRoute(model.NodeInbound{}, p))
+		}
+	}
+	// Broken lines are switched on and still get nothing through; the rest
+	// is paused or lost its forward.
+	activeRelays, brokenRelays := 0, 0
+	check := h.newRelayCheck(func(id int64) bool {
+		n := byID[id]
+		return n != nil && (n.Status == 1 || isNftablesForwardMode(n.ForwardMode))
+	})
 	for _, rel := range relays {
-		if rel.ForwardExists && rel.ForwardStatus == 1 {
+		state, _, err := check.line(rel.ID, rel.TunnelID, rel.TunnelType, rel.ForwardExists, rel.ForwardStatus)
+		if err != nil {
+			response.WriteJSON(w, response.ErrDefault("无法读取中转"))
+			return
+		}
+		switch state {
+		case relayOK, relayPartly:
 			activeRelays++
+		case relayOffline, relayUnreachable:
+			brokenRelays++
 		}
 	}
 	now := time.Now()
@@ -131,6 +194,6 @@ func (h *Handler) dashboard(w http.ResponseWriter, r *http.Request) {
 	}
 	response.WriteJSON(w, response.OK(map[string]interface{}{
 		"nodes": servers, "kernels": kernelViews, "inbounds": inbounds, "subscriptions": subscriptions,
-		"relays": len(relays), "activeRelays": activeRelays,
+		"relays": len(relays), "activeRelays": activeRelays, "brokenRelays": brokenRelays, "brokenExits": brokenExits,
 	}))
 }

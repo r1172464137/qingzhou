@@ -315,6 +315,8 @@ func normalizeRule(raw SplitRule) (SplitRule, error) {
 
 // A pre-existing pair of catch-all IP ranges is still editable and can
 // be disabled. Only explicit, genuinely limited all-target rules can be added.
+// Selected entries are such a limit: they give an entry a way out of its own,
+// next to the policy's default for the others.
 func NormalizeSplitRules(rules []SplitRule, previous ...SplitRule) ([]SplitRule, error) {
 	if len(rules) > maxSplitRules {
 		return nil, fmt.Errorf("分流规则最多 %d 条", maxSplitRules)
@@ -326,7 +328,7 @@ func NormalizeSplitRules(rules []SplitRule, previous ...SplitRule) ([]SplitRule,
 		if err != nil {
 			return nil, fmt.Errorf("第 %d 条分流，%w", i+1, err)
 		}
-		if (rule.AllTargets || allAddresses(rule.IPs)) && rule.Network == "" && len(rule.Protocols) == 0 &&
+		if (rule.AllTargets && rule.InboundScope != ScopeSelected || allAddresses(rule.IPs)) && rule.Network == "" && len(rule.Protocols) == 0 &&
 			(rule.Ports == "" || rule.Ports == "1-65535") && (rule.SourcePorts == "" || rule.SourcePorts == "1-65535") &&
 			(len(rule.Sources) == 0 || allAddresses(rule.Sources)) {
 			same := slices.IndexFunc(previous, func(old SplitRule) bool {
@@ -337,7 +339,7 @@ func NormalizeSplitRules(rules []SplitRule, previous ...SplitRule) ([]SplitRule,
 				return matchSignature(old) == matchSignature(rule)
 			})
 			if same < 0 {
-				return nil, fmt.Errorf("第 %d 条分流，全部目标须实际限制网络、端口、识别协议或来源，其他流量请设置默认去向", i+1)
+				return nil, fmt.Errorf("第 %d 条分流，全部目标须指定入口，或实际限制网络、端口、识别协议或来源，其他流量请设置默认去向", i+1)
 			}
 			previous = slices.Delete(slices.Clone(previous), same, same+1)
 		}

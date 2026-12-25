@@ -66,12 +66,34 @@ func (r *Repository) ListRemoteNodes() ([]RemoteNodeRow, error) {
 	return result, nil
 }
 
-// UpdateNodeRemoteConfig sets the remote_config JSON for a given node.
-func (r *Repository) UpdateNodeRemoteConfig(nodeID int64, configJSON string) error {
+// UpdateRemoteNodeShare keeps what the other panel says about a shared server.
+func (r *Repository) UpdateRemoteNodeShare(nodeID int64, ports, configJSON string) error {
 	if r == nil || r.db == nil {
 		return errors.New("repository not initialized")
 	}
-	return r.db.Model(&model.Node{}).Where("id = ?", nodeID).Update("remote_config", configJSON).Error
+	return r.db.Model(&model.Node{}).Where("id = ?", nodeID).Updates(map[string]interface{}{"port": ports, "remote_config": configJSON}).Error
+}
+
+// MoveRemoteNode takes over a new address of the panel that shares a server.
+func (r *Repository) MoveRemoteNode(nodeID int64, remoteURL string) error {
+	if r == nil || r.db == nil {
+		return errors.New("repository not initialized")
+	}
+	return r.db.Transaction(func(tx *gorm.DB) error {
+		var node model.Node
+		if err := tx.Select("remote_url", "remote_token").Where("id = ?", nodeID).First(&node).Error; err != nil {
+			return err
+		}
+		if err := tx.Model(&model.FederationTunnelBinding{}).Where("node_id = ?", nodeID).Update("remote_url", remoteURL).Error; err != nil {
+			return err
+		}
+		if err := tx.Model(&model.FederationPendingRelease{}).
+			Where("remote_url = ? AND remote_token = ?", node.RemoteURL.String, node.RemoteToken.String).
+			Update("remote_url", remoteURL).Error; err != nil {
+			return err
+		}
+		return tx.Model(&model.Node{}).Where("id = ?", nodeID).Update("remote_url", remoteURL).Error
+	})
 }
 
 // ListActiveBindingsForNode returns active federation tunnel bindings for a node.
@@ -169,7 +191,8 @@ func (r *Repository) CreateFederationTunnel(name string, tunnelType int, protoco
 	return tunnel.ID, nil
 }
 
-// ListUsedPortsOnNode returns all ports in use on a given node from chain_tunnel and forward_port tables.
+// ListUsedPortsOnNode returns the ports of a server that tunnels, rules, nodes
+// and the lines of other panels use.
 func (r *Repository) ListUsedPortsOnNode(nodeID int64) ([]int, error) {
 	if r == nil || r.db == nil {
 		return nil, errors.New("repository not initialized")
@@ -207,6 +230,16 @@ func (r *Repository) ListUsedPortsOnNode(nodeID int64) ([]int, error) {
 		return nil, err
 	}
 	for _, p := range inboundPorts {
+		used[p] = struct{}{}
+	}
+
+	var sharedPorts []int
+	if err := r.db.Model(&model.PeerShareRuntime{}).
+		Where("node_id = ? AND status = 1 AND port > 0", nodeID).
+		Pluck("port", &sharedPorts).Error; err != nil {
+		return nil, err
+	}
+	for _, p := range sharedPorts {
 		used[p] = struct{}{}
 	}
 

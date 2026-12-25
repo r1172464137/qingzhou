@@ -2,20 +2,27 @@ package auth
 
 import (
 	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"strconv"
+	"strings"
 	"time"
 )
 
 const (
 	algorithm  = "HmacSHA256"
 	expireTime = 7 * 24 * time.Hour
+	// maxTokenLength is several times what the longest user name needs.
+	maxTokenLength = 4 << 10
 )
 
 type Claims struct {
+	// ID tells the sign-ins of an account apart. Tokens of older panels have
+	// none.
+	ID     string `json:"jti,omitempty"`
 	Sub    string `json:"sub"`
 	Iat    int64  `json:"iat"`
 	IatMs  int64  `json:"iat_ms"`
@@ -23,6 +30,15 @@ type Claims struct {
 	User   string `json:"user"`
 	Name   string `json:"name"`
 	RoleID int    `json:"role_id"`
+}
+
+// SessionID names the sign-in a token belongs to. Without an ID that is the
+// account and the millisecond the token was made in.
+func (c Claims) SessionID() string {
+	if c.ID != "" {
+		return c.ID
+	}
+	return c.Sub + "-" + strconv.FormatInt(c.IatMs, 10)
 }
 
 type tokenHeader struct {
@@ -37,6 +53,7 @@ func GenerateToken(userID int64, username string, roleID int, secret string) (st
 func GenerateTokenAt(userID int64, username string, roleID int, secret string, now time.Time) (string, error) {
 	header := tokenHeader{Alg: algorithm, Typ: "JWT"}
 	claims := Claims{
+		ID:     rand.Text(),
 		Sub:    strconv.FormatInt(userID, 10),
 		Iat:    now.Unix(),
 		IatMs:  now.UnixMilli(),
@@ -68,7 +85,10 @@ func ValidateToken(token, secret string) (Claims, bool) {
 }
 
 func ParseClaims(token, secret string) (Claims, error) {
-	parts := splitToken(token)
+	if len(token) > maxTokenLength {
+		return Claims{}, errors.New("invalid token")
+	}
+	parts := strings.Split(token, ".")
 	if len(parts) != 3 {
 		return Claims{}, errors.New("invalid token")
 	}
@@ -94,21 +114,6 @@ func ParseClaims(token, secret string) (Claims, error) {
 	}
 
 	return claims, nil
-}
-
-func splitToken(token string) []string {
-	parts := make([]string, 0, 3)
-	current := ""
-	for i := 0; i < len(token); i++ {
-		if token[i] == '.' {
-			parts = append(parts, current)
-			current = ""
-			continue
-		}
-		current += string(token[i])
-	}
-	parts = append(parts, current)
-	return parts
 }
 
 func encodeJSON(v interface{}) (string, error) {

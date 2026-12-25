@@ -7,7 +7,7 @@ React dashboard for QINGZHOU. rolldown-vite + TypeScript + Tailwind v4 + shadcn/
 | Dir/File | Role |
 |----------|------|
 | `src/App.tsx` | Routes + ProtectedRoute + H5 layout selection |
-| `src/main.tsx` | Entry: ReactDOM + BrowserRouter |
+| `src/main.tsx` | Entry: ReactDOM + data router (`createBrowserRouter`, hash routes in the demo); `App.tsx` keeps its own `<Routes>` |
 | `src/api/` | Axios wrapper, sends raw JWT in `Authorization` |
 | `src/pages/` | Route views (forward, node, tunnel, settings, ...) |
 | `src/shadcn-bridge/heroui/` | HeroUI-compatible facade — **import from here only** |

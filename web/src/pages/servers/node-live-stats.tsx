@@ -15,10 +15,19 @@ function bytes(v: number): string {
 const capacity = (used?: number, total?: number) =>
   total ? `${bytes(used ?? 0)} / ${bytes(total)}` : "";
 
+/** The columns of a wide row; their names above the list line up with them. */
+export const NODE_COLUMN = {
+  usage: "w-[12.25rem] shrink-0",
+  speed: "w-[4.5rem] shrink-0",
+  month: "w-16 shrink-0 text-right",
+  latency: "flex w-40 shrink-0 justify-end",
+  actions: "flex w-40 shrink-0 items-center justify-end gap-0.5",
+};
+
 /**
  * A node's live resources on its list row: CPU, memory and disk, speed
- * and this month's traffic. "row" sits at the end of a wide row, "footer"
- * under the name on narrow screens.
+ * and this month's traffic. "row" is the columns of a wide row, "footer"
+ * sits under the name on narrow screens.
  */
 export function NodeLiveStats({
   info,
@@ -74,19 +83,17 @@ export function NodeLiveStats({
       ))}
     </span>
   );
-  const speedLine = info && (up !== undefined || down !== undefined) && (
-    <span className="whitespace-nowrap font-mono text-default-500">
-      ↑ {rate(up)} · ↓ {rate(down)}
-    </span>
-  );
+  const hasSpeed = info && (up !== undefined || down !== undefined);
 
   if (variant === "footer") {
-    if (!usageLine && !speedLine && !month) return null;
-
     return (
-      <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs tabular-nums text-default-400 lg:hidden">
+      <>
         {usageLine}
-        {speedLine}
+        {hasSpeed && (
+          <span className="whitespace-nowrap font-mono text-default-500">
+            ↑ {rate(up)} · ↓ {rate(down)}
+          </span>
+        )}
         {month && (
           <span
             className="font-mono font-medium text-foreground"
@@ -95,20 +102,29 @@ export function NodeLiveStats({
             本月 {total}
           </span>
         )}
-      </div>
+      </>
     );
   }
 
   return (
-    <div className="hidden items-center gap-5 text-xs tabular-nums text-default-400 lg:flex">
-      {usageLine}
-      {speedLine}
-      <span
-        className="w-20 text-right font-mono text-[13px] font-semibold text-foreground"
+    <>
+      <div className={NODE_COLUMN.usage}>{usageLine}</div>
+      <div
+        className={`${NODE_COLUMN.speed} whitespace-nowrap font-mono text-default-500`}
+      >
+        {hasSpeed && (
+          <>
+            <div>↑ {rate(up)}</div>
+            <div>↓ {rate(down)}</div>
+          </>
+        )}
+      </div>
+      <div
+        className={`${NODE_COLUMN.month} font-mono text-[13px] font-semibold text-foreground`}
         title={`${split} ${monthHint}`}
       >
         {month ? total : "—"}
-      </span>
-    </div>
+      </div>
+    </>
   );
 }

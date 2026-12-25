@@ -3,16 +3,17 @@ package nftables
 import (
 	"context"
 	"errors"
+	"net/netip"
 	"strings"
 	"testing"
 )
 
 type fakeRunner struct {
-	scripts     []string
-	err         error
-	testErr     error
-	listJSON    []byte
-	listJSONErr error
+	scripts   []string
+	err       error
+	testErr   error
+	table     []byte
+	addresses []netip.Addr
 }
 
 func (f *fakeRunner) ApplyScript(ctx context.Context, cfg SSHConfig, script string) error {
@@ -20,12 +21,24 @@ func (f *fakeRunner) ApplyScript(ctx context.Context, cfg SSHConfig, script stri
 	return f.err
 }
 
+func (f *fakeRunner) Clear(ctx context.Context, cfg SSHConfig) error {
+	return f.err
+}
+
 func (f *fakeRunner) Test(ctx context.Context, cfg SSHConfig) error {
 	return f.testErr
 }
 
-func (f *fakeRunner) ListTableJSON(ctx context.Context, cfg SSHConfig) ([]byte, error) {
-	return f.listJSON, f.listJSONErr
+func (f *fakeRunner) ListTable(ctx context.Context, cfg SSHConfig) ([]byte, error) {
+	return f.table, nil
+}
+
+func (f *fakeRunner) Addresses(ctx context.Context, cfg SSHConfig) ([]netip.Addr, error) {
+	return f.addresses, nil
+}
+
+func (f *fakeRunner) Connect(ctx context.Context, cfg SSHConfig, host string, port int) (float64, error) {
+	return 0, nil
 }
 
 func TestManagerReconcileAppliesRenderedScript(t *testing.T) {
@@ -61,21 +74,6 @@ func TestManagerReconcileReturnsRunnerError(t *testing.T) {
 	}
 }
 
-func TestManagerClearAppliesEmptyTable(t *testing.T) {
-	runner := &fakeRunner{}
-	manager := NewManager(runner)
-
-	if err := manager.Clear(context.Background(), SSHConfig{Host: "203.0.113.10", Port: 22, Username: "root"}); err != nil {
-		t.Fatalf("Clear: %v", err)
-	}
-	if len(runner.scripts) != 1 {
-		t.Fatalf("expected 1 script, got %d", len(runner.scripts))
-	}
-	if strings.Contains(runner.scripts[0], "masquerade comment") {
-		t.Fatalf("empty table should not include masquerade:\n%s", runner.scripts[0])
-	}
-}
-
 func TestManagerTestPassesThroughRunnerError(t *testing.T) {
 	runner := &fakeRunner{testErr: errors.New("probe failed")}
 	manager := NewManager(runner)
@@ -86,20 +84,8 @@ func TestManagerTestPassesThroughRunnerError(t *testing.T) {
 	}
 }
 
-func TestManagerCollectCountersParsesRunnerTableJSON(t *testing.T) {
-	runner := &fakeRunner{listJSON: []byte(`{
-		"nftables": [
-			{"rule": {
-				"family": "inet",
-				"table": "qingzhou",
-				"chain": "forward",
-				"comment": "qingzhou forward:77 to-target tcp",
-				"expr": [
-					{"counter": {"packets": 3, "bytes": 2048}}
-				]
-			}}
-		]
-	}`)}
+func TestManagerCollectCountersParsesRunnerTable(t *testing.T) {
+	runner := &fakeRunner{table: []byte(`counter packets 3 bytes 2048 comment "qingzhou forward:77 to-target tcp"`)}
 	manager := NewManager(runner)
 
 	samples, err := manager.CollectCounters(context.Background(), SSHConfig{Host: "203.0.113.10", Port: 22, Username: "root"})
@@ -118,6 +104,66 @@ func TestManagerCollectCountersParsesRunnerTableJSON(t *testing.T) {
 	}
 	if samples[0] != want {
 		t.Fatalf("expected %+v, got %+v", want, samples[0])
+	}
+}
+
+// The blocked ports change in the same batch as the rules: a paused rule must
+// not forward for a moment after a restart, and a deleted one leaves no block.
+func TestManagerReconcileBlocksPausedRulesOnly(t *testing.T) {
+	runner := &fakeRunner{}
+	rule := func(id int64, paused bool) Rule {
+		return Rule{ForwardID: id, Paused: paused, InPort: 30000 + int(id), TargetHost: "198.51.100.20", TargetPort: 80}
+	}
+	for want, rules := range map[string][]Rule{
+		"}\nflush set inet qingzhou_quota blocked_ports\nadd element inet qingzhou_quota blocked_ports { 30001, 30003 }\n": {rule(3, true), rule(2, false), rule(1, true)},
+		"}\nflush set inet qingzhou_quota blocked_ports\n":                                                                 {rule(2, false)},
+	} {
+		result, err := NewManager(runner).Reconcile(context.Background(), SSHConfig{}, NodePlan{Rules: rules})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.HasSuffix(result.Script, want) || runner.scripts[len(runner.scripts)-1] != result.Script {
+			t.Errorf("missing %q in\n%s", want, result.Script)
+		}
+	}
+}
+
+// A rule answers on the address chosen for it only when the server has it: the
+// public one of a cloud server would match no packet at all. Rules from before
+// that was checked go on, on all addresses.
+func TestManagerReconcileBindsToAddressesOfTheServer(t *testing.T) {
+	runner := &fakeRunner{addresses: []netip.Addr{netip.MustParseAddr("192.0.2.5"), netip.MustParseAddr("2001:db8::5")}}
+	manager := NewManager(runner)
+	rule := func(id int64, bind, target string) Rule {
+		return Rule{ForwardID: id, InPort: 30000 + int(id), BindIP: bind, TargetHost: target, TargetPort: 80, Protocols: []string{"tcp"}}
+	}
+	plan := NodePlan{Rules: []Rule{
+		rule(1, "192.0.2.5", "198.51.100.20"),
+		rule(2, "[2001:DB8::5]", "2001:db8:1::20"),
+		rule(3, "0.0.0.0", "198.51.100.20"),
+		rule(4, "203.0.113.9", "198.51.100.20"),
+		rule(5, "2001:db8::5", "198.51.100.20"),
+		rule(6, "entry.example.com", "198.51.100.20"),
+	}}
+
+	for saved, reason := range map[int64]string{1: "", 2: "", 3: "", 4: "网卡上没有监听 IP 203.0.113.9", 5: "都是 IPv6", 6: "没有监听 IP entry.example.com"} {
+		plan.Saved = saved
+		if _, err := manager.Reconcile(context.Background(), SSHConfig{}, plan); (err != nil) != (reason != "") || err != nil && !strings.Contains(err.Error(), reason) {
+			t.Errorf("rule %d saved: %v, want %q", saved, err, reason)
+		}
+	}
+	script := runner.scripts[len(runner.scripts)-1]
+	for _, want := range []string{
+		"    ip daddr 192.0.2.5 tcp dport 30001 counter",
+		"    ip6 daddr 2001:db8::5 tcp dport 30002 counter",
+		"\n    tcp dport 30003 counter",
+		"\n    tcp dport 30004 counter",
+		"\n    tcp dport 30005 counter",
+		"\n    tcp dport 30006 counter",
+	} {
+		if !strings.Contains(script, want) {
+			t.Errorf("missing %q in\n%s", want, script)
+		}
 	}
 }
 
@@ -158,31 +204,5 @@ func TestManagerMethodsRequireInitializedRunner(t *testing.T) {
 
 	if _, err := manager.CollectCounters(context.Background(), cfg); err == nil || err.Error() != expected.Error() {
 		t.Fatalf("expected not initialized error from CollectCounters, got %v", err)
-	}
-}
-
-type blockCleanupRunner struct {
-	fakeRunner
-	cleared  bool
-	clearErr error
-}
-
-func (r *blockCleanupRunner) ClearBlocks(context.Context, SSHConfig) error {
-	r.cleared = true
-	return r.clearErr
-}
-
-func TestManagerClearRemovesQuotaFiltersAndReportsFailure(t *testing.T) {
-	runner := &blockCleanupRunner{clearErr: errors.New("filter cleanup failed")}
-	manager := NewManager(runner)
-	if err := manager.Clear(context.Background(), SSHConfig{}); !errors.Is(err, runner.clearErr) {
-		t.Fatalf("lost cleanup failure: %v", err)
-	}
-	if !runner.cleared || len(runner.scripts) != 1 {
-		t.Fatal("missing NAT or quota cleanup")
-	}
-	runner.clearErr = nil
-	if err := manager.Clear(context.Background(), SSHConfig{}); err != nil {
-		t.Fatal(err)
 	}
 }

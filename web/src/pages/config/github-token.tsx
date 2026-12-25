@@ -8,9 +8,15 @@ import { Field } from "@/pages/config/section";
 import { Button } from "@/shadcn-bridge/heroui/button";
 import { Input } from "@/shadcn-bridge/heroui/input";
 
-export function GithubToken() {
+/** The token being typed is kept by the page, which asks before it is lost. */
+export function GithubToken({
+  token,
+  onChange,
+}: {
+  token: string;
+  onChange: (token: string) => void;
+}) {
   const [status, setStatus] = useState<GithubTokenStatus | null>(null);
-  const [token, setToken] = useState("");
   const [saving, setSaving] = useState(false);
 
   const load = async () => {
@@ -41,7 +47,7 @@ export function GithubToken() {
         return;
       }
       toast.success(clear ? "已清除令牌" : "令牌已保存");
-      setToken("");
+      onChange("");
       await load();
     } finally {
       setSaving(false);
@@ -73,7 +79,7 @@ export function GithubToken() {
           type="password"
           value={token}
           variant="bordered"
-          onChange={(e) => setToken(e.target.value)}
+          onChange={(e) => onChange(e.target.value)}
         />
         <Button
           color="primary"
@@ -81,7 +87,7 @@ export function GithubToken() {
           size="sm"
           onPress={() => void save(false)}
         >
-          保存
+          保存令牌
         </Button>
         {status?.set && (
           <Button

@@ -63,8 +63,9 @@ type TunnelQuality = model.TunnelQuality
 // ─── Repository ──────────────────────────────────────────────────────
 
 type Repository struct {
-	db     *gorm.DB
-	dbPath string
+	db      *gorm.DB
+	readers *sql.DB // see sqlitePool; nil with PostgreSQL
+	dbPath  string
 }
 
 type FlowUploadCounterDelta struct {
@@ -89,23 +90,10 @@ func Open(path string) (*Repository, error) {
 		return nil, err
 	}
 
-	dsn := "file:" + path +
-		"?_pragma=busy_timeout(5000)" +
-		"&_pragma=journal_mode(WAL)" +
-		"&_pragma=synchronous(NORMAL)"
-
-	db, err := gorm.Open(gsqlite.Open(dsn), &gorm.Config{
-		Logger: logger.Default.LogMode(logger.Silent),
-	})
+	db, sqlDB, err := openSQLite(path)
 	if err != nil {
 		return nil, err
 	}
-
-	sqlDB, err := db.DB()
-	if err != nil {
-		return nil, err
-	}
-	sqlDB.SetMaxOpenConns(1)
 
 	if err := prepareSQLiteLegacyColumns(db); err != nil {
 		_ = sqlDB.Close()
@@ -128,7 +116,41 @@ func Open(path string) (*Repository, error) {
 		return nil, fmt.Errorf("migrate subscriptions: %w", err)
 	}
 
-	return &Repository{db: db, dbPath: path}, nil
+	r := &Repository{db: db, dbPath: path}
+	if path != ":memory:" {
+		if _, r.readers, err = openSQLite(path, "query_only(1)"); err != nil {
+			_ = sqlDB.Close()
+			return nil, err
+		}
+		r.readers.SetMaxOpenConns(sqliteReaders)
+		r.readers.SetMaxIdleConns(sqliteReaders)
+		pool := &sqlitePool{DB: sqlDB, readers: r.readers}
+		db.ConnPool, db.Statement.ConnPool = pool, pool
+	}
+	return r, nil
+}
+
+func openSQLite(path string, pragmas ...string) (*gorm.DB, *sql.DB, error) {
+	dsn := "file:" + path +
+		"?_pragma=busy_timeout(5000)" +
+		"&_pragma=journal_mode(WAL)" +
+		"&_pragma=synchronous(NORMAL)"
+	for _, p := range pragmas {
+		dsn += "&_pragma=" + p
+	}
+
+	db, err := gorm.Open(gsqlite.Open(dsn), &gorm.Config{
+		Logger: logger.Default.LogMode(logger.Silent),
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+	sqlDB, err := db.DB()
+	if err != nil {
+		return nil, nil, err
+	}
+	sqlDB.SetMaxOpenConns(1)
+	return db, sqlDB, nil
 }
 
 func OpenPostgres(dsn string) (*Repository, error) {
@@ -192,6 +214,9 @@ func (r *Repository) Close() error {
 	if r == nil || r.db == nil {
 		return nil
 	}
+	if r.readers != nil {
+		_ = r.readers.Close()
+	}
 	sqlDB, err := r.db.DB()
 	if err != nil {
 		return err
@@ -210,6 +235,7 @@ func autoMigrateAll(db *gorm.DB) error {
 		&model.User{},
 		&model.Passkey{},
 		&model.UserGithub{},
+		&model.EndedSession{},
 		&model.UserQuota{},
 		&model.Forward{},
 		&model.ForwardPort{},
@@ -235,6 +261,7 @@ func autoMigrateAll(db *gorm.DB) error {
 		&model.PeerShare{},
 		&model.PeerShareRuntime{},
 		&model.PeerShareResource{},
+		&model.PeerShareTraffic{},
 		&model.FederationTunnelBinding{},
 		&model.FederationPendingRelease{},
 		&model.Announcement{},
@@ -298,8 +325,10 @@ func autoMigrateAll(db *gorm.DB) error {
 }
 
 func seedData(db *gorm.DB) {
+	// Only a panel without any administrator gets the default one: everybody
+	// knows its password.
 	var adminCount int64
-	if err := db.Model(&model.User{}).Where("id = ?", 1).Count(&adminCount).Error; err == nil && adminCount == 0 {
+	if err := db.Model(&model.User{}).Where("role_id = 0").Count(&adminCount).Error; err == nil && adminCount == 0 {
 		adminPwd, err := security.HashPassword("admin_user")
 		if err != nil {
 			log.Printf("seed admin password hash failed: %v", err)

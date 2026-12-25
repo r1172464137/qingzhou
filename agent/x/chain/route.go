@@ -24,7 +24,23 @@ var (
 
 var (
 	DefaultRoute chain.Route = &defaultRoute{}
+	// NoRoute is the way through a chain that has none: it is not there at
+	// the moment, or no server of a hop can be used. Going straight out
+	// instead would show the wrong address and leave out the encryption.
+	NoRoute chain.Route = noRoute{}
 )
+
+type noRoute struct{}
+
+func (noRoute) Dial(context.Context, string, string, ...chain.DialOption) (net.Conn, error) {
+	return nil, ErrEmptyRoute
+}
+
+func (noRoute) Bind(context.Context, string, string, ...chain.BindOption) (net.Listener, error) {
+	return nil, ErrEmptyRoute
+}
+
+func (noRoute) Nodes() []*chain.Node { return nil }
 
 // defaultRoute is a Route without nodes.
 type defaultRoute struct{}

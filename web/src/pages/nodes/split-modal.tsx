@@ -21,12 +21,14 @@ import {
 /** 出站: where an inbound's traffic leaves — IP version, default exit and 分流 rules. */
 export function SplitModal({
   item,
+  kernelVersion,
   inbounds,
   categories,
   onClose,
   onSaved,
 }: {
   item: InboundApiItem | null;
+  kernelVersion?: string;
   inbounds: InboundApiItem[];
   categories: SplitCategory[];
   onClose: () => void;
@@ -37,6 +39,7 @@ export function SplitModal({
       classNames={{
         base: "!w-[calc(100%-32px)] !mx-auto sm:!w-full overflow-hidden",
       }}
+      isDismissable={false}
       isOpen={Boolean(item)}
       placement="center"
       scrollBehavior="inside"
@@ -50,6 +53,7 @@ export function SplitModal({
             categories={categories}
             inbounds={inbounds}
             item={item}
+            kernelVersion={kernelVersion}
             onClose={onClose}
             onSaved={onSaved}
           />
@@ -61,12 +65,14 @@ export function SplitModal({
 
 function SplitForm({
   item,
+  kernelVersion,
   inbounds,
   categories,
   onClose,
   onSaved,
 }: {
   item: InboundApiItem;
+  kernelVersion?: string;
   inbounds: InboundApiItem[];
   categories: SplitCategory[];
   onClose: () => void;
@@ -78,6 +84,8 @@ function SplitForm({
   const [rules, setRules] = useState<SplitRule[]>(item.splitRules ?? []);
   const [sorting, setSorting] = useState(false);
   const [saving, setSaving] = useState(false);
+  /** Why the panel or the server did not take the last save. */
+  const [refused, setRefused] = useState("");
   const [outboundIpStrategy, setOutboundIpStrategy] = useState(
     item.outboundIpStrategy || "auto",
   );
@@ -94,6 +102,7 @@ function SplitForm({
       return;
     }
     setSaving(true);
+    setRefused("");
     try {
       const res = await updateInboundSplit({
         id: item.id,
@@ -111,7 +120,7 @@ function SplitForm({
 
           return;
         }
-        toast.error(res.msg || "保存失败");
+        setRefused(res.msg || "保存失败");
 
         return;
       }
@@ -139,6 +148,7 @@ function SplitForm({
         <fieldset className="space-y-4" disabled={sorting || saving}>
           <OutboundIPSelect
             kernelType={item.kernelType}
+            kernelVersion={kernelVersion}
             value={outboundIpStrategy}
             onChange={setOutboundIpStrategy}
           />
@@ -179,7 +189,7 @@ function SplitForm({
           onPick={(key) => setOutboundId(key === "direct" ? "" : key)}
         />
       </ModalBody>
-      <ModalFooter>
+      <ModalFooter error={refused}>
         <Button variant="light" onPress={onClose}>
           取消
         </Button>

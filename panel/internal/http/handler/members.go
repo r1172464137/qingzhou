@@ -4,7 +4,6 @@ import (
 	"net/http"
 	"slices"
 	"strings"
-	"unicode/utf8"
 
 	"go-backend/internal/auth"
 	"go-backend/internal/http/response"
@@ -45,8 +44,8 @@ func (h *Handler) memberCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req.Username = strings.TrimSpace(req.Username)
-	if n := utf8.RuneCountInString(req.Username); n < 3 || n > 20 {
-		response.WriteJSON(w, response.ErrDefault("用户名长度应为 3–20 个字符"))
+	if err := validateUsername(req.Username); err != nil {
+		response.WriteJSON(w, response.ErrDefault(err.Error()))
 		return
 	}
 	if req.RoleID != auth.RoleMember && req.RoleID != 0 {
@@ -61,6 +60,7 @@ func (h *Handler) memberCreate(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) memberUpdate(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		ID              int64             `json:"id"`
+		Username        *string           `json:"username"`
 		Enabled         *bool             `json:"enabled"`
 		Password        *string           `json:"password"`
 		Original        *repo.MemberState `json:"original"`
@@ -79,7 +79,38 @@ func (h *Handler) memberUpdate(w http.ResponseWriter, r *http.Request) {
 		response.WriteJSON(w, response.ErrDefault("不能在成员管理中修改自己的账号"))
 		return
 	}
-	h.saveMember(w, repo.Member{ID: req.ID, Enabled: *req.Enabled, SubscriptionIDs: req.SubscriptionIDs}, req.Password, req.Original)
+	member := repo.Member{ID: req.ID, Enabled: *req.Enabled, SubscriptionIDs: req.SubscriptionIDs}
+	if req.Username != nil {
+		member.Username = strings.TrimSpace(*req.Username)
+		if err := validateUsername(member.Username); err != nil {
+			response.WriteJSON(w, response.ErrDefault(err.Error()))
+			return
+		}
+	}
+	h.saveMember(w, member, req.Password, req.Original)
+}
+
+func (h *Handler) memberDelete(w http.ResponseWriter, r *http.Request) {
+	id := idFromBody(r, w)
+	if id <= 0 {
+		return
+	}
+	selfID, err := userIDFromRequest(r)
+	if err != nil {
+		response.WriteJSON(w, response.Err(401, "无效的token或token已过期"))
+		return
+	}
+	if id == selfID {
+		response.WriteJSON(w, response.ErrDefault("不能删除自己的账号"))
+		return
+	}
+	// Policies name their members: none may be saved with this one meanwhile.
+	defer h.beginRouteEdit()()
+	if err := h.repo.DeleteMember(id); err != nil {
+		response.WriteJSON(w, response.ErrDefault(err.Error()))
+		return
+	}
+	response.WriteJSON(w, response.OKEmpty())
 }
 
 func (h *Handler) saveMember(w http.ResponseWriter, member repo.Member, password *string, original *repo.MemberState) {

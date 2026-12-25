@@ -23,6 +23,8 @@ func main() {
 	api := &httputil.ReverseProxy{Rewrite: func(req *httputil.ProxyRequest) {
 		req.SetURL(target)
 		req.Out.Host = req.In.Host
+		// Behind a proxy only this header still has the client's address.
+		req.Out.Header["X-Forwarded-For"] = req.In.Header["X-Forwarded-For"]
 		req.SetXForwarded()
 		ip, _, _ := net.SplitHostPort(req.In.RemoteAddr)
 		req.Out.Header.Set("X-Real-IP", ip)

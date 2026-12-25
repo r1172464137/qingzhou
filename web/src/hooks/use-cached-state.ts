@@ -17,6 +17,18 @@ export function clearPageCache(): void {
   loaded.clear();
 }
 
+/**
+ * Fills a page before its first visit. The names are the ones the page gives
+ * useCachedState; a page that has loaded keeps its own data.
+ */
+export function seedPage(page: string, values: Record<string, unknown>): void {
+  if (loaded.has(page)) return;
+  for (const [name, value] of Object.entries(values)) {
+    store.set(`${page}/${name}`, value);
+  }
+  loaded.add(page);
+}
+
 /** Whether the page has loaded before, so its cached state can be shown. */
 export function pageCached(page: string): boolean {
   return loaded.has(page);

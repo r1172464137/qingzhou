@@ -13,7 +13,10 @@ const addMonths = (timestamp: number, months: number): number => {
   const date = new Date(timestamp);
   const next = new Date(date);
 
-  next.setMonth(next.getMonth() + months);
+  // As in the panel: in UTC, like the date of the form, and 31 January is
+  // followed by 28 February, not by 3 March.
+  next.setUTCMonth(next.getUTCMonth() + months);
+  if (next.getUTCDate() !== date.getUTCDate()) next.setUTCDate(0);
 
   return next.getTime();
 };
@@ -64,13 +67,13 @@ export const getNodeRenewalSnapshot = (
   const intervalMonths = cycleToMonths(normalizedCycle);
   let nextDueTime = anchorTime;
 
-  while (nextDueTime < Date.now()) {
-    const advanced = addMonths(nextDueTime, intervalMonths);
-
-    if (advanced === nextDueTime) {
-      break;
-    }
-    nextDueTime = advanced;
+  // Counted from the date itself, so that the 31st does not become the 28th.
+  for (
+    let months = intervalMonths;
+    nextDueTime < Date.now();
+    months += intervalMonths
+  ) {
+    nextDueTime = addMonths(anchorTime, months);
   }
 
   const diffDays = Math.ceil(
@@ -114,5 +117,5 @@ export const formatNodeRenewalTime = (timestamp?: number): string => {
     return "未设置";
   }
 
-  return new Date(timestamp).toLocaleString();
+  return new Date(timestamp).toLocaleDateString("zh-CN", { timeZone: "UTC" });
 };

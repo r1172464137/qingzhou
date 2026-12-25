@@ -2,6 +2,7 @@ import type { TunnelDiagnosisApiItem } from "@/api/types";
 
 import axios from "axios";
 
+import { apiFetch } from "@/api/gateway";
 import { IS_DEMO } from "@/demo";
 import { clearSession, getToken } from "@/utils/session";
 
@@ -96,7 +97,9 @@ const isStreamSupported = (): boolean => {
   );
 };
 
-const handleTokenExpired = () => {
+const handleTokenExpired = (token: string) => {
+  // A late answer to a sign-in that has ended must not end the next one.
+  if (token !== getToken()) return;
   clearSession();
   if (window.location.pathname !== "/") {
     window.location.href = "/";
@@ -169,20 +172,22 @@ const runDiagnosisStream = async ({
     ? combineAbortSignals([timeoutController.signal, signal])
     : timeoutController.signal;
 
+  const token = getToken() || "";
+
   try {
-    const response = await fetch(resolveApiPath(path), {
+    const response = await apiFetch(resolveApiPath(path), {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
         Accept: "application/x-ndjson, application/json",
-        Authorization: getToken() || "",
+        Authorization: token,
       },
       body: JSON.stringify(body),
       signal: mergedSignal,
     });
 
     if (response.status === 401) {
-      handleTokenExpired();
+      handleTokenExpired(token);
 
       return {
         fallback: false,

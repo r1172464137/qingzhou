@@ -209,11 +209,13 @@ type nodeRoute struct {
 	// agent is the node's agent version when traced, so an upgraded agent
 	// (one that gained Traceroute, say) is traced again right away.
 	agent string
+	began time.Time
 }
 
 type nodeRouteStore struct {
 	mu      sync.RWMutex
 	results map[int64]nodeRoute
+	knownMu sync.Mutex // for the stored value routeKnownKey
 }
 
 func newNodeRouteStore() *nodeRouteStore {
@@ -227,10 +229,16 @@ func (s *nodeRouteStore) get(nodeID int64) (nodeRoute, bool) {
 	return r, ok
 }
 
-func (s *nodeRouteStore) set(nodeID int64, r nodeRoute) {
+// set keeps a result unless there is one of a later run, which knows about
+// changed points and routes. It reports whether it did.
+func (s *nodeRouteStore) set(nodeID int64, r nodeRoute) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.results[nodeID].began.After(r.began) {
+		return false
+	}
 	s.results[nodeID] = r
+	return true
 }
 
 // nodeTraceroute runs one Traceroute from a node; tests replace it.
@@ -353,7 +361,7 @@ func (h *Handler) traceNodeRoutes(ctx context.Context, ids []int64, force bool) 
 	}
 	todo := make(map[int64]job)
 	for _, n := range nodes {
-		if n.Status != 1 || (len(ids) > 0 && !want[n.ID]) {
+		if n.Status != 1 || (len(ids) > 0 && !want[n.ID]) || isNftablesForwardMode(n.ForwardMode) {
 			continue
 		}
 		targets := targetsForNode(pool, n.LatencyTargets)
@@ -382,7 +390,7 @@ func (h *Handler) traceNodeRoutes(ctx context.Context, ids []int64, force bool) 
 		go func(nodeID int64, targets []latencyTarget, agent, name string) {
 			defer wg.Done()
 			defer func() { <-sem }()
-			r := nodeRoute{Points: make([]routePoint, len(targets)), agent: agent}
+			r := nodeRoute{Points: make([]routePoint, len(targets)), agent: agent, began: now}
 			// One trace at a time per node keeps the agent's raw socket quiet.
 			for i, t := range targets {
 				data, err := nodeTraceroute(h, nodeID, t.Host, 0)
@@ -395,13 +403,12 @@ func (h *Handler) traceNodeRoutes(ctx context.Context, ids []int64, force bool) 
 				}
 			}
 			r.CheckedAt = time.Now().UnixMilli()
-			if prev, ok := h.nodeRoutes.get(nodeID); ok {
-				if changes := routeChanges(prev, r); len(changes) > 0 {
+			if h.nodeRoutes.set(nodeID, r) {
+				if changes := h.routeChanges(nodeID, r); len(changes) > 0 {
 					h.notifyForNode(nodeID, notifyEventRouteChange, "回程线路变化",
 						fmt.Sprintf("服务器：%s\n%s", name, strings.Join(changes, "\n")))
 				}
 			}
-			h.nodeRoutes.set(nodeID, r)
 			mu.Lock()
 			results[nodeID] = r
 			mu.Unlock()

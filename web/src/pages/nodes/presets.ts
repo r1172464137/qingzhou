@@ -65,11 +65,15 @@ export const KERNEL_STATUS: Record<
   error: { label: "异常", color: "danger" },
   // The server is offline: the last reported state may be out of date.
   offline: { label: "服务器离线", color: "default" },
+  // Only for a node: this one keeps its kernel from starting.
+  failed: { label: "没有启动", color: "danger" },
 };
 
 /** A kernel status for an inbound: "内核运行中", or "服务器离线". */
 export function kernelStatusText(status: string): string {
-  if (status === "offline") return KERNEL_STATUS.offline.label;
+  if (status === "offline" || status === "failed") {
+    return KERNEL_STATUS[status].label;
+  }
 
   return `内核${KERNEL_STATUS[status]?.label ?? "异常"}`;
 }
@@ -464,7 +468,12 @@ export function formFromItem(item: InboundApiItem): InboundForm {
     certMode: item.security.certMode || "self",
     certFile: item.security.certFile ?? "",
     keyFile: item.security.keyFile ?? "",
-    realityDest: item.security.realityDest ?? "",
+    // The panel fills in an empty target from the domain. It stays empty
+    // here, so that it follows when the domain is changed.
+    realityDest:
+      item.security.realityDest === `${item.security.sni}:443`
+        ? ""
+        : (item.security.realityDest ?? ""),
     realityPrivateKey: item.security.realityPrivateKey ?? "",
     realityShortIds: (item.security.realityShortIds ?? []).join(","),
     realityMinClientVer: item.security.realityMinClientVer ?? "",

@@ -8,14 +8,17 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -24,6 +27,7 @@ import (
 // exits immediately when the config contains "crash".
 const fakeKernel = `#!/bin/sh
 if [ "$1" = "version" ]; then echo "Xray 9.9.9 (fake)"; exit 0; fi
+if [ "$2" = "-test" ]; then exit 0; fi
 echo "starting with $3"
 if grep -q crash "$3"; then echo "config error"; exit 1; fi
 exec sleep 300
@@ -313,7 +317,7 @@ func TestParseChecksum(t *testing.T) {
 }
 
 func TestNftScriptOnlyCounts(t *testing.T) {
-	script := nftScript(expandPorts([]Port{{InboundID: 2, Port: 80, Network: "tcp,udp"}, {InboundID: 1, Port: 443, Network: "tcp"}}), nil, nil, nil)
+	script := nftScript(expandPorts([]Port{{InboundID: 2, Port: 80, Network: "tcp,udp"}, {InboundID: 1, Port: 443, Network: "tcp"}}), nil, nil, nil, nil)
 	for _, bad := range []string{"drop", "reject", "policy drop"} {
 		if strings.Contains(script, bad) {
 			t.Fatalf("counting table must never filter: %s", script)
@@ -356,7 +360,7 @@ func TestNftScriptWhitelist(t *testing.T) {
 		{InboundID: 1, Port: 443, Network: "tcp", Allow: []string{"127.0.0.0/8", "::1/128", "198.51.100.7/32", "127.0.0.1/32"}},
 		{InboundID: 2, Port: 8388, Network: "tcp,udp"},
 	}
-	script := nftScript(expandPorts(ports), expandGuards(ports), expandHops(ports), nil)
+	script := nftScript(expandPorts(ports), expandGuards(ports), expandHops(ports), nil, nil)
 	for _, want := range []string{
 		"set allow4_1 {",
 		"elements = { 127.0.0.0/8, 127.0.0.1/32, 198.51.100.7/32 }",
@@ -541,7 +545,7 @@ func TestNftScriptPortHopping(t *testing.T) {
 		{InboundID: 3, Port: 443, Network: "udp", HopFrom: 20000, HopTo: 30000, Allow: []string{"127.0.0.0/8"}},
 		{InboundID: 4, Port: 8443, Network: "udp"},
 	}
-	script := nftScript(expandPorts(ports), expandGuards(ports), expandHops(ports), nil)
+	script := nftScript(expandPorts(ports), expandGuards(ports), expandHops(ports), nil, nil)
 	for _, want := range []string{
 		"type nat hook prerouting priority -100;",
 		"type nat hook output priority -100;",
@@ -554,7 +558,7 @@ func TestNftScriptPortHopping(t *testing.T) {
 	if strings.Count(script, "redirect") != 2 {
 		t.Fatalf("only the hopping inbound is redirected (once per hook):\n%s", script)
 	}
-	if strings.Contains(nftScript(expandPorts(ports[1:]), nil, expandHops(ports[1:]), nil), "hop_") {
+	if strings.Contains(nftScript(expandPorts(ports[1:]), nil, expandHops(ports[1:]), nil, nil), "hop_") {
 		t.Fatal("no hop chains without hop ranges")
 	}
 	if _, err := exec.LookPath("nft"); err == nil && os.Geteuid() == 0 {
@@ -577,11 +581,12 @@ func TestNftScriptUserMarks(t *testing.T) {
 	if len(users) != 2 || users[0] != 7 {
 		t.Fatalf("users: %v", users)
 	}
-	script := nftScript(expandPorts(ports), nil, nil, users)
+	script := nftScript(expandPorts(ports), nil, nil, users, nil)
 	for _, want := range []string{
 		"counter uup_7 {}", "counter udown_9 {}",
 		"meta mark 0x46560007 ct mark set meta mark counter name uup_7",
-		"ct mark 0x46560009 counter name udown_9",
+		"ct direction reply ct mark 0x46560009 counter name udown_9",
+		"ct direction original meta mark != 0x46560009 ct mark 0x46560009 counter name udown_9",
 	} {
 		if !strings.Contains(script, want) {
 			t.Fatalf("missing %q:\n%s", want, script)
@@ -599,14 +604,137 @@ func TestNftScriptUserMarks(t *testing.T) {
 	}
 }
 `
-	counters, us, err := parseCounters([]byte(raw))
-	if err != nil || len(counters) != 1 || len(us) != 2 || us[0] != (UserCounter{ID: 7, Dir: "up", Bytes: 10}) || us[1].Dir != "down" {
+	values, err := parseCounters([]byte(raw))
+	counters, us := sortCounters(values)
+	if err != nil || len(counters) != 1 || len(us) != 2 || us[0].Dir != "down" || us[1] != (UserCounter{ID: 7, Dir: "up", Bytes: 10}) {
 		t.Fatalf("parse: %v %v %v", counters, us, err)
 	}
 	req := ApplyRequest{UserMarks: []int64{70000}}
 	if err := req.validate(); err == nil {
 		t.Fatal("expected an error")
 	}
+}
+
+// Every change of a member or an entry rebuilds the table. Nobody's usage
+// since the last report may get lost on the way.
+func TestCountersGoOnInARebuiltTable(t *testing.T) {
+	rec := stubNft(t)
+	dir := t.TempDir()
+	ports := []Port{{InboundID: 1, Port: 443, Network: "tcp"}}
+	n := newNftCounters(dir)
+	if err := n.sync(ports, []int64{7, 9}); err != nil {
+		t.Fatal(err)
+	}
+	epoch := n.state.Epoch
+	list := func(values map[string]int64) {
+		var b strings.Builder
+		fmt.Fprintf(&b, "table inet %s {\n", nftTable)
+		for name, v := range values {
+			fmt.Fprintf(&b, "\tcounter %s {\n\t\tpackets 1 bytes %d\n\t}\n", name, v)
+		}
+		rec.listOut = b.String() + "}\n"
+	}
+	list(map[string]int64{"in_1_tcp": 5, "uup_7": 10, "udown_7": 20, "uup_9": 30, "udown_9": 40})
+
+	// Member 9 leaves.
+	if err := n.sync(ports, []int64{7}); err != nil {
+		t.Fatal(err)
+	}
+	script := rec.scripts[len(rec.scripts)-1]
+	for _, want := range []string{"counter in_1_tcp { packets 0 bytes 5 }", "counter uup_7 { packets 0 bytes 10 }", "counter udown_7 { packets 0 bytes 20 }", "counter out_1_tcp {}"} {
+		if !strings.Contains(script, want) {
+			t.Fatalf("missing %q:\n%s", want, script)
+		}
+	}
+	if strings.Contains(script, "_9") || n.state.Epoch != epoch {
+		t.Fatalf("member 9 is still counted, or the counters started over (%s, %s):\n%s", epoch, n.state.Epoch, script)
+	}
+	// The usage right before that is still reported, also after a restart of
+	// the agent.
+	list(map[string]int64{"in_1_tcp": 6, "uup_7": 11, "udown_7": 21})
+	n = newNftCounters(dir)
+	_, users, got, err := n.read()
+	if err != nil || got != epoch || !slices.Contains(users, UserCounter{ID: 9, Dir: "down", Bytes: 40}) || !slices.Contains(users, UserCounter{ID: 7, Dir: "up", Bytes: 11}) {
+		t.Fatal(users, got, err)
+	}
+	// Member 9 comes back and goes on from there.
+	if err := n.sync(ports, []int64{7, 9}); err != nil {
+		t.Fatal(err)
+	}
+	if script = rec.scripts[len(rec.scripts)-1]; !strings.Contains(script, "counter udown_9 { packets 0 bytes 40 }") || len(n.state.Retired) != 0 {
+		t.Fatalf("%v:\n%s", n.state.Retired, script)
+	}
+	// Without a reading the counters start over, and the panel gets to know.
+	rec.listOut = "table inet " + nftTable + " {\n\tcounter in_1_tcp {\n\t\tpackets 1 bytes x\n\t}\n}\n"
+	if err := n.sync(ports, []int64{7}); err != nil || n.state.Epoch == epoch {
+		t.Fatal("same epoch for counters that start from zero", err)
+	}
+}
+
+func TestUsageOutlivesTheTable(t *testing.T) {
+	rec := stubNft(t)
+	m := NewManager(t.TempDir())
+	m.instances["xray"] = &instance{logs: &logRing{}, req: ApplyRequest{Type: "xray", Ports: []Port{{InboundID: 1, Port: 443, Network: "tcp"}}, UserMarks: []int64{7}}}
+	if err := m.syncNft(); err != nil {
+		t.Fatal(err)
+	}
+	epoch := m.nft.state.Epoch
+	rec.listOut = "table inet " + nftTable + " {\n\tcounter udown_7 {\n\t\tpackets 1 bytes 70\n\t}\n}\n"
+
+	// The last entry is switched off. What was used right before is reported.
+	entry := m.instances["xray"].req
+	m.instances["xray"].req = ApplyRequest{Type: "xray"}
+	if err := m.syncNft(); err != nil {
+		t.Fatal(err)
+	}
+	st := m.Status("")
+	if !st.NftAvailable || st.Epoch != epoch || len(st.Users) != 1 || st.Users[0] != (UserCounter{ID: 7, Dir: "down", Bytes: 70}) {
+		t.Fatalf("%+v", st)
+	}
+	// It comes back, and the counters go on.
+	runner := nftRunner
+	nftRunner = func(ctx context.Context, stdin string, args ...string) ([]byte, error) {
+		if strings.Join(args, " ") == "list tables" {
+			return nil, nil
+		}
+		return runner(ctx, stdin, args...)
+	}
+	m.instances["xray"].req = entry
+	if err := m.syncNft(); err != nil {
+		t.Fatal(err)
+	}
+	if script := rec.scripts[len(rec.scripts)-1]; m.nft.state.Epoch != epoch || !strings.Contains(script, "counter udown_7 { packets 0 bytes 70 }") {
+		t.Fatalf("epoch %s -> %s\n%s", epoch, m.nft.state.Epoch, script)
+	}
+
+	// Somebody clears the firewall. The next look at it puts the table back.
+	gone := true
+	nftRunner = func(ctx context.Context, stdin string, args ...string) ([]byte, error) {
+		switch joined := strings.Join(args, " "); {
+		case joined == "-f -":
+			gone = false
+		case gone && joined == "list tables":
+			return nil, nil
+		case gone:
+			return nil, fmt.Errorf("nft: Error: No such file or directory")
+		}
+		return runner(ctx, stdin, args...)
+	}
+	rec.listOut = "table inet " + nftTable + " {\n\tcounter udown_7 {\n\t\tpackets 0 bytes 0\n\t}\n}\n"
+	if st = m.Status(""); !st.NftAvailable || st.NftError != "" || st.Epoch == epoch || len(st.Users) != 1 {
+		t.Fatalf("%+v", st)
+	}
+
+	// An nft that does not answer once is no reason to do anything.
+	scripts := len(rec.scripts)
+	m.instances["xray"].req.Enabled = true
+	m.instances["xray"].req.Ports[0].Allow = []string{"192.0.2.1/32"}
+	m.instances["xray"].procs = []*process{{}}
+	nftRunner = func(context.Context, string, ...string) ([]byte, error) { return nil, fmt.Errorf("nft: timeout") }
+	if st = m.Status(""); st.NftError == "" || len(rec.scripts) != scripts || len(m.instances["xray"].procs) != 1 {
+		t.Fatalf("%+v, %d new scripts, %d processes", st, len(rec.scripts)-scripts, len(m.instances["xray"].procs))
+	}
+	m.instances["xray"].procs = nil
 }
 
 func TestResolveGitHubThroughPanelMirror(t *testing.T) {
@@ -636,15 +764,64 @@ func TestRealmFixFileWithoutIPv6(t *testing.T) {
 	cfg := "[[endpoints]]\nlisten = \"[::]:31001\"\nremote = \"[2001:db8::1]:80\"\n"
 
 	ipv6Sockets = func() bool { return true }
-	if got := realmFixFile("config.toml", cfg); got != cfg {
+	if got := realmFixFile("", "config.toml", cfg); got != cfg {
 		t.Fatalf("changed with IPv6: %q", got)
 	}
 	ipv6Sockets = func() bool { return false }
 	want := "[[endpoints]]\nlisten = \"0.0.0.0:31001\"\nremote = \"[2001:db8::1]:80\"\n"
-	if got := realmFixFile("config.toml", cfg); got != want {
+	if got := realmFixFile("", "config.toml", cfg); got != want {
 		t.Fatalf("got %q", got)
 	}
-	if got := realmFixFile("other.txt", cfg); got != cfg {
+	if got := realmFixFile("", "other.txt", cfg); got != cfg {
 		t.Fatalf("other files must stay: %q", got)
+	}
+}
+
+// realm goes on without an entry it cannot open. The rule for it must not look
+// as if it worked, and after a restart it must not stop the others.
+func TestRealmSaysThatAPortIsTaken(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a shell script as fake kernel")
+	}
+	stubNft(t)
+	listen := tryListen
+	t.Cleanup(func() { tryListen = listen })
+	tryListen = func(network, address string) error {
+		if network == "udp" && address == "[::]:28050" {
+			return &net.OpError{Op: "listen", Err: os.NewSyscallError("bind", syscall.EADDRINUSE)}
+		}
+		return nil
+	}
+	srv, _ := serveKernel(t, zipWith(t, map[string]string{"realm": "#!/bin/sh\n[ \"$1\" = -v ] && { echo Realm 2.9.6; exit 0; }\nexec sleep 300\n"}))
+	base := t.TempDir()
+	m := NewManager(base)
+	defer m.Shutdown()
+	rules := func(ports ...int) ApplyRequest {
+		config, req := "[log]\n", applyRequest(srv, "", true)
+		req.Ports = nil
+		for _, p := range ports {
+			config += fmt.Sprintf("\n[[endpoints]]\nlisten = \"[::]:%d\"\nremote = \"192.0.2.1:80\"\n", p)
+			req.Ports = append(req.Ports, Port{InboundID: int64(p), Port: p, Network: "tcp,udp"})
+		}
+		req.Type, req.Hash, req.Download.BinName = "realm", hashString(config), "realm"
+		req.Files, req.Args = []File{{Name: "config.toml", Content: config}}, []string{"-c", "{RUN_DIR}/config.toml"}
+		return req
+	}
+	const taken = "端口 28050（UDP）已被"
+	if _, err := m.Apply(rules(28050)); err == nil || !strings.Contains(err.Error(), taken) {
+		t.Fatal(err)
+	}
+	good := rules(28000)
+	first, err := m.Apply(good)
+	if err != nil || !first.Running {
+		t.Fatal(first, err)
+	}
+	if st, err := m.Apply(rules(28000, 28050)); err == nil || !strings.Contains(err.Error(), taken) || st.Pid != first.Pid || st.ConfigHash != good.Hash {
+		t.Fatal(st, err)
+	}
+	again := NewManager(base)
+	defer again.Shutdown()
+	if st, err := again.apply(rules(28000, 28050), true); err != nil || !st.Running {
+		t.Fatal(st, err)
 	}
 }

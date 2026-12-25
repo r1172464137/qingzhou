@@ -2,6 +2,7 @@ package repo
 
 import (
 	"go-backend/internal/store/model"
+
 	"gorm.io/gorm/clause"
 )
 
@@ -27,6 +28,45 @@ func (r *Repository) NextCounterSnapshot(nodeID int64, source string) (int64, er
 		return tx.db.Model(row).Update("issued", sequence).Error
 	})
 	return sequence, err
+}
+
+// HasKernelReport: this panel has had the counters of the server's kernels.
+func (r *Repository) HasKernelReport(nodeID int64) (bool, error) {
+	var reports int64
+	err := r.db.Model(&model.CounterStream{}).Where("node_id = ? AND source = ? AND applied > 0", nodeID, "kernel").Count(&reports).Error
+	return reports > 0, err
+}
+
+// StartCounters runs before the first kernel report of a server is applied and
+// takes what its counters hold as the starting point: they have run on since
+// before the server belonged to this panel, for members and nodes of another
+// panel or of the server's previous entry here. Readings that came with a
+// backup stay, and the report continues them.
+func (r *Repository) StartCounters(nodeID int64, epoch string, users []SubscriptionCounterSample, inbounds []InboundCounterSample, now int64) error {
+	if known, err := r.HasKernelReport(nodeID); err != nil || known {
+		return err
+	}
+	subscriptions := make([]model.SubscriptionCounter, 0, len(users))
+	for _, s := range users {
+		subscriptions = append(subscriptions, model.SubscriptionCounter{
+			NodeID: nodeID, SubscriptionID: s.SubscriptionID, Direction: s.Direction, Epoch: epoch, Bytes: s.Bytes, UpdatedTime: now,
+		})
+	}
+	nodes := make([]model.NodeInboundCounter, 0, len(inbounds))
+	for _, s := range inbounds {
+		nodes = append(nodes, model.NodeInboundCounter{
+			InboundID: s.InboundID, Protocol: s.Protocol, Direction: s.Direction, Epoch: epoch, Bytes: s.Bytes, UpdatedTime: now,
+		})
+	}
+	if len(subscriptions) > 0 {
+		if err := r.db.Clauses(clause.OnConflict{DoNothing: true}).CreateInBatches(subscriptions, 100).Error; err != nil {
+			return err
+		}
+	}
+	if len(nodes) > 0 {
+		return r.db.Clauses(clause.OnConflict{DoNothing: true}).CreateInBatches(nodes, 100).Error
+	}
+	return nil
 }
 
 func (r *Repository) ApplyCounterSnapshot(nodeID int64, source string, sequence int64, epoch string, apply func(*Repository) error) (bool, error) {
@@ -56,7 +96,11 @@ func (r *Repository) ApplyCounterSnapshot(nodeID int64, source string, sequence 
 		if err := apply(tx); err != nil {
 			return err
 		}
-		if err := tx.db.Model(row).Updates(map[string]any{"applied": sequence, "epoch": epoch}).Error; err != nil {
+		fields := map[string]any{"applied": sequence}
+		if epoch != "" { // A report without counters has none.
+			fields["epoch"] = epoch
+		}
+		if err := tx.db.Model(row).Updates(fields).Error; err != nil {
 			return err
 		}
 		applied = true

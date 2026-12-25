@@ -3,6 +3,7 @@ package kernel
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -79,11 +80,7 @@ func (m *Manager) Check(req CheckRequest) error {
 		return fmt.Errorf("分类检查超时")
 	}
 	if err != nil {
-		detail := strings.TrimSpace(string(output))
-		if len(detail) > 1000 {
-			detail = detail[len(detail)-1000:]
-		}
-		return fmt.Errorf("%s 检查失败，%v %s", req.Type, err, detail)
+		return errors.New(objection(string(output)))
 	}
 	return nil
 }

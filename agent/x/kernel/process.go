@@ -4,7 +4,9 @@ import (
 	"bufio"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
@@ -19,6 +21,8 @@ const (
 	maxBackoff     = 60 * time.Second
 	stableAfter    = 60 * time.Second
 	startupProbeIn = 1500 * time.Millisecond
+	startupLimit   = 15 * time.Second
+	startupSettle  = 500 * time.Millisecond
 )
 
 // ansiEscape matches terminal colour sequences; shadow-tls and sing-box
@@ -60,6 +64,7 @@ type process struct {
 	dir    string
 	logs   *logRing
 	prefix string // prepended to output lines when a kernel runs several processes
+	socket string // left behind in dir by a killed process
 
 	mu        sync.Mutex
 	cmd       *exec.Cmd
@@ -125,6 +130,9 @@ func (p *process) supervise() {
 }
 
 func (p *process) runOnce() error {
+	if p.socket != "" {
+		_ = os.Remove(filepath.Join(p.dir, p.socket))
+	}
 	cmd := exec.Command(p.bin, p.args...)
 	cmd.Dir = p.dir
 	cmd.SysProcAttr = sysProcAttr()

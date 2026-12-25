@@ -44,19 +44,29 @@ func TestLatencyAlertTracker(t *testing.T) {
 }
 
 func TestRouteChanges(t *testing.T) {
-	prev := nodeRoute{Points: []routePoint{
-		{Name: "电信", Route: "电信 CN2 GIA"},
-		{Name: "联通", Route: "未识别"},
-		{Name: "移动", Route: "移动 CMI"},
-	}}
-	next := nodeRoute{Points: []routePoint{
-		{Name: "电信", Route: "电信 163"},
-		{Name: "联通", Route: "联通 4837"},
-		{Name: "移动", Error: "检测失败"},
-	}}
-	got := routeChanges(prev, next)
-	if len(got) != 1 || got[0] != "电信：电信 CN2 GIA → 电信 163" {
-		t.Fatalf("changes = %v", got)
+	h, r := setupLatencyHandler(t, `[
+		{"name":"电信","host":"ct.example.com","port":80,"enabled":true},
+		{"name":"联通","host":"cu.example.com","port":80,"enabled":true},
+		{"name":"移动","host":"cm.example.com","port":80,"enabled":true}]`)
+	point := func(name, host, route string) routePoint { return routePoint{Name: name, host: host, Route: route} }
+	see := func(nodeID int64, points ...routePoint) string {
+		t.Helper()
+		return strings.Join(h.routeChanges(nodeID, nodeRoute{Points: points}), "; ")
+	}
+	if got := see(1, point("电信", "ct.example.com", "电信 CN2 GIA"), point("联通", "cu.example.com", "未识别"), point("移动", "cm.example.com", "移动 CMI")); got != "" {
+		t.Fatal("nothing to compare with yet:", got)
+	}
+	failed := routePoint{Name: "移动", host: "cm.example.com", Error: "检测失败"}
+	if got := see(1, point("电信", "ct.example.com", "电信 163"), point("联通", "cu.example.com", "联通 4837"), failed); got != "电信：电信 CN2 GIA → 电信 163" {
+		t.Fatal(got)
+	}
+	if got := see(2, point("电信", "ct.example.com", "电信 CN2 GT")); got != "" {
+		t.Fatal("another server:", got)
+	}
+	// The panel restarts, and the points were left out or failed meanwhile.
+	h = New(r, "unit-test-secret")
+	if got := see(1, point("移动新名", "cm.example.com", "移动 CMIN2"), point("电信", "ct.example.com", "电信 163")); got != "移动新名：移动 CMI → 移动 CMIN2" {
+		t.Fatal(got)
 	}
 }
 
@@ -123,5 +133,19 @@ func TestLatencyRoundsRecordAndAlert(t *testing.T) {
 	}
 	if len(res.Data.Points) != 1 || res.Data.Points[0].LossPct != 50 || res.Data.Points[0].AvgMs != 30 {
 		t.Fatalf("history = %s", w.Body.String())
+	}
+}
+
+// A line that loses packets shows it, but only connections that fail are a
+// reason to wake somebody.
+func TestRepeatedPacketsAreLossButNoAlarm(t *testing.T) {
+	point := func(failed, repeated float64) latencyPoint {
+		return latencyPointFrom(latencyTarget{Name: "电信"}, map[string]interface{}{"success": true, "averageTime": 180.0, "packetLoss": failed, "repeated": repeated}, nil)
+	}
+	if p := point(0, 50); p.LossPct != 50 || latencyPointBad(p, 20, 0) {
+		t.Fatalf("%+v", p)
+	}
+	if p := point(25, 50); p.LossPct != 75 || !latencyPointBad(p, 20, 0) {
+		t.Fatalf("%+v", p)
 	}
 }

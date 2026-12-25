@@ -49,7 +49,8 @@ export default function IndexPage() {
   const methods = useLoginMethods();
   const statusPageEnabled = useBrandValue("status_page_enabled");
   const available = methods === "unavailable" ? null : methods;
-  const passwordAllowed = available?.password;
+  // The form does not wait for the answer; most panels allow passwords.
+  const passwordAllowed = available?.password !== false;
   const passkeyEnabled =
     available?.passkey &&
     window.isSecureContext &&
@@ -155,9 +156,9 @@ export default function IndexPage() {
 
       if (response.code !== 0) {
         toast.error(response.msg || "登录失败");
-        if (showCaptcha) {
-          setForm((prev) => ({ ...prev, captchaId: "" }));
-        }
+        // A captcha is good for one try. The next one asks for another.
+        setShowCaptcha(false);
+        setForm((prev) => ({ ...prev, captchaId: "" }));
 
         return;
       }
@@ -192,18 +193,22 @@ export default function IndexPage() {
     setLoading(true);
 
     try {
-      // 先检查是否需要验证码
-      const checkResponse = await checkCaptcha();
+      // 是否需要验证码随登录方式一起返回，还没有拿到时才单独查询
+      let captchaNeeded = available?.captcha;
 
-      if (checkResponse.code !== 0) {
-        toast.error("检查验证码状态失败，请重试" + checkResponse.msg);
-        setLoading(false);
+      if (captchaNeeded === undefined) {
+        const checkResponse = await checkCaptcha();
 
-        return;
+        if (checkResponse.code !== 0) {
+          toast.error("检查验证码状态失败，请重试" + checkResponse.msg);
+          setLoading(false);
+
+          return;
+        }
+        captchaNeeded = checkResponse.data !== 0;
       }
 
-      // 根据返回值决定是否显示验证码
-      if (checkResponse.data === 0) {
+      if (!captchaNeeded) {
         await performLogin();
       } else {
         const configResp = await getPublicConfigByName("cloudflare_site_key");
@@ -354,6 +359,7 @@ export default function IndexPage() {
               {passwordAllowed && (
                 <>
                   <Input
+                    autoComplete="username"
                     classNames={{
                       inputWrapper:
                         "bg-background border border-input h-10 rounded-[9px] focus-within:border-primary",
@@ -363,6 +369,7 @@ export default function IndexPage() {
                     isDisabled={loading}
                     isInvalid={!!errors.username}
                     label="用户名"
+                    name="username"
                     placeholder="请输入用户名"
                     value={form.username}
                     variant="bordered"
@@ -373,6 +380,7 @@ export default function IndexPage() {
                   />
 
                   <Input
+                    autoComplete="current-password"
                     classNames={{
                       inputWrapper:
                         "bg-background border border-input h-10 rounded-[9px] focus-within:border-primary",
@@ -382,6 +390,7 @@ export default function IndexPage() {
                     isDisabled={loading}
                     isInvalid={!!errors.password}
                     label="密码"
+                    name="password"
                     placeholder="请输入密码"
                     type="password"
                     value={form.password}

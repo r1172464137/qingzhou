@@ -1,6 +1,7 @@
 package kernel
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -100,7 +101,7 @@ func TestChainXraySelfBuiltTargets(t *testing.T) {
 		t.Fatalf("user chain outbound mark: %v", userOb)
 	}
 	r := outboundByTag(cfg, "via-2")
-	user := r["settings"].(map[string]interface{})["vnext"].([]interface{})[0].(map[string]interface{})["users"].([]interface{})[0].(map[string]interface{})
+	user := r["settings"].(map[string]interface{})
 	rs := r["streamSettings"].(map[string]interface{})["realitySettings"].(map[string]interface{})
 	if user["flow"] != FlowVision || user["encryption"] != "none" || rs["publicKey"] != "pub" || rs["shortId"] != "ab" {
 		t.Fatalf("reality target: %v", r)
@@ -108,6 +109,112 @@ func TestChainXraySelfBuiltTargets(t *testing.T) {
 	rules := cfg["routing"].(map[string]interface{})["rules"].([]interface{})
 	if got := strings.Join(ruleOutbounds(rules, "outboundTag"), ","); got != "via-1-u7,via-1,via-2,qingzhou-u7" {
 		t.Fatalf("rule order: %s", got)
+	}
+}
+
+func TestXrayTargetSettings(t *testing.T) {
+	for _, tc := range []struct {
+		target       chainTarget
+		flat, nested string
+	}{
+		{chainTarget{Protocol: "vless", UUID: "id", Flow: FlowVision},
+			`{"address":"h","encryption":"none","flow":"xtls-rprx-vision","id":"id","port":1}`,
+			`{"vnext":[{"address":"h","port":1,"users":[{"encryption":"none","flow":"xtls-rprx-vision","id":"id"}]}]}`},
+		{chainTarget{Protocol: "vmess", UUID: "id", Cipher: "auto"},
+			`{"address":"h","id":"id","port":1,"security":"auto"}`,
+			`{"vnext":[{"address":"h","port":1,"users":[{"id":"id","security":"auto"}]}]}`},
+		{chainTarget{Protocol: "trojan", Password: "p"},
+			`{"address":"h","password":"p","port":1}`,
+			`{"servers":[{"address":"h","password":"p","port":1}]}`},
+		{chainTarget{Protocol: "shadowsocks", Cipher: "aes-128-gcm", Password: "p"},
+			`{"address":"h","method":"aes-128-gcm","password":"p","port":1}`,
+			`{"servers":[{"address":"h","method":"aes-128-gcm","password":"p","port":1}]}`},
+		{chainTarget{Protocol: "socks", Username: "u", Password: "p"},
+			`{"address":"h","pass":"p","port":1,"user":"u"}`,
+			`{"servers":[{"address":"h","port":1,"users":[{"pass":"p","user":"u"}]}]}`},
+		{chainTarget{Protocol: "http"},
+			`{"address":"h","port":1}`,
+			`{"servers":[{"address":"h","port":1}]}`},
+	} {
+		tc.target.Host, tc.target.Port = "h", 1
+		for nested, want := range map[bool]string{false: tc.flat, true: tc.nested} {
+			got, err := json.Marshal(xrayTargetSettings(tc.target, nested))
+			if err != nil || string(got) != want {
+				t.Errorf("%s nested=%v: got %s (%v), want %s", tc.target.Protocol, nested, got, err, want)
+			}
+		}
+	}
+}
+
+func TestXrayGRPCExit(t *testing.T) {
+	vmess := func(field string) Proxy {
+		b, _ := json.Marshal(map[string]string{"add": "1.2.3.4", "port": "443", "id": testUUID, "net": "grpc", "type": "multi", "path": "svc", field: "g.example.com", "tls": "tls"})
+		return mustImportOne(t, "vmess://"+base64.StdEncoding.EncodeToString(b)).Proxy
+	}
+	vless := func(query string) Proxy {
+		return mustImportOne(t, "vless://"+testUUID+"@1.2.3.4:443?security=tls&type=grpc&serviceName=svc"+query).Proxy
+	}
+	full, plain := `{"authority":"g.example.com","multiMode":true,"serviceName":"svc"}`, `{"serviceName":"svc"}`
+	for name, tc := range map[string]struct {
+		e    Endpoint
+		want string
+	}{
+		"vless":             {Endpoint{Proxy: vless("&mode=multi&authority=g.example.com")}, full},
+		"vmess of v2rayN":   {Endpoint{Proxy: vmess("host")}, full},
+		"vmess of 3x-ui":    {Endpoint{Proxy: vmess("authority")}, full},
+		"plain":             {Endpoint{Proxy: vless("&mode=gun&host=other.example.com")}, plain},
+		"own with old host": {Endpoint{Inbound: Inbound{Protocol: ProtocolVLESS, Settings: Settings{UUID: testUUID}, Transport: Transport{Type: TransportGRPC, ServiceName: "svc", Host: "left.example.com"}}}, plain},
+	} {
+		tc.e.Host, tc.e.Port, tc.e.Direct = "1.2.3.4", 443, true
+		ob, err := xrayChainOutbound(tc.e, "via", false)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if got, _ := json.Marshal(ob["streamSettings"].(obj)["grpcSettings"]); string(got) != tc.want {
+			t.Errorf("%s: %s, want %s", name, got, tc.want)
+		}
+	}
+}
+
+// Both a chained outbound and a 分流 exit follow the kernel's version.
+func TestXrayOutboundFormFollowsKernel(t *testing.T) {
+	via := func(id int64) *Endpoint {
+		return &Endpoint{Host: "5.6.7.8", Port: 443, Direct: true, Inbound: Inbound{ID: id, Protocol: ProtocolShadowsocks, Port: 443,
+			Settings: Settings{Method: "aes-128-gcm", Password: "x"}, Security: Security{Type: SecurityNone}}}
+	}
+	base := Inbound{ID: 1, Protocol: ProtocolShadowsocks, Port: 1000, Settings: Settings{Method: "aes-128-gcm", Password: "x"},
+		Security: Security{Type: SecurityNone}}
+	chained, split := base, base
+	chained.Via = via(9)
+	split.ID, split.Port = 2, 1001
+	split.Split = []SplitRule{{Action: SplitProxy, OutboundID: 10, Domains: []string{"example.com"}, Via: via(10)}}
+	for nested, field := range map[bool]string{false: "address", true: "servers"} {
+		out, err := RenderWith(TypeXray, []Inbound{chained, split}, RenderOptions{XrayNestedOutbounds: nested})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var cfg struct {
+			Outbounds []struct {
+				Protocol string
+				Settings map[string]interface{}
+			}
+		}
+		if err := json.Unmarshal([]byte(out.Files[0].Content), &cfg); err != nil {
+			t.Fatal(err)
+		}
+		dials := 0
+		for _, ob := range cfg.Outbounds {
+			if ob.Protocol != "shadowsocks" {
+				continue
+			}
+			dials++
+			if ob.Settings[field] == nil {
+				t.Errorf("nested=%v: %v", nested, ob.Settings)
+			}
+		}
+		if dials != 2 {
+			t.Errorf("nested=%v: %d outbounds dial the target, want 2", nested, dials)
+		}
 	}
 }
 
@@ -166,4 +273,36 @@ func renderJSONString(t *testing.T, content string) map[string]interface{} {
 		t.Fatal(err)
 	}
 	return cfg
+}
+
+// Xray refuses its whole configuration over one exit like that, so it must
+// not get that far.
+func TestXrayExitsNeedEncryptionOverTheInternet(t *testing.T) {
+	plain := Inbound{Protocol: ProtocolVLESS, Port: 443, Settings: Settings{UUID: "9f0b3c58-6d0e-4e6b-9a0c-5d8a4a3b7c11"}}
+	reality := plain
+	reality.Security = Security{Type: SecurityReality, SNI: "example.org", RealityPublicKey: "k"}
+	encrypted := plain
+	encrypted.Settings.Encryption = "mlkem768x25519plus.native.0rtt.k"
+	for name, tc := range map[string]struct {
+		host string
+		in   Inbound
+		opts RenderOptions
+		ok   bool
+	}{
+		"public address": {host: "8.8.8.8", in: plain},
+		"public IPv6":    {host: "2606:4700::1", in: plain},
+		"domain":         {host: "exit.example.org", in: plain},
+		"private":        {host: "10.220.0.2", in: plain, ok: true},
+		"mesh":           {host: "100.64.3.4", in: plain, ok: true},
+		"private IPv6":   {host: "fd00::1", in: plain, ok: true},
+		"local name":     {host: "exit.lan", in: plain, ok: true},
+		"reality":        {host: "8.8.8.8", in: reality, ok: true},
+		"encryption":     {host: "8.8.8.8", in: encrypted, ok: true},
+		"older Xray":     {host: "8.8.8.8", in: plain, opts: RenderOptions{XrayPlainExits: true}, ok: true},
+		"shadowsocks":    {host: "8.8.8.8", in: Inbound{Protocol: ProtocolShadowsocks, Port: 8388, Settings: Settings{Method: "aes-128-gcm", Password: "p"}}, ok: true},
+	} {
+		if err := CheckChainWith(TypeXray, Endpoint{Host: tc.host, Port: tc.in.Port, Inbound: tc.in}, tc.opts); (err == nil) != tc.ok {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
 }

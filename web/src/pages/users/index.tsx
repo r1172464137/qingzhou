@@ -1,5 +1,6 @@
 import type { SubscriptionItem } from "@/api";
 import type { Member, MemberList } from "@/api/members";
+import type { RoutePolicy } from "@/api/routing-policies";
 import type { InboundApiItem } from "@/api/types";
 
 import { useEffect, useState } from "react";
@@ -11,8 +12,15 @@ import {
   subscriptionLabel,
 } from "@/pages/subscriptions/subscription-list";
 import { getInboundList, getSubscriptions } from "@/api";
-import { createMember, getMembers, updateMember } from "@/api/members";
+import {
+  createMember,
+  deleteMember,
+  getMembers,
+  updateMember,
+} from "@/api/members";
+import { assignRoutePolicy } from "@/api/routing-policies";
 import { EmptyHint, PageToolbar } from "@/components/page-kit";
+import { rulesForMembers } from "@/pages/policies/policy-data";
 import { Button } from "@/shadcn-bridge/heroui/button";
 import {
   Dropdown,
@@ -34,7 +42,7 @@ interface MemberDraft {
   roleId: Member["roleId"];
   username: string;
   password: string;
-  action: "create" | "password" | "status";
+  action: "create" | "rename" | "password" | "status" | "delete";
 }
 
 export function Members({
@@ -42,8 +50,9 @@ export function Members({
   selected,
   subscriptions,
   onResult,
-  policyName,
+  policies,
   onChanged,
+  onCreated,
   onSelect,
   onAdd,
 }: {
@@ -56,8 +65,10 @@ export function Members({
     items?: SubscriptionItem[],
     entries?: InboundApiItem[],
   ) => void;
-  policyName?: string;
+  /** Undefined until they are loaded. */
+  policies?: RoutePolicy[];
   onChanged: () => Promise<void>;
+  onCreated: (member: Member) => void;
   onSelect: (member?: Member) => void;
   onAdd: () => void;
 }) {
@@ -71,6 +82,13 @@ export function Members({
   }>();
   const [checkError, setCheckError] = useState("");
   const [retry, setRetry] = useState(0);
+  /** A change of policy, to be confirmed first when it changes rules. */
+  const [move, setMove] = useState<{
+    member: number;
+    to: number;
+    changes: string[];
+  }>();
+  const [moving, setMoving] = useState(false);
   const disabling = draft?.action === "status" && draft.member?.enabled;
   const target = disabling ? draft.member : undefined;
 
@@ -126,23 +144,37 @@ export function Members({
       input.action === "status" ? !member?.enabled : !!member?.enabled;
 
     setSaving(true);
-    const res = member
-      ? await updateMember({
-          id: member.id,
-          enabled,
-          password: input.password || undefined,
-          subscriptionIds: enabled ? member.subscriptionIds : [],
-          original: {
-            enabled: member.enabled,
-            subscriptionIds: member.subscriptionIds,
-          },
-        })
-      : await createMember({
-          username: input.username,
-          roleId: input.roleId,
-          password: input.password,
-          subscriptionIds: [],
-        });
+    if (!member) {
+      const created = {
+        username: input.username.trim(),
+        roleId: input.roleId,
+        subscriptionIds: [],
+      };
+      const res = await createMember({ ...created, password: input.password });
+
+      setSaving(false);
+      if (res.code !== 0) {
+        toast.error(res.msg || "创建失败");
+
+        return;
+      }
+      toast.success("已创建账号");
+      setDraft(null);
+      onCreated({ ...created, id: res.data.id, enabled: true });
+
+      return;
+    }
+    const res = await updateMember({
+      id: member.id,
+      username: input.action === "rename" ? input.username.trim() : undefined,
+      enabled,
+      password: input.password || undefined,
+      subscriptionIds: enabled ? member.subscriptionIds : [],
+      original: {
+        enabled: member.enabled,
+        subscriptionIds: member.subscriptionIds,
+      },
+    });
 
     setSaving(false);
     if (res.code === 409 && disabling) {
@@ -155,6 +187,11 @@ export function Members({
     }
     if (res.code !== 0) {
       toast.error(res.msg || "保存失败");
+      if (res.code === 409) {
+        // Somebody else has changed the account; start again from that.
+        setDraft(null);
+        await onChanged();
+      }
 
       return;
     }
@@ -164,13 +201,26 @@ export function Members({
         ? check?.items.length
           ? "账号已停用，原订阅链接已失效"
           : "账号已停用"
-        : member
-          ? "已保存"
-          : "已创建账号",
+        : "已保存",
       check?.items,
       check?.entries,
     );
     setDraft(null);
+    await onChanged();
+  };
+  const remove = async (member: Member) => {
+    setSaving(true);
+    const res = await deleteMember(member.id);
+
+    setSaving(false);
+    if (res.code !== 0) {
+      toast.error(res.msg || "删除失败", { duration: 8000 });
+
+      return;
+    }
+    toast.success("已删除账号");
+    setDraft(null);
+    if (selected) onSelect();
     await onChanged();
   };
   const settings = (m: Member) =>
@@ -187,6 +237,9 @@ export function Members({
           </Button>
         </DropdownTrigger>
         <DropdownMenu aria-label="账号操作">
+          <DropdownItem closeOnSelect onPress={() => open("rename", m)}>
+            修改用户名
+          </DropdownItem>
           <DropdownItem closeOnSelect onPress={() => open("password", m)}>
             重置登录密码
           </DropdownItem>
@@ -197,20 +250,54 @@ export function Members({
           >
             {m.enabled ? "停用账号" : "恢复账号"}
           </DropdownItem>
+          {/* The first account can only be switched off. */}
+          {m.id !== 1 && (
+            <DropdownItem
+              closeOnSelect
+              color="danger"
+              onPress={() => open("delete", m)}
+            >
+              删除账号
+            </DropdownItem>
+          )}
         </DropdownMenu>
       </Dropdown>
     );
+  const policy = policies?.find(
+    (p) => selected && p.memberIds.includes(selected.id),
+  );
+  const applyMove = async (to: number) => {
+    if (!selected) return;
+    setMoving(true);
+    const res = await assignRoutePolicy(selected.id, to, true);
+
+    if (res.code !== 0)
+      toast.error(res.msg || "更换策略失败", { duration: 8000 });
+    else onResult(res.msg, to ? "已更换策略" : "已改为按节点规则");
+    await onChanged();
+    setMove(undefined);
+    setMoving(false);
+  };
+  const changePolicy = (to: number) => {
+    const { changes } = rulesForMembers(
+      policy?.splitRules ?? [],
+      policy?.memberIds.filter((id) => id !== selected?.id) ?? [],
+      list.items,
+    );
+
+    setMove({ member: selected!.id, to, changes });
+    if (!changes.length) void applyMove(to);
+  };
   const visible = list.items.filter((m) =>
     m.username.toLowerCase().includes(query.trim().toLowerCase()),
   );
-  const title =
-    draft?.action === "status"
-      ? disabling
-        ? "停用账号"
-        : "恢复账号"
-      : draft?.member
-        ? "重置登录密码"
-        : "新建账号";
+  const titles = {
+    create: "新建账号",
+    rename: "修改用户名",
+    password: "重置登录密码",
+    status: disabling ? "停用账号" : "恢复账号",
+    delete: "删除账号",
+  };
 
   return (
     <>
@@ -234,9 +321,28 @@ export function Members({
               </div>
               <p className="break-all text-xs text-default-500">
                 {selected.roleId === 0 ? "管理员" : "成员"} ·{" "}
-                {selected.enabled ? "已启用" : "已停用"} ·{" "}
-                {policyName ? `策略「${policyName}」` : "按节点规则"}
+                {selected.enabled ? "已启用" : "已停用"}
               </p>
+              {policies && (
+                <label className="mt-2 flex max-w-xs items-center gap-2 text-sm">
+                  <span className="shrink-0 text-default-500">策略</span>
+                  <select
+                    className="h-9 min-w-0 flex-1 rounded-md border border-input bg-background px-2 disabled:opacity-60"
+                    disabled={!selected.enabled || moving}
+                    value={
+                      move?.member === selected.id ? move.to : (policy?.id ?? 0)
+                    }
+                    onChange={(e) => changePolicy(Number(e.target.value))}
+                  >
+                    <option value={0}>不用策略，按节点规则</option>
+                    {policies.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
             </div>
             {selected.enabled && (
               <Button color="primary" size="sm" onPress={onAdd}>
@@ -322,6 +428,41 @@ export function Members({
       )}
       <Modal
         classNames={{ base: "!w-[calc(100%-32px)] !mx-auto sm:!w-full" }}
+        isOpen={!!move?.changes.length}
+        onOpenChange={(open) => !open && !moving && setMove(undefined)}
+      >
+        <ModalContent>
+          <ModalHeader>更换策略</ModalHeader>
+          <ModalBody className="break-all text-sm">
+            <p>
+              「{policy?.name}」有专为 {selected?.username}{" "}
+              设置的规则，离开后会改动：
+            </p>
+            <ul className="space-y-1 rounded-lg bg-warning/10 p-3">
+              {move?.changes.map((line) => <li key={line}>{line}</li>)}
+            </ul>
+          </ModalBody>
+          <ModalFooter>
+            <Button
+              isDisabled={moving}
+              variant="light"
+              onPress={() => setMove(undefined)}
+            >
+              取消
+            </Button>
+            <Button
+              color="primary"
+              isLoading={moving}
+              onPress={() => move && void applyMove(move.to)}
+            >
+              确认更换
+            </Button>
+          </ModalFooter>
+        </ModalContent>
+      </Modal>
+      <Modal
+        classNames={{ base: "!w-[calc(100%-32px)] !mx-auto sm:!w-full" }}
+        isDismissable={false}
         isOpen={!!draft}
         scrollBehavior="inside"
         onOpenChange={(open) => !open && !saving && setDraft(null)}
@@ -330,88 +471,94 @@ export function Members({
           {draft && (
             <>
               <ModalHeader className="break-all">
-                {title} {draft.member?.username}
+                {titles[draft.action]} {draft.member?.username}
               </ModalHeader>
               <form
                 className="flex min-h-0 flex-col"
                 onSubmit={(event) => {
                   event.preventDefault();
-                  if (!saving) void save(draft);
+                  if (saving) return;
+                  if (draft.member && draft.action === "delete")
+                    void remove(draft.member);
+                  else void save(draft);
                 }}
               >
                 <ModalBody>
-                  {draft.action !== "status" && (
-                    <>
-                      {!draft.member && (
-                        <>
-                          <Input
-                            isRequired
-                            autoComplete="off"
-                            description="3–20 个字符"
-                            isDisabled={saving}
-                            label="用户名"
-                            value={draft.username}
-                            variant="bordered"
-                            onChange={(event) =>
-                              setDraft({
-                                ...draft,
-                                username: event.target.value,
-                              })
-                            }
-                          />
-                          <div className="space-y-1">
-                            <label
-                              className="text-sm font-medium"
-                              htmlFor="member-role"
-                            >
-                              角色
-                            </label>
-                            <select
-                              className="block h-9 w-full rounded-md border border-input bg-background px-2 text-sm"
-                              disabled={saving}
-                              id="member-role"
-                              value={draft.roleId}
-                              onChange={(event) =>
-                                setDraft({
-                                  ...draft,
-                                  roleId: event.target.value === "0" ? 0 : 2,
-                                })
-                              }
-                            >
-                              <option value={2}>成员</option>
-                              <option
-                                disabled={list.adminPasswordDisabled}
-                                value={0}
-                              >
-                                管理员
-                              </option>
-                            </select>
-                            {list.adminPasswordDisabled && (
-                              <p className="text-xs text-default-500">
-                                管理员密码登录已关闭，无法新建管理员。
-                              </p>
-                            )}
-                          </div>
-                        </>
-                      )}
-                      <Input
-                        isRequired
-                        autoComplete="new-password"
-                        description={
-                          draft.member
-                            ? "重置后，现有会话将失效。订阅保持不变。"
-                            : "6–20 个字符"
-                        }
-                        isDisabled={saving}
-                        label={draft.member ? "新密码" : "密码"}
-                        type="password"
-                        value={draft.password}
-                        variant="bordered"
+                  {(draft.action === "create" || draft.action === "rename") && (
+                    <Input
+                      isRequired
+                      autoComplete="off"
+                      description={
+                        draft.member
+                          ? "3–20 个字符。现有会话将失效，之后用新用户名登录。订阅保持不变。"
+                          : "3–20 个字符"
+                      }
+                      isDisabled={saving}
+                      label="用户名"
+                      value={draft.username}
+                      variant="bordered"
+                      onChange={(event) =>
+                        setDraft({ ...draft, username: event.target.value })
+                      }
+                    />
+                  )}
+                  {draft.action === "create" && (
+                    <div className="space-y-1">
+                      <label
+                        className="text-sm font-medium"
+                        htmlFor="member-role"
+                      >
+                        角色
+                      </label>
+                      <select
+                        className="block h-9 w-full rounded-md border border-input bg-background px-2 text-sm"
+                        disabled={saving}
+                        id="member-role"
+                        value={draft.roleId}
                         onChange={(event) =>
-                          setDraft({ ...draft, password: event.target.value })
+                          setDraft({
+                            ...draft,
+                            roleId: event.target.value === "0" ? 0 : 2,
+                          })
                         }
-                      />
-                    </>
+                      >
+                        <option value={2}>成员</option>
+                        <option disabled={list.adminPasswordDisabled} value={0}>
+                          管理员
+                        </option>
+                      </select>
+                      {list.adminPasswordDisabled && (
+                        <p className="text-xs text-default-500">
+                          管理员密码登录已关闭，无法新建管理员。
+                        </p>
+                      )}
+                    </div>
+                  )}
+                  {(draft.action === "create" ||
+                    draft.action === "password") && (
+                    <Input
+                      isRequired
+                      autoComplete="new-password"
+                      description={
+                        draft.member
+                          ? "重置后，现有会话将失效。订阅保持不变。"
+                          : "6–20 个字符"
+                      }
+                      isDisabled={saving}
+                      label={draft.member ? "新密码" : "密码"}
+                      type="password"
+                      value={draft.password}
+                      variant="bordered"
+                      onChange={(event) =>
+                        setDraft({ ...draft, password: event.target.value })
+                      }
+                    />
+                  )}
+                  {draft.action === "delete" && (
+                    <p className="text-sm">
+                      账号删除后不能恢复，通行证密钥和 GitHub
+                      绑定一并清除。名下还有订阅、策略或转发规则时不能删除，暂时不用的账号可以改为停用。
+                    </p>
                   )}
                   {disabling &&
                     !check &&
@@ -476,12 +623,16 @@ export function Members({
                     取消
                   </Button>
                   <Button
-                    color={disabling ? "danger" : "primary"}
+                    color={
+                      disabling || draft.action === "delete"
+                        ? "danger"
+                        : "primary"
+                    }
                     isDisabled={Boolean(disabling && !check)}
                     isLoading={saving}
                     type="submit"
                   >
-                    {draft.action === "create" ? "创建" : title}
+                    {draft.action === "create" ? "创建" : titles[draft.action]}
                   </Button>
                 </ModalFooter>
               </form>

@@ -25,7 +25,6 @@ type GeoFile struct {
 
 const (
 	geoFirstCheck = 10 * time.Minute
-	geoCheckEvery = 24 * time.Hour
 	geoMaxSize    = 64 << 20
 	geoTimeout    = 5 * time.Minute
 )
@@ -43,7 +42,7 @@ func (g GeoFile) validate() error {
 }
 
 // startGeoUpdater checks the kernels' data files shortly after start and
-// then daily (with jitter so nodes do not all fetch at once).
+// then daily.
 func (m *Manager) startGeoUpdater() {
 	go func() {
 		wait := geoFirstCheck
@@ -52,9 +51,19 @@ func (m *Manager) startGeoUpdater() {
 			ctx, cancel := context.WithTimeout(context.Background(), geoTimeout)
 			m.UpdateGeoData(ctx)
 			cancel()
-			wait = geoCheckEvery + time.Duration(rand.Int63n(int64(time.Hour)))
+			wait = time.Until(nextGeoCheck(time.Now()))
 		}
 	}()
+}
+
+// nextGeoCheck is in the hour before Xray reads the files again, not at the
+// same time on every server.
+func nextGeoCheck(now time.Time) time.Time {
+	next := time.Date(now.Year(), now.Month(), now.Day(), xrayRereadHour-1, rand.Intn(45), rand.Intn(60), 0, now.Location())
+	if next.Before(now.Add(time.Hour)) {
+		next = next.AddDate(0, 0, 1)
+	}
+	return next
 }
 
 type geoJob struct {
@@ -63,9 +72,9 @@ type geoJob struct {
 	files      []GeoFile
 }
 
-// UpdateGeoData refreshes the data files of every kernel that has some and
-// restarts the kernels whose files changed. A kernel that fails to start on
-// the new files gets the old ones back.
+// UpdateGeoData refreshes the data files of every kernel that has some. A
+// running kernel reads them again; one that cannot is restarted, and gets the
+// old files back when it does not start on the new ones.
 func (m *Manager) UpdateGeoData(ctx context.Context) {
 	m.mu.Lock()
 	var jobs []geoJob
@@ -156,7 +165,7 @@ func fileSHA256(path string) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
-// swapGeoFiles moves the staged files in and restarts the kernel if it is
+// swapGeoFiles moves the staged files in and has the kernel use them, if it is
 // running; on a failed start the previous files are restored.
 func (m *Manager) swapGeoFiles(job geoJob, staged []string) {
 	m.applyMu.Lock()
@@ -194,22 +203,41 @@ func (m *Manager) swapGeoFiles(job geoJob, staged []string) {
 		return
 	}
 
+	putBack := func() {
+		for _, name := range swapped {
+			path := filepath.Join(job.binDir, name)
+			_ = os.Rename(path+".bak", path)
+		}
+	}
 	m.mu.Lock()
-	enabled := inst.req.Enabled
+	enabled, bin, version, runDir := inst.req.Enabled, inst.bins[""], inst.version, m.runDir(job.kernelType)
 	m.mu.Unlock()
-	if enabled {
+	config, _ := os.ReadFile(filepath.Join(runDir, "config.json"))
+	note, a := "", adapters[job.kernelType]
+	switch {
+	case !enabled:
+	case a.rereads != nil && a.rereads(version, string(config)):
+		if !usesGeoData(string(config)) {
+			break
+		}
+		// A list that is gone from the new files would keep the next start
+		// from working.
+		if err := testConfig(bin, runDir, a.testArgs); err != nil {
+			putBack()
+			m.logGeo(job.kernelType, "新的分流数据不能用，已恢复原来的文件: "+err.Error())
+			return
+		}
+		note = fmt.Sprintf("，运行中的内核在服务器时间 %d:00 换用，连接不断开", xrayRereadHour)
+	default:
 		m.stopProcesses(inst)
 		if err := m.syncNft(); err != nil {
 			m.logGeo(job.kernelType, "分流数据已替换，但内核未启动: "+err.Error())
 			return
 		}
 		m.startProcesses(inst)
-		time.Sleep(startupProbeIn)
+		m.settle(inst)
 		if !m.state(job.kernelType, false).Running {
-			for _, name := range swapped {
-				path := filepath.Join(job.binDir, name)
-				_ = os.Rename(path+".bak", path)
-			}
+			putBack()
 			m.stopProcesses(inst)
 			if err := m.syncNft(); err != nil {
 				m.logGeo(job.kernelType, "已恢复分流数据，但内核未启动: "+err.Error())
@@ -223,7 +251,7 @@ func (m *Manager) swapGeoFiles(job geoJob, staged []string) {
 	for _, name := range swapped {
 		_ = os.Remove(filepath.Join(job.binDir, name+".bak"))
 	}
-	m.logGeo(job.kernelType, "分流数据已更新: "+strings.Join(swapped, ", "))
+	m.logGeo(job.kernelType, "分流数据已更新: "+strings.Join(swapped, ", ")+note)
 }
 
 func (m *Manager) logGeo(kernelType, msg string) {

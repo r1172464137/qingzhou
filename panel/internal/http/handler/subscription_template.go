@@ -84,8 +84,12 @@ func (h *Handler) templateUsage() map[int64]int {
 		return out
 	}
 	for _, s := range subs {
+		used := map[int64]bool{}
 		for _, id := range parsePipeline(s.Options).Templates {
-			out[id]++
+			if !used[id] {
+				used[id] = true
+				out[id]++
+			}
 		}
 	}
 	return out

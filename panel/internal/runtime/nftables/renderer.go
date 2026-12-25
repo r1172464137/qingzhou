@@ -28,8 +28,13 @@ func RenderTable(plan NodePlan) string {
 		if family != "" {
 			dnatFamily = family + " "
 		}
+		bind := ""
+		if rule.BindIP != "" {
+			bind = fmt.Sprintf("%s daddr %s ", nftAddressFamily(rule.BindIP), rule.BindIP)
+		}
 		for _, protocol := range normalizedProtocols(rule.Protocols) {
-			b.WriteString(fmt.Sprintf("    %s dport %d counter dnat %sto %s comment %q\n",
+			b.WriteString(fmt.Sprintf("    %s%s dport %d counter dnat %sto %s comment %q\n",
+				bind,
 				protocol,
 				rule.InPort,
 				dnatFamily,
@@ -85,8 +90,9 @@ func counterComment(forwardID int64, direction, protocol string) string {
 
 func RuleHash(rule Rule) string {
 	protocols := normalizedProtocols(rule.Protocols)
-	sum := sha256.Sum256([]byte(fmt.Sprintf("%d|%d|%s|%d|%s",
+	sum := sha256.Sum256([]byte(fmt.Sprintf("%d|%s|%d|%s|%d|%s",
 		rule.ForwardID,
+		rule.BindIP,
 		rule.InPort,
 		strings.TrimSpace(rule.TargetHost),
 		rule.TargetPort,

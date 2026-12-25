@@ -1,10 +1,5 @@
 import { useState } from "react";
 import { ChevronDown } from "lucide-react";
-
-
-export type GroupBy = "node" | "kernel";
-
-const GROUP_BY_KEY = "qingzhou_inbound_group_by";
 const COLLAPSED_KEY = "qingzhou_inbound_collapsed";
 
 function readStorage(key: string): string | null {
@@ -21,53 +16,6 @@ function writeStorage(key: string, value: string) {
   } catch {
     // Remembering the layout is only a convenience.
   }
-}
-
-/** Grouping mode shared by the kernel and inbound sections, remembered. */
-export function useGroupBy(): [GroupBy, (g: GroupBy) => void] {
-  const [groupBy, setGroupBy] = useState<GroupBy>(() =>
-    readStorage(GROUP_BY_KEY) === "kernel" ? "kernel" : "node",
-  );
-
-  return [
-    groupBy,
-    (g) => {
-      setGroupBy(g);
-      writeStorage(GROUP_BY_KEY, g);
-    },
-  ];
-}
-
-export function GroupToggle({
-  value,
-  onChange,
-}: {
-  value: GroupBy;
-  onChange: (g: GroupBy) => void;
-}) {
-  return (
-    <div className="inline-flex gap-1 text-xs">
-      {(
-        [
-          ["node", "按服务器"],
-          ["kernel", "按内核"],
-        ] as const
-      ).map(([key, label]) => (
-        <button
-          key={key}
-          className={`rounded-md px-2.5 py-1 transition-colors ${
-            value === key
-              ? "bg-default-100 font-medium text-foreground"
-              : "text-default-500 hover:text-foreground"
-          }`}
-          type="button"
-          onClick={() => onChange(key)}
-        >
-          {label}
-        </button>
-      ))}
-    </div>
-  );
 }
 
 export interface Group<T> {

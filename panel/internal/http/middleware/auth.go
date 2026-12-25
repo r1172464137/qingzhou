@@ -22,6 +22,9 @@ type AuthOptions struct {
 func JWT(opts AuthOptions) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if readsStrangersBody(r.URL.Path) {
+				r.Body = http.MaxBytesReader(w, r.Body, maxStrangersBody)
+			}
 			if shouldSkip(r.URL.Path) {
 				next.ServeHTTP(w, r)
 				return
@@ -63,7 +66,7 @@ func JWT(opts AuthOptions) func(http.Handler) http.Handler {
 					return
 				}
 				state, err := opts.GetUserAuthState(userID)
-				if err != nil || state == nil || state.Status != 1 || state.RoleID != claims.RoleID || claims.IatMs <= state.PasswordChangedAt {
+				if err != nil || !state.Accepts(claims) {
 					if allowsOptionalAuth(r.URL.Path) {
 						next.ServeHTTP(w, r)
 						return
@@ -78,7 +81,7 @@ func JWT(opts AuthOptions) func(http.Handler) http.Handler {
 			case auth.RoleMember:
 				switch r.URL.Path {
 				case "/api/v1/user/subscription/list", "/api/v1/user/subscription/reset",
-					"/api/v1/user/subscription/traffic", "/api/v1/user/updatePassword":
+					"/api/v1/user/subscription/traffic", "/api/v1/user/updatePassword", "/api/v1/user/logout":
 				default:
 					response.WriteJSON(w, response.Err(403, "仅管理员可操作"))
 					return
@@ -92,6 +95,17 @@ func JWT(opts AuthOptions) func(http.Handler) http.Handler {
 			next.ServeHTTP(w, r.WithContext(ctx))
 		})
 	}
+}
+
+// maxStrangersBody is plenty for a sign-in. Without a limit anybody could fill
+// the panel's memory.
+const maxStrangersBody = 64 << 10
+
+// readsStrangersBody reports whether a handler reads what it is sent before it
+// knows from whom. Agents and other panels show their key first.
+func readsStrangersBody(path string) bool {
+	return allowsOptionalAuth(path) ||
+		shouldSkip(path) && !strings.HasPrefix(path, "/flow/") && !strings.HasPrefix(path, "/api/v1/federation/")
 }
 
 func allowsOptionalAuth(path string) bool {

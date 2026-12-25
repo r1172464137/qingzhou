@@ -7,6 +7,7 @@ import {
 } from "react-router-dom";
 import { lazy, Suspense, useEffect, useState } from "react";
 
+import { withRecentReads } from "@/api/network";
 import IndexPage from "@/pages/index";
 import AdminLayout from "@/layouts/admin";
 import MemberLayout from "@/layouts/member";
@@ -14,6 +15,7 @@ import { getCurrentUserRoleId, isAdmin } from "@/utils/auth";
 import { siteConfig, updateSiteConfig } from "@/config/site";
 import {
   getToken,
+  mustChangePassword,
   SESSION_UPDATED_EVENT,
   SESSION_STORAGE_KEYS,
 } from "@/utils/session";
@@ -54,25 +56,18 @@ const ConfigPage = lazy(loadConfig);
 const PanelSharingPage = lazy(() => import("@/pages/servers/panel-sharing"));
 const GithubCallbackPage = lazy(() => import("@/pages/github-callback"));
 
-let pagesPreloaded = false;
-
 /**
- * Downloads the main pages' code once the browser is idle after login.
- * The service worker caches them too, but only once it is installed and
- * after the first visit. Skipped when the user asked to save data.
+ * Downloads the main pages' code and lists once the browser is idle after
+ * login. The service worker caches the code too, but only once it is installed
+ * and after the first visit. Skipped when the user asked to save data.
  */
 function preloadPages() {
   const connection = (navigator as { connection?: { saveData?: boolean } })
     .connection;
 
-  if (pagesPreloaded || connection?.saveData) return;
-  pagesPreloaded = true;
+  if (connection?.saveData) return;
   const run = () => {
-    if (!isAdmin()) {
-      pagesPreloaded = false;
-
-      return;
-    }
+    if (!isAdmin()) return;
     const pages = [
       loadDashboard,
       loadServers,
@@ -85,12 +80,16 @@ function preloadPages() {
     ];
 
     for (const load of pages) void load().catch(() => {});
+    void import("@/pages/preload")
+      .then(({ preloadLists }) => withRecentReads(10_000, preloadLists))
+      .catch(() => {});
   };
-
-  window.setTimeout(() => {
+  const timer = window.setTimeout(() => {
     if ("requestIdleCallback" in window) window.requestIdleCallback(run);
     else run();
   }, 2000);
+
+  return () => window.clearTimeout(timer);
 }
 
 const ProtectedRoute = ({
@@ -104,6 +103,9 @@ const ProtectedRoute = ({
 
   if (!isAdmin()) {
     return <Navigate replace to="/" />;
+  }
+  if (mustChangePassword() && pathname !== "/change-password") {
+    return <Navigate replace to="/change-password" />;
   }
 
   // 如果跳过布局，直接返回子组件
@@ -132,7 +134,7 @@ function App() {
   const roleId = getCurrentUserRoleId();
 
   useEffect(() => {
-    if (roleId === 0) preloadPages();
+    if (roleId === 0) return preloadPages();
   }, [roleId]);
 
   // 全局登录状态监听，当检测到未登录且不在首页时，跳转到首页
@@ -161,10 +163,13 @@ function App() {
   // 处理自定义背景图片
   useEffect(() => {
     const updateBg = () => {
+      const dark = effectiveMode === "dark";
       const customBg =
-        (effectiveMode === "dark"
-          ? siteConfig.app_bg_image_dark
-          : siteConfig.app_bg_image_light) || siteConfig.app_bg_image;
+        (dark ? siteConfig.app_bg_image_dark : siteConfig.app_bg_image_light) ||
+        // White, chosen for both modes, would swallow the light text.
+        (dark && siteConfig.app_bg_image === "#ffffff"
+          ? ""
+          : siteConfig.app_bg_image);
 
       const root = document.documentElement;
       const isImage =

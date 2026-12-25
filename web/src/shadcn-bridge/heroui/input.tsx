@@ -61,6 +61,7 @@ export function Input({
   label,
   size,
   startContent,
+  type,
   variant,
   ...props
 }: InputProps) {
@@ -100,6 +101,12 @@ export function Input({
           disabled={isDisabled}
           id={resolvedId}
           required={isRequired}
+          type={type}
+          // Over a focused number field the wheel would change the number
+          // instead of scrolling the form.
+          onWheel={
+            type === "number" ? (e) => e.currentTarget.blur() : undefined
+          }
           {...props}
         />
         {endContent ? (

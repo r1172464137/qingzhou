@@ -67,14 +67,14 @@ type SubOptions struct {
 	// RegionGroups there.
 	Rules      bool
 	RuleGroups []string
-	// SingboxSnell puts Snell nodes in sing-box profiles: the client is
-	// sing-box 1.14+ (see SingboxClientHasSnell).
-	SingboxSnell bool
+	// Singbox114: the client is sing-box 1.14 or later (see
+	// SingboxClient114), which has Snell and http_client.
+	Singbox114 bool
 	// Templates are the user's own profiles by template kind
 	// (TemplateClash, ...; see sub_template.go). A format with a template
 	// renders into it instead of the built-in profile and rules.
 	Templates map[string]string
-	// Notices are placeholder nodes put first, after the other steps (see
+	// Notices are placeholder nodes added after the other steps (see
 	// sub_notice.go): info nodes, or why the subscription stopped working.
 	Notices []string
 }
@@ -436,7 +436,8 @@ type regionGroup struct {
 func regionGroups(names []string) []regionGroup {
 	byRegion := map[string][]string{}
 	for _, n := range names {
-		if r := RegionOf(n); r != "" {
+		landing, _, _ := strings.Cut(n, chainedMark) // traffic leaves there, not at the relay
+		if r := RegionOf(landing); r != "" {
 			byRegion[r] = append(byRegion[r], n)
 		}
 	}

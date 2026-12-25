@@ -168,6 +168,36 @@ func TestRemoteSourceTruncationKeepsExistingNodes(t *testing.T) {
 	}
 }
 
+// Nodes imported before their extra was kept get it with the next update.
+func TestRemoteSourceAddsMissingXHTTPExtra(t *testing.T) {
+	const secret = "contract-jwt-secret"
+	router, r := setupContractRouter(t, secret)
+	admin, err := auth.GenerateToken(1, "admin_user", 0, secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	save := func(id int64, content string) map[string]interface{} {
+		t.Helper()
+		body, _ := json.Marshal(map[string]interface{}{"id": id, "name": "xhttp", "kind": "file", "content": content})
+		out := kernelContractPost(t, router, admin, "/api/v1/subscription/source/save", string(body))
+		if out.Code != 0 {
+			t.Fatalf("sync: %+v", out)
+		}
+		return out.Data.(map[string]interface{})
+	}
+	link := "vless://11111111-2222-3333-4444-555555555555@203.0.113.1:443?security=tls&type=xhttp&path=%2Fx"
+	sourceID := int64(save(0, link+"#X")["source"].(map[string]interface{})["id"].(float64))
+	nodeID := mustQueryInt64(t, r, `SELECT id FROM node_inbound WHERE source_id=?`, sourceID)
+	res := save(sourceID, link+"&extra=%7B%22xPaddingBytes%22%3A%221-9%22%7D#X")["result"].(map[string]interface{})
+	if valueAsInt(res["updated"]) != 1 || mustQueryInt64(t, r, `SELECT id FROM node_inbound WHERE source_id=?`, sourceID) != nodeID {
+		t.Fatalf("the node must be updated in place: %+v", res)
+	}
+	share := kernelContractPost(t, router, admin, "/api/v1/inbound/share", `{"id":`+jsonInt64(nodeID)+`}`)
+	if b, _ := json.Marshal(share.Data); !strings.Contains(string(b), "extra=%7B%22xPaddingBytes%22") {
+		t.Fatalf("share: %s", b)
+	}
+}
+
 func ssLink(host, port, name string) string {
 	cred := base64.RawURLEncoding.EncodeToString([]byte("aes-128-gcm:pw"))
 	return "ss://" + cred + "@" + host + ":" + port + "#" + name

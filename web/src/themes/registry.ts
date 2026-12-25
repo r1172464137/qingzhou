@@ -56,11 +56,6 @@ export function getRegisteredThemes(): ThemePackage[] {
   return Array.from(installed.values());
 }
 
-/** Get a specific theme by id. */
-export function getTheme(id: string): ThemePackage | undefined {
-  return installed.get(id);
-}
-
 /** Get the id of the currently active theme (or null). */
 export function getActiveThemeId(): string | null {
   return activeId;

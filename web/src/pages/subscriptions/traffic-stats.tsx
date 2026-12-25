@@ -166,7 +166,10 @@ export function SubTrafficStats({
             ["合计", shown ? shown.up + shown.down : undefined, "", ""],
           ] as Array<[string, number | undefined, string, string]>
         ).map(([label, value, color, textColor]) => (
-          <div key={label} className="min-w-0 rounded-xl bg-default-100 px-2 py-2 sm:px-3">
+          <div
+            key={label}
+            className="min-w-0 rounded-xl bg-default-100 px-2 py-2 sm:px-3"
+          >
             <div className="flex items-center gap-1.5 text-xs text-default-500">
               {color && (
                 <span

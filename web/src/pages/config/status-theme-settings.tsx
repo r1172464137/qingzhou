@@ -200,7 +200,13 @@ export function StatusThemeSettings({
   };
 
   return (
-    <Modal isOpen scrollBehavior="inside" size="lg" onClose={onClose}>
+    <Modal
+      isOpen
+      isDismissable={false}
+      scrollBehavior="inside"
+      size="lg"
+      onClose={onClose}
+    >
       <ModalContent>
         <ModalHeader>{theme.name} 设置</ModalHeader>
         <ModalBody>

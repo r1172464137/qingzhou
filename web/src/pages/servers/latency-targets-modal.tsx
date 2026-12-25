@@ -115,6 +115,7 @@ export function LatencyTargetsModal({
       classNames={{
         base: "!w-[calc(100%-32px)] !mx-auto sm:!w-full overflow-hidden",
       }}
+      isDismissable={false}
       isOpen={open}
       placement="center"
       scrollBehavior="inside"

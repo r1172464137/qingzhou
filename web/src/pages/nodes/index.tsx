@@ -6,9 +6,9 @@ import type {
   NodeApiItem,
 } from "@/api/types";
 
+import { Copy } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import toast from "react-hot-toast";
-import { Copy } from "lucide-react";
 import { useLocation, useNavigate } from "react-router-dom";
 
 import {
@@ -25,48 +25,64 @@ import {
   resetInboundTraffic,
   toggleInbound,
 } from "@/api";
+import { ActionSheet, type SheetAction } from "@/components/action-sheet";
 import {
   AnimatedPage,
   StaggerItem,
   StaggerList,
 } from "@/components/animated-page";
+import { LatencyCell } from "@/components/latency-cell";
+import { LatencyTrendModal } from "@/components/lazy-charts";
+import {
+  EmptyHint,
+  PageHeader,
+  PageTabs,
+  PageToolbar,
+} from "@/components/page-kit";
 import { PageLoadingState } from "@/components/page-state";
-import { PageHeader, PageTabs, PageToolbar } from "@/components/page-kit";
-import { useLocalStorageState } from "@/hooks/use-local-storage-state";
+import { RouteModal } from "@/components/route-modal";
 import {
   markPageCached,
   pageCached,
   useCachedState,
 } from "@/hooks/use-cached-state";
+import { useLocalStorageState } from "@/hooks/use-local-storage-state";
 import { useVisiblePolling } from "@/hooks/use-visible-polling";
-import { GroupHeader, groupItems, useCollapsed } from "@/pages/nodes/group";
-import { LatencyCell } from "@/components/latency-cell";
-import { RouteModal } from "@/components/route-modal";
-import { LatencyTrendModal } from "@/components/lazy-charts";
-import { ActionSheet } from "@/components/action-sheet";
-import { SplitModal } from "@/pages/nodes/split-modal";
+import { exitBadge, exitDetail } from "@/pages/nodes/exit-state";
 import {
   EXTERNAL_LABEL,
   ExternalEditModal,
   ImportModal,
 } from "@/pages/nodes/external";
+import { GroupHeader, groupItems, useCollapsed } from "@/pages/nodes/group";
 import { InboundFormModal } from "@/pages/nodes/inbound-form-modal";
-import { type NodeHubState } from "@/pages/servers";
-import { RelayModal } from "@/pages/nodes/relay-modal";
-import { RemoteSourcesSection } from "@/pages/nodes/sources";
-import { ShareModal, copyText } from "@/pages/nodes/share";
-import { TagChips, TagsModal, collectTags } from "@/pages/nodes/tags";
+import { InboundRow } from "@/pages/nodes/inbound-row";
+import {
+  CONFIRM_TEXT,
+  ConfirmAction,
+  detailRows,
+  groupKeyOf,
+  groupLabelOf,
+  groupRank,
+  inboundState,
+  kernelNotices,
+} from "@/pages/nodes/inbound-state";
 import {
   type InboundForm,
   KERNEL_LABELS,
   describeInbound,
   emptyForm,
-  kernelStatusText,
   formFromItem,
+  kernelStatusText,
 } from "@/pages/nodes/presets";
+import { RelayModal } from "@/pages/nodes/relay-modal";
+import { ShareModal, copyText } from "@/pages/nodes/share";
+import { RemoteSourcesSection } from "@/pages/nodes/sources";
+import { SplitModal } from "@/pages/nodes/split-modal";
+import { TagChips, TagsModal, collectTags } from "@/pages/nodes/tags";
+import { type NodeHubState } from "@/pages/servers";
 import { Button } from "@/shadcn-bridge/heroui/button";
 import { Card, CardBody } from "@/shadcn-bridge/heroui/card";
-import { Checkbox } from "@/shadcn-bridge/heroui/checkbox";
 import { Chip } from "@/shadcn-bridge/heroui/chip";
 import {
   Modal,
@@ -75,13 +91,11 @@ import {
   ModalFooter,
   ModalHeader,
 } from "@/shadcn-bridge/heroui/modal";
-import { Switch } from "@/shadcn-bridge/heroui/switch";
-import { formatTraffic } from "@/utils/traffic";
 import { latestProbe } from "@/utils/latest-probe";
+import { MULTI_USER_PROTOCOLS } from "@/utils/protocols";
+import { formatTraffic } from "@/utils/traffic";
 
 const modalBase = "!w-[calc(100%-32px)] !mx-auto sm:!w-full overflow-hidden";
-
-type ConfirmAction = "delete" | "regenerate" | "reset";
 
 type PageTab = "inbounds" | "sources";
 
@@ -110,115 +124,12 @@ function usePageTab(): [PageTab, (t: PageTab) => void] {
   return [tab, setTab];
 }
 
-const CONFIRM_TEXT: Record<
-  ConfirmAction,
-  { title: string; body: string; button: string; color: "danger" | "warning" }
-> = {
-  delete: {
-    title: "删除入站",
-    body: "删除后服务器上的该服务会立即停止，且无法恢复。",
-    button: "确认删除",
-    color: "danger",
-  },
-  regenerate: {
-    title: "重新生成密钥",
-    body: "会重新生成 UUID / 密码 / Reality 密钥，已有客户端需要重新导入配置。",
-    button: "重新生成",
-    color: "warning",
-  },
-  reset: {
-    title: "重置流量",
-    body: "将该入站的上传和下载流量清零。",
-    button: "重置",
-    color: "warning",
-  },
-};
-
-function detailRows(item: InboundApiItem): Array<[string, string]> {
-  const host = item.shareAddress || item.shareHost || item.nodeServerIp;
-
-  if (item.importedParams) {
-    return [
-      ["地址", host],
-      ["端口", String(item.port)],
-      ["协议", describeInbound(item)],
-      ...item.importedParams,
-    ];
-  }
-  const rows: Array<[string, string]> = [
-    ["地址", host],
-    ["端口", String(item.port)],
-    ["协议", describeInbound(item)],
-  ];
-  const s = item.settings;
-  const t = item.transport;
-  const sec = item.security;
-
-  if (s.uuid) rows.push(["UUID", s.uuid]);
-  if (s.username) rows.push(["用户名", s.username]);
-  if (s.flow) rows.push(["Flow", s.flow]);
-  if (s.method) rows.push(["加密方式", s.method]);
-  if (s.password)
-    rows.push([item.protocol === "snell" ? "PSK" : "密码", s.password]);
-  if (s.snellVersion) rows.push(["Snell 版本", `v${s.snellVersion}`]);
-  if (s.snellMode) rows.push(["流量整形", s.snellMode]);
-  if (s.masquerade) rows.push(["伪装网站", s.masquerade]);
-  if (s.portHopping) rows.push(["端口跳跃", `${s.portHopping}（UDP）`]);
-  if (t.path) rows.push(["路径", t.path]);
-  if (t.host) rows.push(["Host", t.host]);
-  if (t.serviceName) rows.push(["serviceName", t.serviceName]);
-  if (t.mode) rows.push(["XHTTP 模式", t.mode]);
-  if (sec.sni) {
-    rows.push([
-      sec.type === "shadowtls" ? "ShadowTLS 伪装网站" : "SNI",
-      sec.sni,
-    ]);
-  }
-  if (sec.shadowTlsPassword) {
-    rows.push(["ShadowTLS 密码", sec.shadowTlsPassword]);
-    rows.push(["ShadowTLS 版本", "3"]);
-  }
-  if (sec.fingerprint) rows.push(["指纹 (fp)", sec.fingerprint]);
-  if (sec.realityPublicKey)
-    rows.push(["Reality 公钥 (pbk)", sec.realityPublicKey]);
-  if (sec.realityShortIds?.length) {
-    rows.push(["shortId (sid)", sec.realityShortIds[0]]);
-  }
-  if (sec.type === "tls" && sec.certMode === "self") {
-    rows.push(["证书", "自签（客户端需允许不安全证书或固定证书）"]);
-  }
-  if (sec.type === "tls" && sec.certMode === "acme") {
-    rows.push([
-      "证书",
-      `自动申请（${sec.acmeDns ? `${sec.acmeDns} DNS 验证` : "HTTP 验证"}）`,
-    ]);
-  }
-
-  return rows;
-}
-
-/** Servers first, then hand-imported nodes, then each remote source. */
-function groupKeyOf(i: InboundApiItem): string {
-  if (!i.external) return String(i.nodeId);
-
-  return i.sourceId ? `source:${i.sourceId}` : "external";
-}
-
-function groupLabelOf(i: InboundApiItem): string {
-  if (!i.external) return i.nodeName || `服务器 ${i.nodeId}`;
-
-  return i.sourceId ? `订阅源 · ${i.sourceName || i.sourceId}` : EXTERNAL_LABEL;
-}
-
-function groupRank(key: string): number {
-  return key.startsWith("source:") ? 2 : key === "external" ? 1 : 0;
-}
-
 const PAGE = "inbound";
 
 export default function InboundPage() {
   // A revisit shows the last data at once and reloads in the background.
   const [loading, setLoading] = useState(() => !pageCached(PAGE));
+  const [loadError, setLoadError] = useState("");
   const [caps, setCaps] = useCachedState<KernelCapabilitiesApiData | null>(
     PAGE,
     "caps",
@@ -259,6 +170,7 @@ export default function InboundPage() {
   useEffect(() => {
     if (!focused) return;
     setTab("inbounds");
+    setSheetFor(focused);
     navigate(location.pathname + location.search, { replace: true });
   }, [focused, location.pathname, location.search, navigate, setTab]);
   const [importOpen, setImportOpen] = useState(false);
@@ -327,6 +239,8 @@ export default function InboundPage() {
             metadata ? getRemoteSources() : null,
           ]);
 
+        // Something changed meanwhile: these answers may be from before it.
+        if (reloadPendingRef.current) return;
         if (metadata) metadataLoadedAtRef.current = Date.now();
         if (capsRes?.code === 0) setCaps(capsRes.data);
         if (sourceRes?.code === 0) setSources(sourceRes.data ?? []);
@@ -343,6 +257,7 @@ export default function InboundPage() {
               probe: latestProbe(i.probe, previous.get(i.id)?.probe),
             }));
           });
+          setLoadError("");
           markPageCached(PAGE);
           setSelectedIds((prev) => {
             if (prev.size === 0) return prev;
@@ -350,8 +265,12 @@ export default function InboundPage() {
 
             return new Set([...prev].filter((id) => alive.has(id)));
           });
-        } else if (!silent) {
-          toast.error(inboundRes.msg || "获取入站列表失败");
+        } else {
+          // Shown in place of the list as long as there is none.
+          setLoadError(inboundRes.msg || "获取入站列表失败");
+          if (!silent && pageCached(PAGE)) {
+            toast.error(inboundRes.msg || "获取入站列表失败");
+          }
         }
       } catch {
         if (!silent) toast.error("加载数据失败");
@@ -451,11 +370,16 @@ export default function InboundPage() {
       const res = await toggleInbound(item.id, !item.enabled);
 
       if (res.code !== 0) {
-        toast.error(res.msg || "操作失败");
-      } else if (res.msg && res.msg !== "操作成功") {
-        toast(res.msg, { icon: "⚠️" });
+        toast.error(res.msg || "操作失败", { duration: 8000 });
+      } else {
+        setInbounds((prev) =>
+          prev.map((i) =>
+            i.id === item.id ? { ...i, enabled: !item.enabled } : i,
+          ),
+        );
+        if (res.msg && res.msg !== "操作成功") toast(res.msg, { icon: "⚠️" });
       }
-      await loadData(false);
+      void loadData(false);
     } finally {
       setToggling(null);
     }
@@ -646,14 +570,69 @@ export default function InboundPage() {
 
   const gridClass = "flex flex-col";
 
+  /** What can be done with a node: its dialog and its row's menu. */
+  const listActions = (item: InboundApiItem): SheetAction[] => {
+    const share = {
+      key: "share",
+      label: "分享",
+      onPress: () => setSharing(item),
+    };
+    const relay = {
+      key: "relay",
+      label: "中转",
+      onPress: () => setRelaying(item),
+    };
+    const details = {
+      key: "details",
+      label: "参数",
+      onPress: () => setDetails(item),
+    };
+    const tags = { key: "tags", label: "标签", onPress: () => openTags(item) };
+    const remove: SheetAction = {
+      key: "delete",
+      label: "删除",
+      color: "danger",
+      onPress: () => setConfirm({ action: "delete", item }),
+    };
+
+    if (item.external) {
+      return [
+        share,
+        relay,
+        details,
+        { key: "edit", label: "编辑", onPress: () => setExternalEdit(item) },
+        tags,
+        remove,
+      ];
+    }
+
+    return [
+      share,
+      relay,
+      ...(item.kernelType === "snell"
+        ? []
+        : [{ key: "split", label: "出站", onPress: () => setSplitting(item) }]),
+      details,
+      { key: "edit", label: "编辑", onPress: () => openEdit(item) },
+      tags,
+      {
+        key: "reset",
+        label: "重置流量",
+        onPress: () => setConfirm({ action: "reset", item }),
+      },
+      {
+        key: "regenerate",
+        label: "换密钥",
+        onPress: () => setConfirm({ action: "regenerate", item }),
+      },
+      remove,
+    ];
+  };
+
   const renderInbound = (item: InboundApiItem) => {
-    const probe = item.probe?.skipped ? undefined : item.probe;
-    const kernelBad =
-      item.enabled && !item.external && item.kernelStatus !== "running";
-    // A stopped kernel explains a failed probe, so it is shown instead.
-    const unreachable =
-      item.enabled && !kernelBad && probe !== undefined && !probe.ok;
-    const running = item.enabled && !kernelBad && !unreachable;
+    const { probe, kernelBad, failed, unreachable, exitDown, running, text } =
+      inboundState(item);
+    const ruleExitsDown = item.exitProblems?.filter((p) => !p.default) ?? [];
     // The group header already names the server.
     const where = item.external
       ? grouped
@@ -676,25 +655,16 @@ export default function InboundPage() {
       ) : null;
     const activate = () =>
       selectMode ? toggleSelect(item.id) : setSheetFor(item.id);
-    const dotClass = unreachable
-      ? "bg-danger"
-      : running
-        ? "bg-success"
-        : item.enabled
-          ? "bg-warning"
-          : "bg-default-300";
-    const stateText = unreachable
-      ? `连不上：${probe?.error ?? ""}`
-      : running
-        ? probe
-          ? item.external
-            ? `可连接 · ${probe.latencyMs} ms`
-            : "可连接"
-          : "运行中"
-        : item.enabled
-          ? kernelStatusText(item.kernelStatus)
-          : "已停用";
+    const dotClass =
+      failed || unreachable || (exitDown && !kernelBad)
+        ? "bg-danger"
+        : running
+          ? "bg-success"
+          : item.enabled
+            ? "bg-warning"
+            : "bg-default-300";
 
+    const actions = listActions(item);
     const badges = (
       <>
         <TagChips max={3} tags={item.tags} />
@@ -728,16 +698,45 @@ export default function InboundPage() {
         {item.outboundId > 0 && (
           <Chip
             className="shrink-0 whitespace-nowrap"
-            color={item.outboundMissing ? "danger" : "warning"}
+            color={item.outboundMissing ? "danger" : "primary"}
             size="sm"
-            title={
-              item.outboundMissing
-                ? "出站节点已删除"
-                : `经 ${item.outboundName} 出站`
-            }
+            title="流量不从本服务器直接出去，在「出站」里设置"
             variant="flat"
           >
-            {item.outboundMissing ? "出站已删除" : "链式"}
+            {item.outboundMissing ? "出口已删除" : `经 ${item.outboundName}`}
+          </Chip>
+        )}
+        {unreachable && (
+          <Chip
+            className="shrink-0 whitespace-nowrap"
+            color="danger"
+            size="sm"
+            title={probe?.from || "从面板服务器检测"}
+            variant="flat"
+          >
+            {text}
+          </Chip>
+        )}
+        {exitDown && !item.outboundMissing && (
+          <Chip
+            className="shrink-0 whitespace-nowrap"
+            color="danger"
+            size="sm"
+            title={exitDetail([exitDown])}
+            variant="flat"
+          >
+            {exitBadge(exitDown)}
+          </Chip>
+        )}
+        {ruleExitsDown.length > 0 && (
+          <Chip
+            className="shrink-0 whitespace-nowrap"
+            color="warning"
+            size="sm"
+            title={exitDetail(ruleExitsDown)}
+            variant="flat"
+          >
+            分流出口不可用
           </Chip>
         )}
         {item.splitRules?.length > 0 && (
@@ -756,7 +755,13 @@ export default function InboundPage() {
           </Chip>
         )}
         {kernelBad && (
-          <Chip color="warning" size="sm" variant="flat">
+          <Chip
+            className="shrink-0 whitespace-nowrap"
+            color={failed ? "danger" : "warning"}
+            size="sm"
+            title={text}
+            variant="flat"
+          >
             {kernelStatusText(item.kernelStatus)}
           </Chip>
         )}
@@ -764,90 +769,23 @@ export default function InboundPage() {
     );
 
     return (
-      <div
+      <InboundRow
         key={item.id}
-        aria-pressed={selectMode ? selected : undefined}
-        className={`group flex w-full cursor-pointer items-center gap-3 border-b border-divider px-4 py-3.5 text-left transition-colors last:border-b-0 ${
-          selected ? "bg-primary/10" : "hover:bg-default-50/90"
-        }`}
-        role="button"
-        tabIndex={0}
-        onClick={activate}
-        onKeyDown={(e) => {
-          if (e.target !== e.currentTarget) return;
-          if (e.key === "Enter" || e.key === " ") {
-            e.preventDefault();
-            activate();
-          }
-        }}
-      >
-        {selectMode && (
-          <div
-            className="flex shrink-0"
-            role="presentation"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <Checkbox
-              aria-label={`选择 ${item.name}`}
-              isSelected={selected}
-              onValueChange={() => toggleSelect(item.id)}
-            />
-          </div>
-        )}
-        <span
-          className={`h-1.5 w-1.5 shrink-0 rounded-full ${dotClass}`}
-          title={stateText}
-        />
-        <div className="min-w-0 flex-1">
-          {/* Badges wrap under the name rather than squeezing it out. */}
-          <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1">
-            <span className="min-w-0 max-w-full truncate">{item.name}</span>
-            {badges}
-          </div>
-          <div className="truncate text-xs text-default-400">
-            {describeInbound(item)} · {item.port}
-            {where ? ` · ${where}` : ""}
-            <span className="sm:hidden">
-              {" "}
-              · {formatTraffic(item.uploadBytes + item.downloadBytes)}
-            </span>
-          </div>
-        </div>
-        {latency && (
-          <div className="flex shrink-0 justify-end sm:w-32">{latency}</div>
-        )}
-        <div
-          className="hidden w-36 shrink-0 text-right text-sm tabular-nums sm:block"
-          title={`↑ ${formatTraffic(item.uploadBytes)} · ↓ ${formatTraffic(item.downloadBytes)}`}
-        >
-          {formatTraffic(item.uploadBytes + item.downloadBytes)}
-        </div>
-        {/* Quick actions appear on hover; the row's menu has them too. */}
-        <div
-          className={`hidden shrink-0 gap-1 opacity-0 transition-opacity group-hover:opacity-100 ${selectMode ? "" : "md:flex"}`}
-          role="presentation"
-          onClick={(e) => e.stopPropagation()}
-        >
-          <Button size="sm" variant="light" onPress={() => setSharing(item)}>
-            分享
-          </Button>
-          <Button size="sm" variant="light" onPress={() => setRelaying(item)}>
-            中转
-          </Button>
-        </div>
-        <div
-          className={`shrink-0 ${selectMode ? "hidden" : ""}`}
-          role="presentation"
-          onClick={(e) => e.stopPropagation()}
-        >
-          <Switch
-            isDisabled={toggling === item.id}
-            isSelected={item.enabled}
-            size="sm"
-            onValueChange={() => handleToggle(item)}
-          />
-        </div>
-      </div>
+        actions={actions}
+        activate={activate}
+        badges={badges}
+        dotClass={dotClass}
+        handleToggle={handleToggle}
+        item={item}
+        latency={latency}
+        selectMode={selectMode}
+        selected={selected}
+        setSheetFor={setSheetFor}
+        text={text}
+        toggleSelect={toggleSelect}
+        toggling={toggling}
+        where={where}
+      />
     );
   };
 
@@ -856,6 +794,8 @@ export default function InboundPage() {
   }
 
   const sheetItem = inbounds.find((i) => i.id === sheetFor) ?? null;
+  const sheetState = sheetItem && inboundState(sheetItem);
+  const notices = kernelNotices(inbounds);
   const tabs: Array<{
     key: PageTab | "relay";
     label: string;
@@ -1030,7 +970,24 @@ export default function InboundPage() {
             </div>
           )}
 
-          {filtered.length === 0 ? (
+          {notices.length > 0 && (
+            <div className="mb-4 space-y-1 break-words rounded-xl bg-warning/10 p-3 text-sm">
+              {notices.map((n) => (
+                <p key={n}>{n}</p>
+              ))}
+            </div>
+          )}
+
+          {inbounds.length === 0 && loadError ? (
+            <EmptyHint
+              action={{
+                key: "reload",
+                label: "重新加载",
+                onPress: () => void loadData(true),
+              }}
+              text={loadError}
+            />
+          ) : filtered.length === 0 ? (
             <Card className="shadow-sm bg-default-50/50">
               <CardBody className="text-center py-16 flex flex-col items-center justify-center gap-3">
                 <h3 className="text-lg font-medium">
@@ -1106,105 +1063,7 @@ export default function InboundPage() {
       )}
 
       <ActionSheet
-        actions={
-          sheetItem?.external
-            ? [
-                {
-                  key: "share",
-                  label: "分享",
-                  color: "primary" as const,
-                  onPress: () => setSharing(sheetItem),
-                },
-                {
-                  key: "relay",
-                  label: "中转",
-                  color: "secondary" as const,
-                  onPress: () => setRelaying(sheetItem),
-                },
-                {
-                  key: "details",
-                  label: "参数",
-                  onPress: () => setDetails(sheetItem),
-                },
-                {
-                  key: "edit",
-                  label: "编辑",
-                  onPress: () => setExternalEdit(sheetItem),
-                },
-                {
-                  key: "tags",
-                  label: "标签",
-                  onPress: () => openTags(sheetItem),
-                },
-                {
-                  key: "delete",
-                  label: "删除",
-                  color: "danger" as const,
-                  onPress: () =>
-                    setConfirm({ action: "delete", item: sheetItem }),
-                },
-              ]
-            : sheetItem
-              ? [
-                  {
-                    key: "share",
-                    label: "分享",
-                    color: "primary" as const,
-                    onPress: () => setSharing(sheetItem),
-                  },
-                  {
-                    key: "relay",
-                    label: "中转",
-                    color: "secondary" as const,
-                    onPress: () => setRelaying(sheetItem),
-                  },
-                  ...(sheetItem.kernelType === "snell"
-                    ? []
-                    : [
-                        {
-                          key: "split",
-                          label: "出站",
-                          color: "success" as const,
-                          onPress: () => setSplitting(sheetItem),
-                        },
-                      ]),
-                  {
-                    key: "details",
-                    label: "参数",
-                    onPress: () => setDetails(sheetItem),
-                  },
-                  {
-                    key: "edit",
-                    label: "编辑",
-                    onPress: () => openEdit(sheetItem),
-                  },
-                  {
-                    key: "tags",
-                    label: "标签",
-                    onPress: () => openTags(sheetItem),
-                  },
-                  {
-                    key: "reset",
-                    label: "重置流量",
-                    onPress: () =>
-                      setConfirm({ action: "reset", item: sheetItem }),
-                  },
-                  {
-                    key: "regenerate",
-                    label: "换密钥",
-                    onPress: () =>
-                      setConfirm({ action: "regenerate", item: sheetItem }),
-                  },
-                  {
-                    key: "delete",
-                    label: "删除",
-                    color: "danger" as const,
-                    onPress: () =>
-                      setConfirm({ action: "delete", item: sheetItem }),
-                  },
-                ]
-              : []
-        }
+        actions={sheetItem ? listActions(sheetItem) : []}
         isOpen={Boolean(sheetItem)}
         subtitle={
           sheetItem &&
@@ -1217,8 +1076,17 @@ export default function InboundPage() {
         title={sheetItem?.name ?? ""}
         onClose={() => setSheetFor(null)}
       >
-        {sheetItem && (
+        {sheetItem && sheetState && (
           <div className="space-y-2">
+            {sheetItem.enabled && !sheetState.running && (
+              <p
+                className={`break-words text-sm ${sheetState.kernelBad && !sheetState.failed ? "text-warning-700 dark:text-warning-400" : "text-danger"}`}
+              >
+                {sheetState.text}
+                {sheetState.failed &&
+                  "。请修改或先停用这个节点，这台服务器才能用上最新的配置"}
+              </p>
+            )}
             <div className="flex flex-wrap gap-1.5">
               <Chip color="primary" size="sm" variant="flat">
                 {describeInbound(sheetItem)}
@@ -1270,6 +1138,9 @@ export default function InboundPage() {
         categories={caps?.splitCategories ?? []}
         inbounds={inbounds}
         item={splitting}
+        kernelVersion={
+          kernels.find((k) => k.id === splitting?.kernelId)?.installedVersion
+        }
         onClose={() => setSplitting(null)}
         onSaved={() => loadData(false)}
       />
@@ -1394,7 +1265,10 @@ export default function InboundPage() {
                   <p className="text-small text-default-500">
                     {confirm.item.external && confirm.action === "delete"
                       ? "只删除面板里的记录和相关中转，原服务器上的节点不受影响。"
-                      : CONFIRM_TEXT[confirm.action].body}
+                      : confirm.action === "regenerate" &&
+                          !MULTI_USER_PROTOCOLS.has(confirm.item.protocol)
+                        ? "会更换这个节点的密码或密钥。这种协议所有人共用一份，大家原来的配置都会失效：用节点分享链接的客户端需要重新导入，用订阅的成员要更新一次订阅。"
+                        : CONFIRM_TEXT[confirm.action].body}
                   </p>
                 </ModalBody>
                 <ModalFooter>

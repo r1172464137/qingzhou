@@ -8,13 +8,18 @@ export interface NodeApiItem {
   sshConfig?: NodeSshConfigApiItem | null;
   inx?: number;
   notifyEvents?: NodeNotifyEvents;
-  /** Why the agent cannot use nftables (no permission, not installed). */
+  /**
+   * Why the agent cannot use nftables (no permission, not installed), or, for a
+   * server in nftables mode, why the panel cannot manage it over SSH.
+   */
   nftError?: string;
   remark?: string;
   expiryTime?: number;
   renewalCycle?: "month" | "quarter" | "year" | "";
   expiryReminderDismissed?: number;
   syncError?: string;
+  /** A connected server's last report, as the realtime socket sends it. */
+  live?: Record<string, number>;
   [key: string]: unknown;
 }
 
@@ -49,6 +54,7 @@ export interface ForwardApiItem {
   tunnelTrafficRatio?: number;
   inIp?: string;
   inPort?: number;
+  listenIp?: string;
   remoteAddr?: string;
   inFlow?: number;
   outFlow?: number;
@@ -74,34 +80,6 @@ export interface UserTunnelApiItem {
   inNodePortSta?: number;
   inNodePortEnd?: number;
   speedId?: number | null;
-  [key: string]: unknown;
-}
-
-export interface UserTunnelPermissionApiItem {
-  id: number;
-  userId: number;
-  tunnelId: number;
-  tunnelName: string;
-  status: number;
-  flow: number;
-  flowMiB?: number;
-  num: number;
-  expTime: number;
-  flowResetTime: number;
-  speedId?: number | null;
-  speedLimitName?: string;
-  inFlow: number;
-  outFlow: number;
-  tunnelFlow?: number;
-  [key: string]: unknown;
-}
-
-export interface StatisticsFlowApiItem {
-  id: number;
-  userId: number;
-  flow: number;
-  totalFlow: number;
-  time: string;
   [key: string]: unknown;
 }
 
@@ -155,6 +133,7 @@ export interface BatchOperationResult {
   successCount: number;
   failCount: number;
   failures?: BatchOperationFailure[];
+  warnings?: string[];
   [key: string]: unknown;
 }
 
@@ -179,6 +158,8 @@ export interface TunnelDeletePreviewApiData {
   tunnelName: string;
   forwardCount: number;
   sampleForwards: TunnelDeletePreviewForwardApiItem[];
+  /** Nodes whose relay lines go with the rules. */
+  relayNodes?: string[];
   [key: string]: unknown;
 }
 
@@ -710,7 +691,10 @@ export interface InboundApiItem {
   id: number;
   kernelId: number;
   kernelType: string;
+  /** Its kernel's status; "failed" when this node is what it cannot start. */
   kernelStatus: string;
+  /** What the server objects to, also when it goes on with its old config. */
+  kernelProblem?: string;
   /** Imported node: not deployed by the panel, only relayed and shared. */
   external: boolean;
   /** Remote subscription the imported node came from. */
@@ -752,10 +736,22 @@ export interface InboundApiItem {
   outboundName?: string;
   /** The chain target was deleted; traffic is dropped until changed. */
   outboundMissing?: boolean;
+  /** Exits of this node that cannot carry traffic now. */
+  exitProblems?: ExitProblem[];
   /** 分流 rules, tried in order before the default exit. */
   splitRules: SplitRule[];
   /** The user's labels, for telling nodes apart in the list. */
   tags?: string[];
+}
+
+/** A node other traffic leaves through, and why it cannot right now. */
+export interface ExitProblem {
+  id: number;
+  name: string;
+  /** "服务器离线", "已停用", "内核未运行", "没有启动", "连不上"… */
+  reason: string;
+  /** Everything goes this way, not only what a rule sends there. */
+  default?: boolean;
 }
 
 export interface InboundMutationPayload {
@@ -800,6 +796,18 @@ export interface InboundShareEntry {
   conf?: string;
 }
 
+/**
+ * Whether a relay line can carry traffic: a server on its way may be offline,
+ * or the last check of the line may not have got through.
+ */
+export type RelayState =
+  | "ok"
+  | "offline"
+  | "unreachable"
+  | "partly"
+  | "paused"
+  | "deleted";
+
 export interface InboundRelayApiItem {
   id: number;
   inboundId: number;
@@ -811,6 +819,9 @@ export interface InboundRelayApiItem {
   forwardName: string;
   forwardStatus: number;
   forwardExists: boolean;
+  state?: RelayState;
+  /** What is in the way: the offline servers, or the leg that failed. */
+  stateDetail?: string;
   tunnelId: number;
   tunnelName: string;
   remoteAddr: string;
@@ -840,9 +851,4 @@ export interface RelayLatency extends InboundProbe {
   entryNodeId?: number;
   hops: RelayHop[];
   pathMs?: number;
-}
-
-export interface SubInfoApiData {
-  token: string;
-  path: string;
 }

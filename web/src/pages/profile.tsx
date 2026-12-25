@@ -359,7 +359,7 @@ export default function ProfilePage() {
 
   return (
     <div className="flex min-h-full flex-col px-4 py-5 lg:px-7 lg:py-6">
-      <div className="mx-auto w-full max-w-2xl flex-1">
+      <div className="w-full max-w-2xl flex-1">
         <PageHeader
           description="修改用户名和密码，管理通行证密钥和 GitHub 绑定"
           title="账号与登录"
@@ -401,6 +401,7 @@ export default function ProfilePage() {
         classNames={{
           base: "!w-[calc(100%-32px)] !mx-auto sm:!w-full overflow-hidden",
         }}
+        isDismissable={false}
         isOpen={isOpen}
         placement="center"
         scrollBehavior="inside"

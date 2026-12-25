@@ -2,6 +2,7 @@ package kernel
 
 import (
 	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -57,20 +58,38 @@ func TestTemplateBuilderAllFormats(t *testing.T) {
 					t.Fatal(cfg.Rules)
 				}
 			case TemplateSingbox:
-				var cfg struct {
+				type profile struct {
+					Inbounds []map[string]interface{} `json:"inbounds"`
+					DNS      struct {
+						Rules []map[string]interface{} `json:"rules"`
+						Final string                   `json:"final"`
+					} `json:"dns"`
 					Route struct {
 						Rules []map[string]interface{} `json:"rules"`
 						Final string                   `json:"final"`
 					} `json:"route"`
 				}
+				var cfg, builtin profile
 				if err := json.Unmarshal([]byte(body), &cfg); err != nil {
 					t.Fatal(err)
 				}
-				// download_detour works from sing-box 1.12 (http_clients is 1.14+).
+				plain, _, _ := Subscription(kind, namedEndpoints("美国 01"), SubOptions{})
+				if err := json.Unmarshal([]byte(plain), &builtin); err != nil {
+					t.Fatal(err)
+				}
+				// Phones need the TUN, and names answered where the traffic goes.
+				if !reflect.DeepEqual(cfg.Inbounds, builtin.Inbounds) || !reflect.DeepEqual(cfg.Route.Rules[:2], builtin.Route.Rules[:2]) {
+					t.Fatalf("inbounds of the built-in profile: %s", body)
+				}
+				if dns := cfg.DNS; dns.Rules[0]["server"] != "dns-local" || dns.Rules[1]["server"] != "dns-remote" || dns.Final != "dns-remote" ||
+					len(dns.Rules) != len(b.Rules)-1 {
+					t.Fatalf("dns: %+v", dns)
+				}
+				// download_detour works from sing-box 1.12 (http_client is 1.14+).
 				if strings.Contains(content, "http_client") || !strings.Contains(content, `"download_detour"`) {
 					t.Fatalf("rule sets must download on 1.12+: %s", content)
 				}
-				if cfg.Route.Rules[1]["outbound"] != "direct" || cfg.Route.Rules[2]["action"] != "reject" || cfg.Route.Final != builderMain || strings.Contains(string(body), "{all}") || strings.Contains(string(body), `"filter"`) {
+				if cfg.Route.Rules[2]["outbound"] != "direct" || cfg.Route.Rules[3]["action"] != "reject" || cfg.Route.Final != builderMain || strings.Contains(string(body), "{all}") || strings.Contains(string(body), `"filter"`) {
 					t.Fatalf("routing: %s", body)
 				}
 			case TemplateSurge:
@@ -163,7 +182,7 @@ func TestServiceSelectorsDefaultAndRouting(t *testing.T) {
 			if err := json.Unmarshal([]byte(body), &cfg); err != nil {
 				t.Fatal(err)
 			}
-			if cfg.Route.Rules[1]["outbound"] == builderMain || cfg.Route.Rules[2]["outbound"] == "direct" || cfg.Route.Rules[3]["action"] != "reject" || cfg.Route.Final != "漏网之鱼" {
+			if cfg.Route.Rules[2]["outbound"] == builderMain || cfg.Route.Rules[3]["outbound"] == "direct" || cfg.Route.Rules[4]["action"] != "reject" || cfg.Route.Final != "漏网之鱼" {
 				t.Fatalf("routing: %s", body)
 			}
 		} else if kind == TemplateClash {

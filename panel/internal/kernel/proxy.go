@@ -4,15 +4,18 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
+	"unicode"
 )
 
 // Proxy is an imported node in the Mihomo (Clash Meta) proxy schema. Like
 // Sub-Store, every import format is parsed into this one shape and every
 // subscription format is produced from it, so no parameter is lost when a
-// node only passes through the panel.
+// node only passes through the panel. What Mihomo has no option for is kept
+// beside its options: see grpcModeKey, and xhttp-opts.extra in Xray's form.
 type Proxy map[string]interface{}
 
 // importTypes maps the supported Mihomo proxy types to the panel's protocol
@@ -48,14 +51,46 @@ type ImportedNode struct {
 func (p Proxy) str(k string) string {
 	switch v := p[k].(type) {
 	case string:
-		return strings.TrimSpace(v)
+		return oneLine(v)
 	case nil:
 		return ""
 	case float64:
 		return strconv.FormatFloat(v, 'f', -1, 64)
 	default:
-		return strings.TrimSpace(fmt.Sprint(v))
+		return oneLine(fmt.Sprint(v))
 	}
+}
+
+// breaksLine finds the characters that end a line or show nothing.
+func breaksLine(r rune) bool { return unicode.IsControl(r) || r == '\u2028' || r == '\u2029' }
+
+// oneLine keeps a provider's value where it belongs: a line break in it would
+// add lines of its own to the profiles that have a node per line.
+func oneLine(s string) string {
+	return strings.TrimSpace(strings.Map(func(r rune) rune {
+		if breaksLine(r) {
+			return -1
+		}
+		return r
+	}, s))
+}
+
+var vmessCiphers = []string{"auto", "none", "zero", "aes-128-gcm", "aes-128-cfb", "chacha20-poly1305"}
+
+// fixVMessCipher makes sure that a client knows the method: Mihomo and sing-box
+// refuse a whole profile for one they do not.
+func (p Proxy) fixVMessCipher() {
+	if p.Type() != "vmess" {
+		return
+	}
+	cipher := strings.ToLower(p.str("cipher"))
+	if cipher == "chacha20-ietf-poly1305" {
+		cipher = "chacha20-poly1305"
+	}
+	if !slices.Contains(vmessCiphers, cipher) {
+		cipher = "auto"
+	}
+	p["cipher"] = cipher
 }
 
 func (p Proxy) num(k string) int {
@@ -103,19 +138,19 @@ func (p Proxy) strs(k string) []string {
 	switch v := p[k].(type) {
 	case []interface{}:
 		for _, x := range v {
-			if s := strings.TrimSpace(fmt.Sprint(x)); s != "" {
+			if s := oneLine(fmt.Sprint(x)); s != "" {
 				out = append(out, s)
 			}
 		}
 	case []string:
 		for _, s := range v {
-			if s = strings.TrimSpace(s); s != "" {
+			if s = oneLine(s); s != "" {
 				out = append(out, s)
 			}
 		}
 	case string:
 		for _, s := range strings.Split(v, ",") {
-			if s = strings.TrimSpace(s); s != "" {
+			if s = oneLine(s); s != "" {
 				out = append(out, s)
 			}
 		}
@@ -126,6 +161,8 @@ func (p Proxy) strs(k string) []string {
 // set stores v unless it is empty, keeping generated maps tidy.
 func (p Proxy) set(k string, v interface{}) {
 	switch t := v.(type) {
+	case nil:
+		return
 	case string:
 		if t == "" {
 			return
@@ -245,18 +282,21 @@ func ProxyParams(p Proxy) [][2]string {
 
 // forEndpoint renders the proxy for one endpoint. Relays dial a different
 // address, so a domain the node was reached by is kept as the TLS server
-// name and WebSocket Host, and port hopping (one forwarded port) is dropped.
+// name and WebSocket Host, and port hopping (one forwarded port) and XHTTP's
+// separate download address are dropped.
 func (p Proxy) forEndpoint(e Endpoint) Proxy {
 	out := p.clone()
 	orig := p.str("server")
 	out["name"] = e.Name
 	out["server"] = strings.Trim(e.Host, "[]")
 	out["port"] = e.Port
+	out.fixVMessCipher()
 	if e.Direct {
 		return out
 	}
 	delete(out, "ports")
 	delete(out, "hop-interval")
+	out.dropXHTTPDownload()
 	if orig == "" || net.ParseIP(orig) != nil {
 		return out
 	}

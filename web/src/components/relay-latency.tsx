@@ -57,12 +57,18 @@ export function RelayLatencyCell({
   probing?: boolean;
   onProbe: () => void;
 }) {
-  const pathOnly = latency?.points?.[0]?.name === PATH_POINT;
+  const path = latency?.points?.[0];
+  const pathOnly = path?.name === PATH_POINT;
+  // Its error names the leg, which the details list anyway: too long for a row.
+  const probe =
+    latency && pathOnly && !path.ok
+      ? { ...latency, points: [{ ...path, error: "不通" }] }
+      : latency;
 
   return (
     <LatencyCell
       footer={latency && <RelayPath latency={latency} />}
-      probe={latency}
+      probe={probe}
       probing={probing}
       title={pathOnly ? "中转路径延迟" : "经中转到各测试点（估算）"}
       onProbe={onProbe}

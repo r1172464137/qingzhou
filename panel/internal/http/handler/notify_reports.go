@@ -3,6 +3,8 @@ package handler
 import (
 	"context"
 	"fmt"
+	"log"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -17,6 +19,8 @@ const (
 	notifyConfigDailyHour     = "notify_daily_hour"
 	notifyConfigDailyLast     = "notify_daily_last"
 	notifyConfigDailySnapshot = "notify_daily_inbound_total"
+	notifyConfigSentNodes     = "notify_sent_nodes"
+	notifyConfigSentSubs      = "notify_sent_subscriptions"
 
 	notifyFlowWarnRatio  = 0.9
 	notifyCheckInterval  = 10 * time.Minute
@@ -38,27 +42,63 @@ func formatBytes(n int64) string {
 	return fmt.Sprintf("%.2f %s", v, units[i])
 }
 
-// alertOnce records key and reports whether it is new.
-func (n *notifier) alertOnce(key string) bool {
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	if n.alerted[key] {
-		return false
-	}
-	n.alerted[key] = true
-	return true
+// reminder is a problem that lasts until somebody deals with it.
+type reminder struct {
+	key                   string
+	nodeID                int64 // 0 unless a server is meant
+	event, title, message string
 }
 
-// clearAlerts forgets keys with the prefix, so the alert can fire again
-// (e.g. after a user's traffic was reset).
-func (n *notifier) clearAlerts(prefix string) {
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	for k := range n.alerted {
-		if strings.HasPrefix(k, prefix) {
-			delete(n.alerted, k)
+// remindOnce sends the reminders that are due and were not sent yet. The keys of
+// those sent are stored, so a restart does not repeat them. One that is no longer
+// due is forgotten, and sent again when it comes back.
+func (h *Handler) remindOnce(stored string, due []reminder, now time.Time) {
+	cfg, err := h.repo.GetConfigsByNames([]string{stored})
+	if err != nil {
+		return
+	}
+	sent := strings.Fields(cfg[stored])
+	var keep []string
+	reachable := true
+	for _, r := range due {
+		if slices.Contains(sent, r.key) {
+			keep = append(keep, r.key)
+			continue
+		}
+		// One that is switched off or that nobody took is not stored: it comes
+		// once it is enabled, or in the next round.
+		if settings, app, ok := h.notifyConfigForNode(r.nodeID, r.event); ok && reachable {
+			if reachable = h.deliver(settings, app, r); reachable {
+				keep = append(keep, r.key)
+			}
 		}
 	}
+	if keys := strings.Join(keep, " "); keys != cfg[stored] {
+		if err := h.repo.UpsertConfig(stored, keys, now.UnixMilli()); err != nil {
+			log.Printf("sent reminders not stored, they will come again: %v", err)
+		}
+	}
+}
+
+// deliver sends a reminder now and reports whether any channel has taken it. A
+// channel that has not gets it with the other messages that wait for it.
+func (h *Handler) deliver(settings notifySettings, app string, r reminder) bool {
+	msg := notifyMessage{Event: r.event, Title: r.title, Message: r.message, Time: time.Now().UnixMilli(), App: app}
+	var missed []notifyChannel
+	channels := h.notifier.channels(settings)
+	for _, c := range channels {
+		if err := c.send(context.Background(), msg); err != nil {
+			log.Printf("reminder by %s failed: %v", c.name, err)
+			missed = append(missed, c)
+		}
+	}
+	if len(missed) == len(channels) {
+		return false
+	}
+	for _, c := range missed {
+		h.notifier.queue(c.name).add(c, msg)
+	}
+	return true
 }
 
 func expiryText(expMs int64, now time.Time) (string, bool) {
@@ -73,52 +113,59 @@ func expiryText(expMs int64, now time.Time) (string, bool) {
 // checkUserReminders reports shared subscriptions near their traffic limit
 // or expiry.
 func (h *Handler) checkUserReminders(now time.Time) {
-	if h.notifier == nil {
+	subs, err := h.repo.ListSubscriptions()
+	if err != nil {
 		return
 	}
-	window := time.Duration(notifyUserExpiryDays) * 24 * time.Hour
-	if subs, err := h.repo.ListSubscriptions(); err == nil {
-		for _, s := range subs {
-			if isShare(&s) && s.Enabled == 1 {
-				h.checkSubQuota(&s)
-			}
-			if !isShare(&s) || s.Enabled != 1 || s.ExpireTime == 0 || time.UnixMilli(s.ExpireTime).Sub(now) > window {
-				continue
-			}
-			if !h.notifier.alertOnce(fmt.Sprintf("sub:%d:%d", s.ID, s.ExpireTime)) {
-				continue
-			}
-			text, expired := expiryText(s.ExpireTime, now)
-			title := "分享订阅即将到期"
-			if expired {
-				title = "分享订阅已到期，已断开"
-			}
-			h.notify(notifyEventUserQuota, title, fmt.Sprintf("订阅：%s\n到期：%s", s.Name, text))
-		}
+	names, err := h.repo.UserNames()
+	if err != nil {
+		return
 	}
+	var due []reminder
+	for i := range subs {
+		s := &subs[i]
+		if !isShare(s) || s.Enabled != 1 {
+			continue
+		}
+		owner := "未分配"
+		if s.UserID != 0 {
+			owner = names[s.UserID]
+		}
+		label := fmt.Sprintf("订阅：%s #%d · %s\n", s.Name, s.ID, owner)
+		if r, ok := quotaReminder(s, label); ok {
+			due = append(due, r)
+		}
+		if s.ExpireTime == 0 || time.UnixMilli(s.ExpireTime).Sub(now) > notifyUserExpiryDays*24*time.Hour {
+			continue
+		}
+		text, expired := expiryText(s.ExpireTime, now)
+		title := "分享订阅即将到期"
+		if expired {
+			title = "分享订阅已到期，已断开"
+		}
+		due = append(due, reminder{
+			key: fmt.Sprintf("expiry:%d:%d", s.ID, s.ExpireTime), event: notifyEventUserQuota, title: title,
+			message: label + "到期：" + text,
+		})
+	}
+	h.remindOnce(notifyConfigSentSubs, due, now)
 }
 
-// checkSubQuota reports a share subscription near or at its traffic limit.
-func (h *Handler) checkSubQuota(s *model.Subscription) {
-	key := fmt.Sprintf("subflow:%d:", s.ID)
+// quotaReminder is about a share subscription near or at its traffic limit. Its
+// key holds the start of the period: after a reset it is another one.
+func quotaReminder(s *model.Subscription, label string) (reminder, bool) {
 	used, limit := subUsed(s), s.TrafficLimit
+	r := reminder{event: notifyEventUserQuota, message: fmt.Sprintf("%s已用：%s / %s", label, formatBytes(used), formatBytes(limit))}
 	switch {
-	case limit <= 0:
+	case limit <= 0 || float64(used) < float64(limit)*notifyFlowWarnRatio:
+		return r, false
 	case used >= limit:
-		if h.notifier.alertOnce(key + "full") {
-			h.notifier.alertOnce(key + "warn")
-			h.notify(notifyEventUserQuota, "分享订阅流量已用完，已断开",
-				fmt.Sprintf("订阅：%s\n已用：%s / %s", s.Name, formatBytes(used), formatBytes(limit)))
-		}
-	case float64(used) >= float64(limit)*notifyFlowWarnRatio:
-		if h.notifier.alertOnce(key + "warn") {
-			h.notify(notifyEventUserQuota, "分享订阅流量即将用完",
-				fmt.Sprintf("订阅：%s\n已用：%s / %s（%.0f%%）", s.Name, formatBytes(used), formatBytes(limit),
-					float64(used)*100/float64(limit)))
-		}
+		r.key, r.title = fmt.Sprintf("full:%d:%d", s.ID, subTrafficSince(s)), "分享订阅流量已用完，已断开"
 	default:
-		h.notifier.clearAlerts(key)
+		r.key, r.title = fmt.Sprintf("warn:%d:%d", s.ID, subTrafficSince(s)), "分享订阅流量即将用完"
+		r.message += fmt.Sprintf("（%.0f%%）", float64(used)*100/float64(limit))
 	}
+	return r, true
 }
 
 // dailyReportHour is the configured hour (0-23) in the panel's time zone.

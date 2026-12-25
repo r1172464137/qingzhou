@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"os"
 	"os/exec"
@@ -228,8 +229,17 @@ func writeSet(b *strings.Builder, name, typ string, elems []string) {
 // Hop ranges are redirected before filtering, so counters and whitelists see
 // the inbound port. Only traffic addressed to this host is redirected; the
 // output hook covers clients running on the node itself.
-func nftScript(rules []counterRule, guards map[int64]allowGuard, hops []hopRule, users []int64) string {
+//
+// start gives counters the value to go on from.
+func nftScript(rules []counterRule, guards map[int64]allowGuard, hops []hopRule, users []int64, start map[string]int64) string {
 	var b strings.Builder
+	counter := func(name string) {
+		if bytes := start[name]; bytes > 0 {
+			fmt.Fprintf(&b, "\tcounter %s { packets 0 bytes %d }\n", name, bytes)
+			return
+		}
+		fmt.Fprintf(&b, "\tcounter %s {}\n", name)
+	}
 	fmt.Fprintf(&b, "table inet %s {}\n", nftTable)
 	fmt.Fprintf(&b, "delete table inet %s\n", nftTable)
 	if len(rules) == 0 && len(users) == 0 {
@@ -237,12 +247,12 @@ func nftScript(rules []counterRule, guards map[int64]allowGuard, hops []hopRule,
 	}
 	fmt.Fprintf(&b, "table inet %s {\n", nftTable)
 	for _, r := range rules {
-		fmt.Fprintf(&b, "\tcounter %s {}\n", r.name("in"))
-		fmt.Fprintf(&b, "\tcounter %s {}\n", r.name("out"))
+		counter(r.name("in"))
+		counter(r.name("out"))
 	}
 	for _, id := range users {
-		fmt.Fprintf(&b, "\tcounter %s {}\n", userCounterName("up", id))
-		fmt.Fprintf(&b, "\tcounter %s {}\n", userCounterName("down", id))
+		counter(userCounterName("up", id))
+		counter(userCounterName("down", id))
 	}
 	guarded := make([]int64, 0, len(guards))
 	for id := range guards {
@@ -264,8 +274,12 @@ func nftScript(rules []counterRule, guards map[int64]allowGuard, hops []hopRule,
 	for _, r := range rules {
 		fmt.Fprintf(&b, "\t\t%s dport %d counter name %s\n", r.Proto, r.Port, r.name("in"))
 	}
+	// Answers are downloads, and so is what a peer sends that spoke first, as in
+	// calls and games. The upload to an exit on the same server passes here as
+	// well: it goes the way of the first packet and has the mark of its socket.
 	for _, id := range users {
-		fmt.Fprintf(&b, "\t\tct mark 0x%08x counter name %s\n", userMarkBase|id, userCounterName("down", id))
+		fmt.Fprintf(&b, "\t\tct direction reply ct mark 0x%08x counter name %s\n", userMarkBase|id, userCounterName("down", id))
+		fmt.Fprintf(&b, "\t\tct direction original meta mark != 0x%08[1]x ct mark 0x%08[1]x counter name %[2]s\n", userMarkBase|id, userCounterName("down", id))
 	}
 	b.WriteString("\t}\n\tchain output {\n\t\ttype filter hook output priority -150; policy accept;\n")
 	for _, r := range rules {
@@ -292,10 +306,15 @@ type nftState struct {
 	Table     string `json:"table,omitempty"`
 	Signature string `json:"signature"`
 	Epoch     string `json:"epoch"`
+	// Retired holds the last value of counters that left the table. They are
+	// still reported: what a member used right before being taken off would be
+	// lost otherwise. A counter that comes back goes on from there.
+	Retired map[string]int64 `json:"retired,omitempty"`
 }
 
-// nftCounters owns the Qingzhou kernel table. The epoch changes whenever the
-// table is rebuilt so the panel knows the counters restarted from zero.
+// nftCounters owns the Qingzhou kernel table. Every change of a member or an
+// entry rebuilds the table; the counters go on in the new one. The epoch
+// changes when they start from zero (after a reboot), so the panel knows.
 type nftCounters struct {
 	mu        sync.Mutex
 	statePath string
@@ -374,23 +393,60 @@ func (n *nftCounters) sync(ports []Port, users []int64) error {
 	}
 	rules := expandPorts(ports)
 	users = sortedUsers(users)
-	script := nftScript(rules, expandGuards(ports), expandHops(ports), users)
-	sig := hashString(script)
+	script := func(start map[string]int64) string {
+		return nftScript(rules, expandGuards(ports), expandHops(ports), users, start)
+	}
+	sig := hashString(script(nil))
 
 	if sig == n.state.Signature && ((len(rules) == 0 && len(users) == 0) || exists) {
 		n.lastErr = ""
 		return nil
 	}
-	if _, err := nftRunner(ctx, script, "-f", "-"); err != nil {
+	state := nftState{Table: nftTable, Signature: sig, Epoch: newEpoch()}
+	var values map[string]int64
+	switch {
+	case n.state.Epoch == "":
+	case exists:
+		if current, err := n.values(ctx); err == nil {
+			state.Epoch, values = n.state.Epoch, current
+		}
+	case n.state.Signature == nothingToCount:
+		// The last entry was taken away, and the table with it.
+		state.Epoch, values = n.state.Epoch, maps.Clone(n.state.Retired)
+	}
+	if _, err := nftRunner(ctx, script(values), "-f", "-"); err != nil {
 		n.lastErr = err.Error()
 		return err
 	}
 	n.lastErr = ""
-	n.state = nftState{Table: nftTable, Signature: sig, Epoch: newEpoch()}
+	for _, r := range rules {
+		delete(values, r.name("in"))
+		delete(values, r.name("out"))
+	}
+	for _, id := range users {
+		delete(values, userCounterName("up", id))
+		delete(values, userCounterName("down", id))
+	}
+	state.Retired = values
+	n.state = state
 	if b, err := json.Marshal(n.state); err == nil {
 		_ = writeFileAtomic(n.statePath, b, 0o600)
 	}
 	return nil
+}
+
+// nothingToCount signs the state without an entry, for which there is no table.
+var nothingToCount = hashString(nftScript(nil, nil, nil, nil, nil))
+
+// retired returns what the counters held when the last entry was taken away.
+func (n *nftCounters) retired() ([]Counter, []UserCounter, string) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if len(n.state.Retired) == 0 {
+		return nil, nil, ""
+	}
+	counters, users := sortCounters(n.state.Retired)
+	return counters, users, n.state.Epoch
 }
 
 // read returns the current counters together with the epoch they belong to.
@@ -402,12 +458,42 @@ func (n *nftCounters) read() ([]Counter, []UserCounter, string, error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	out, err := nftRunner(ctx, "", "list", "counters", "table", "inet", n.state.Table)
+	values, err := n.values(ctx)
 	if err != nil {
 		return nil, nil, "", err
 	}
-	counters, users, err := parseCounters(out)
-	return counters, users, n.state.Epoch, err
+	counters, users := sortCounters(values)
+	return counters, users, n.state.Epoch, nil
+}
+
+// tableGone tells for sure that the table does not exist.
+func (n *nftCounters) tableGone() bool {
+	if nftAvailable() != nil {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	exists, err := nftTableExists(ctx)
+	return err == nil && !exists
+}
+
+// values returns every counter of the current epoch by name, with those that
+// left the table.
+func (n *nftCounters) values(ctx context.Context) (map[string]int64, error) {
+	out, err := nftRunner(ctx, "", "list", "counters", "table", "inet", nftTable)
+	if err != nil {
+		return nil, err
+	}
+	values, err := parseCounters(out)
+	if err != nil {
+		return nil, err
+	}
+	for name, bytes := range n.state.Retired {
+		if _, ok := values[name]; !ok {
+			values[name] = bytes
+		}
+	}
+	return values, nil
 }
 
 type nftCounterValue struct {
@@ -453,21 +539,35 @@ func parseCounterListing(raw []byte) ([]nftCounterValue, error) {
 	return values, nil
 }
 
-func parseCounters(raw []byte) ([]Counter, []UserCounter, error) {
-	values, err := parseCounterListing(raw)
+// parseCounters returns the listed counters of the Qingzhou table by name.
+func parseCounters(raw []byte) (map[string]int64, error) {
+	listed, err := parseCounterListing(raw)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
+	values := make(map[string]int64, len(listed))
+	for _, c := range listed {
+		if c.table == nftTable {
+			values[c.name] = c.bytes
+		}
+	}
+	return values, nil
+}
+
+// sortCounters tells the entries' counters from the members' by their names.
+func sortCounters(values map[string]int64) ([]Counter, []UserCounter) {
+	names := make([]string, 0, len(values))
+	for name := range values {
+		names = append(names, name)
+	}
+	sort.Strings(names)
 	var counters []Counter
 	var users []UserCounter
-	for _, c := range values {
-		if c.table != nftTable {
-			continue
-		}
-		parts := strings.Split(c.name, "_")
+	for _, name := range names {
+		parts := strings.Split(name, "_")
 		if len(parts) == 2 && (parts[0] == "uup" || parts[0] == "udown") {
 			if id, err := strconv.ParseInt(parts[1], 10, 64); err == nil {
-				users = append(users, UserCounter{ID: id, Dir: parts[0][1:], Bytes: c.bytes})
+				users = append(users, UserCounter{ID: id, Dir: parts[0][1:], Bytes: values[name]})
 			}
 			continue
 		}
@@ -478,9 +578,9 @@ func parseCounters(raw []byte) ([]Counter, []UserCounter, error) {
 		if err != nil {
 			continue
 		}
-		counters = append(counters, Counter{InboundID: id, Proto: parts[2], Dir: parts[0], Bytes: c.bytes})
+		counters = append(counters, Counter{InboundID: id, Proto: parts[2], Dir: parts[0], Bytes: values[name]})
 	}
-	return counters, users, nil
+	return counters, users
 }
 
 func newEpoch() string {

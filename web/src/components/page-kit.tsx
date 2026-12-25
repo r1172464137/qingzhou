@@ -1,6 +1,6 @@
 import type * as React from "react";
 
-import { MoreHorizontal, Search, X } from "lucide-react";
+import { ChevronRight, MoreHorizontal, Search, X } from "lucide-react";
 
 import { AnimatedPage } from "@/components/animated-page";
 import { Button } from "@/shadcn-bridge/heroui/button";
@@ -309,6 +309,7 @@ export function ListRow({
   meta,
   footer,
   right,
+  hasActions,
   selectMode,
   selected,
   onSelect,
@@ -323,6 +324,8 @@ export function ListRow({
   footer?: React.ReactNode;
   /** Shown at the end of the row; clicks on it do not open the row. */
   right?: React.ReactNode;
+  /** The row shows its own buttons: no arrow telling that it opens. */
+  hasActions?: boolean;
   selectMode?: boolean;
   selected?: boolean;
   onSelect?: () => void;
@@ -381,6 +384,12 @@ export function ListRow({
           {right}
         </div>
       )}
+      {!hasActions && !selectMode && (
+        <ChevronRight
+          aria-hidden
+          className="-ml-1 -mr-1 size-4 shrink-0 text-default-300 transition-colors group-hover:text-default-500"
+        />
+      )}
     </div>
   );
 }
@@ -438,7 +447,8 @@ export function formatDate(ms?: number | string | null, withTime = false) {
   const d = new Date(typeof ms === "string" && /^\d+$/.test(ms) ? +ms : ms);
 
   if (Number.isNaN(d.getTime())) return "";
-  const date = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  // Four digits also while a year is being typed into a date field.
+  const date = `${String(d.getFullYear()).padStart(4, "0")}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 
   return withTime
     ? `${date} ${pad(d.getHours())}:${pad(d.getMinutes())}`

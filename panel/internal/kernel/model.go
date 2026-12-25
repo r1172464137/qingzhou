@@ -145,6 +145,11 @@ type Inbound struct {
 	// Split are the inbound's 分流 rules, tried before its default exit;
 	// targets resolved. Filled in when building a kernel config.
 	Split []SplitRule `json:"-"`
+	// KeepTarget makes the name found by sniffing count for the rules only:
+	// connections go where the client asked. Members reach other nodes
+	// through this one, whose TLS names (often of a borrowed site) lead
+	// somewhere else. Filled in when building a kernel config.
+	KeepTarget bool `json:"-"`
 	// noUserMarks is set by RenderWith (RenderOptions.NoUserMarks): no
 	// per-user marked outbounds for this inbound.
 	noUserMarks bool
@@ -190,9 +195,13 @@ func (in Inbound) Network() string {
 	return "tcp"
 }
 
+// DefaultRealitySNI is the site a new Reality node borrows its handshake from.
+// Its certificate chain must not be too long: no client gets through with the
+// 5.9 KB of www.microsoft.com, while sites with up to 4.9 KB work.
+const DefaultRealitySNI = "addons.mozilla.org"
+
 const (
 	FlowVision                 = "xtls-rprx-vision"
-	DefaultRealitySNI          = "www.microsoft.com"
 	DefaultSSMethod            = "2022-blake3-aes-128-gcm"
 	DefaultFingerprint         = "chrome"
 	DefaultTLSCertMode         = CertModeSelf
@@ -530,7 +539,8 @@ func normalizeSettings(in *Inbound) error {
 	}
 	if in.Protocol == ProtocolSnell && in.Security.Type == SecurityShadowTLS {
 		if s.BackendPort == 0 {
-			s.BackendPort = randomPort(20000, 60000)
+			// Above 32767 Linux takes ports for outgoing connections.
+			s.BackendPort = randomPort(20000, 32768)
 		}
 		if s.BackendPort < 1024 || s.BackendPort > 65535 || s.BackendPort == in.Port {
 			return errors.New("ShadowTLS 后端端口无效")

@@ -1,6 +1,9 @@
 package nftables
 
-import "testing"
+import (
+	"slices"
+	"testing"
+)
 
 func TestParseCounterCommentAcceptsValidToTargetTCP(t *testing.T) {
 	sample, ok := ParseCounterComment("qingzhou forward:42 to-target tcp")
@@ -20,150 +23,36 @@ func TestParseCounterCommentRejectsDNAT(t *testing.T) {
 	}
 }
 
-func TestParseCounterSamplesParsesForwardBillableCounters(t *testing.T) {
-	raw := []byte(`{
-		"nftables": [
-			{"metainfo": {"json_schema_version": 1}},
-			{"rule": {
-				"family": "inet",
-				"table": "qingzhou",
-				"chain": "forward",
-				"handle": 10,
-				"comment": "qingzhou forward:42 to-target tcp",
-				"expr": [
-					{"match": {"left": {"payload": {"protocol": "ip", "field": "daddr"}}, "op": "==", "right": "198.51.100.20"}},
-					{"counter": {"packets": 7, "bytes": 4096}}
-				]
-			}},
-			{"rule": {
-				"family": "inet",
-				"table": "qingzhou",
-				"chain": "forward",
-				"handle": 11,
-				"comment": "qingzhou forward:42 from-target udp",
-				"expr": [
-					{"counter": {"packets": 9, "bytes": 8192}}
-				]
-			}},
-			{"rule": {
-				"family": "inet",
-				"table": "qingzhou",
-				"chain": "prerouting",
-				"handle": 12,
-				"comment": "qingzhou forward:42 dnat tcp",
-				"expr": [
-					{"counter": {"packets": 100, "bytes": 65536}}
-				]
-			}}
-		]
-	}`)
-
-	samples, err := ParseCounterSamples(raw)
-	if err != nil {
-		t.Fatalf("ParseCounterSamples: %v", err)
-	}
-	if len(samples) != 2 {
-		t.Fatalf("expected 2 samples, got %d: %+v", len(samples), samples)
+// The listing is nft 1.0.9's of a rendered table.
+func TestParseCounterSamplesReadsTheListedTable(t *testing.T) {
+	samples := ParseCounterSamples([]byte(`table inet qingzhou {
+	chain prerouting {
+		type nat hook prerouting priority dstnat; policy accept;
+		tcp dport 30080 counter packets 100 bytes 65536 dnat ip to 198.51.100.20:443 comment "qingzhou forward:42 dnat tcp 4eb56674-a962-4be3-a49d-2c2cbe97b958"
 	}
 
+	chain postrouting {
+		type nat hook postrouting priority srcnat; policy accept;
+		masquerade comment "qingzhou masquerade"
+	}
+
+	chain forward {
+		type filter hook forward priority filter; policy accept;
+		meta l4proto tcp ct original proto-dst 30080 ip daddr 198.51.100.20 tcp dport 443 counter packets 7 bytes 4096 comment "qingzhou forward:42 to-target tcp 4eb56674-a962-4be3-a49d-2c2cbe97b958"
+		meta l4proto udp ct original proto-dst 30080 ip saddr 198.51.100.20 udp sport 443 counter packets 9 bytes 8192 comment "qingzhou forward:42 from-target udp 4eb56674-a962-4be3-a49d-2c2cbe97b958"
+		tcp dport 22 counter packets 1 bytes 60 comment "somebody else's"
+	}
+}
+`))
 	want := []CounterSample{
-		{ForwardID: 42, Direction: CounterDirectionToTarget, Protocol: "tcp", Bytes: 4096, Packets: 7},
-		{ForwardID: 42, Direction: CounterDirectionFromTarget, Protocol: "udp", Bytes: 8192, Packets: 9},
+		{Epoch: "4eb56674-a962-4be3-a49d-2c2cbe97b958", ForwardID: 42, Direction: CounterDirectionToTarget, Protocol: "tcp", Bytes: 4096, Packets: 7},
+		{Epoch: "4eb56674-a962-4be3-a49d-2c2cbe97b958", ForwardID: 42, Direction: CounterDirectionFromTarget, Protocol: "udp", Bytes: 8192, Packets: 9},
 	}
-	for i := range want {
-		if samples[i] != want[i] {
-			t.Fatalf("sample %d: expected %+v, got %+v", i, want[i], samples[i])
-		}
+	if !slices.Equal(samples, want) {
+		t.Fatalf("samples = %+v", samples)
 	}
-}
-
-func TestParseCounterSamplesUsesRuleLevelComment(t *testing.T) {
-	raw := []byte(`{
-		"nftables": [
-			{"rule": {
-				"table": "qingzhou",
-				"chain": "forward",
-				"comment": "qingzhou forward:77 to-target udp",
-				"expr": [
-					{"counter": {"packets": 3, "bytes": 2048}}
-				]
-			}}
-		]
-	}`)
-
-	samples, err := ParseCounterSamples(raw)
-	if err != nil {
-		t.Fatalf("ParseCounterSamples: %v", err)
-	}
-	if len(samples) != 1 {
-		t.Fatalf("expected 1 sample, got %d: %+v", len(samples), samples)
-	}
-	want := CounterSample{
-		ForwardID: 77,
-		Direction: CounterDirectionToTarget,
-		Protocol:  "udp",
-		Bytes:     2048,
-		Packets:   3,
-	}
-	if samples[0] != want {
-		t.Fatalf("expected %+v, got %+v", want, samples[0])
-	}
-}
-
-func TestParseCounterSamplesUsesExprLevelComment(t *testing.T) {
-	raw := []byte(`{
-		"nftables": [
-			{"rule": {
-				"table": "qingzhou",
-				"chain": "forward",
-				"expr": [
-					{"counter": {"packets": 4, "bytes": 3072}},
-					{"comment": "qingzhou forward:78 from-target tcp"}
-				]
-			}}
-		]
-	}`)
-
-	samples, err := ParseCounterSamples(raw)
-	if err != nil {
-		t.Fatalf("ParseCounterSamples: %v", err)
-	}
-	if len(samples) != 1 {
-		t.Fatalf("expected 1 sample, got %d: %+v", len(samples), samples)
-	}
-	want := CounterSample{
-		ForwardID: 78,
-		Direction: CounterDirectionFromTarget,
-		Protocol:  "tcp",
-		Bytes:     3072,
-		Packets:   4,
-	}
-	if samples[0] != want {
-		t.Fatalf("expected %+v, got %+v", want, samples[0])
-	}
-}
-
-func TestParseCounterSamplesMalformedJSONReturnsError(t *testing.T) {
-	if _, err := ParseCounterSamples([]byte(`{"nftables": [`)); err == nil {
-		t.Fatal("expected malformed JSON error")
-	}
-}
-
-func TestParseCounterSamplesMalformedRuleJSONReturnsError(t *testing.T) {
-	raw := []byte(`{
-		"nftables": [
-			{"rule": {
-				"table": "qingzhou",
-				"chain": "forward",
-				"comment": "qingzhou forward:42 to-target tcp",
-				"expr": [
-					{"counter": {"packets": "bad", "bytes": 4096}}
-				]
-			}}
-		]
-	}`)
-	if _, err := ParseCounterSamples(raw); err == nil {
-		t.Fatal("expected malformed rule JSON error")
+	if samples := ParseCounterSamples(nil); len(samples) != 0 {
+		t.Fatalf("a server without the table has samples: %+v", samples)
 	}
 }
 

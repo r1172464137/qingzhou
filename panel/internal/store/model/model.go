@@ -113,7 +113,8 @@ type Node struct {
 	// NotifyEvents holds JSON event overrides; absent events follow global settings.
 	NotifyEvents string `gorm:"column:notify_events;type:text;not null;default:''"`
 	// NftError is why the agent cannot use nftables (not installed, no
-	// permission in a container), as last reported; empty when it can.
+	// permission in a container), as last reported; empty when it can. For a
+	// server in nftables mode it is why the panel cannot manage it over SSH.
 	NftError string `gorm:"column:nft_error;type:text;not null;default:''"`
 	// The machine as its agent last described it (3.8.0 on); empty before.
 	HostOS             string `gorm:"column:host_os;type:varchar(200);not null;default:''"`
@@ -121,6 +122,10 @@ type Node struct {
 	HostArch           string `gorm:"column:host_arch;type:varchar(50);not null;default:''"`
 	HostCPUName        string `gorm:"column:host_cpu_name;type:varchar(200);not null;default:''"`
 	HostVirtualization string `gorm:"column:host_virtualization;type:varchar(50);not null;default:''"`
+	// PreviousVersion is the agent that the last upgrade from the panel
+	// replaced, as it named itself; the server keeps it for a rollback. Empty
+	// when the panel saw no upgrade.
+	PreviousVersion string `gorm:"column:previous_version;type:varchar(100);not null;default:''"`
 }
 
 func (Node) TableName() string { return "node" }
@@ -218,6 +223,10 @@ type Tunnel struct {
 	// Engine runs the tunnel's forwards: "" = the agent's forwarder,
 	// "realm" = realm on the entry nodes (port forward tunnels only).
 	Engine string `gorm:"column:engine;type:varchar(20);not null;default:''"`
+	// EntryAddress is what clients are given instead of the addresses of the
+	// entry servers; several are separated by commas. InIP was meant for that
+	// but had no effect. What is in it may be long out of date.
+	EntryAddress string `gorm:"column:entry_address;type:text;not null;default:''"`
 }
 
 func (Tunnel) TableName() string { return "tunnel" }
@@ -379,6 +388,10 @@ type PeerShare struct {
 	UpdatedTime    int64  `gorm:"column:updated_time;not null" json:"updatedTime"`
 	AllowedDomains string `gorm:"column:allowed_domains;type:text;default:''" json:"allowedDomains"`
 	AllowedIPs     string `gorm:"column:allowed_ips;type:text;default:''" json:"allowedIps"`
+	// StoppedTime is when the lines of the share were last taken off its server
+	// because it could not be used any more. A new one tells the other panel to
+	// set them up again once it can.
+	StoppedTime int64 `gorm:"column:stopped_time;default:0" json:"-"`
 }
 
 func (PeerShare) TableName() string { return "peer_share" }
@@ -442,6 +455,11 @@ type BackupData struct {
 	UserGroups   []UserGroupBackup   `json:"userGroups,omitempty"`
 	Permissions  []PermissionBackup  `json:"permissions,omitempty"`
 	Configs      map[string]string   `json:"configs,omitempty"`
+	// ServiceMonitors belong to the servers; they are recognised by what they
+	// check, not by their number.
+	ServiceMonitors []ServiceMonitor `json:"serviceMonitors,omitempty"`
+	// PeerShares belong to the servers, too; they are recognised by their token.
+	PeerShares []PeerShareBackup `json:"peerShares,omitempty"`
 	// Inbounds carries node kernels, their inbounds (imported nodes too),
 	// relay links and traffic counter baselines; restored as one unit.
 	Inbounds *InboundsBackup `json:"inbounds,omitempty"`
@@ -494,8 +512,8 @@ type SubscriptionBackup struct {
 	SourceAll   int    `json:"sourceAll"`
 	InboundIDs  string `json:"inboundIds"`
 	SourceIDs   string `json:"sourceIds,omitempty"`
-	// GroupIDs are its node groups; empty in backups from before them
-	// (the sources above then become a group on import).
+	// GroupIDs are its node groups; empty in backups from before them (the
+	// sources above then become a group, unless the link is here already).
 	GroupIDs    string `json:"groupIds,omitempty"`
 	Options     string `json:"options"`
 	ExpireTime  int64  `json:"expireTime"`
@@ -636,9 +654,12 @@ type UserBackup struct {
 	DisabledByQuota int    `json:"disabledByQuota,omitempty"`
 	QuotaDisabledAt int64  `json:"quotaDisabledAt,omitempty"`
 	Num             int    `json:"num"`
-	CreatedTime     int64  `json:"createdTime"`
-	UpdatedTime     int64  `json:"updatedTime,omitempty"`
-	Status          int    `json:"status"`
+	// MaxConn, like the other pointers here, is nil in backups from before it
+	// was saved; restoring such a backup keeps the current value.
+	MaxConn     *int  `json:"maxConn,omitempty"`
+	CreatedTime int64 `json:"createdTime"`
+	UpdatedTime int64 `json:"updatedTime,omitempty"`
+	Status      int   `json:"status"`
 }
 
 type NodeBackup struct {
@@ -651,7 +672,6 @@ type NodeBackup struct {
 	ServerIP      string `json:"serverIp"`
 	ServerIPv4    string `json:"serverIpV4,omitempty"`
 	ServerIPv6    string `json:"serverIpV6,omitempty"`
-	ExtraIPs      string `json:"extraIPs,omitempty"`
 	Port          string `json:"port"`
 	InterfaceName string `json:"interfaceName,omitempty"`
 	Version       string `json:"version,omitempty"`
@@ -668,11 +688,23 @@ type NodeBackup struct {
 	RemoteURL     string `json:"remoteUrl,omitempty"`
 	RemoteToken   string `json:"remoteToken,omitempty"`
 	RemoteConfig  string `json:"remoteConfig,omitempty"`
+	// ForwardMode only applies to servers the panel does not have yet:
+	// changing it means moving running forwards.
+	ForwardMode string  `json:"forwardMode,omitempty"`
+	ExtraIPs    *string `json:"extraIPs,omitempty"`
 	// LatencyTargets is the node's own latency reference point choice.
-	LatencyTargets string `json:"latencyTargets,omitempty"`
+	LatencyTargets *string `json:"latencyTargets,omitempty"`
 	// NotifyEvents is nil in backups made before per-server notifications;
 	// restoring such a backup keeps the saved overrides.
 	NotifyEvents *string `json:"notifyEvents,omitempty"`
+}
+
+// PeerShareBackup is a share of a server. What the other panel has set up with
+// it is not saved: that panel does it again. Lines has only the numbers, by
+// resource key; they name the services on the server.
+type PeerShareBackup struct {
+	PeerShare
+	Lines map[string]int64 `json:"lines,omitempty"`
 }
 
 type TunnelBackup struct {
@@ -692,6 +724,9 @@ type TunnelBackup struct {
 	ProbeTargetPort int                 `json:"probeTargetPort,omitempty"`
 	Engine          string              `json:"engine,omitempty"`
 	ChainTunnels    []ChainTunnelBackup `json:"chainTunnels,omitempty"`
+	// EntryAddress is nil in backups made before it; restoring such a backup
+	// keeps the saved one.
+	EntryAddress *string `json:"entryAddress,omitempty"`
 }
 
 type ChainTunnelBackup struct {
@@ -703,6 +738,8 @@ type ChainTunnelBackup struct {
 	Strategy  string `json:"strategy,omitempty"`
 	Inx       int    `json:"inx,omitempty"`
 	Protocol  string `json:"protocol,omitempty"`
+	// ConnectIP is the address the hop before this one connects to.
+	ConnectIP *string `json:"connectIp,omitempty"`
 }
 
 type ForwardBackup struct {
@@ -720,6 +757,7 @@ type ForwardBackup struct {
 	Status               int                  `json:"status"`
 	Inx                  int                  `json:"inx"`
 	SpeedID              *int64               `json:"speedId,omitempty"`
+	MaxConn              *int                 `json:"maxConn,omitempty"`
 	IPMaxConn            int                  `json:"ipMaxConn,omitempty"`
 	IPSpeedID            *int64               `json:"ipSpeedId,omitempty"`
 	ForwardPorts         *[]ForwardPortBackup `json:"forwardPorts,omitempty"`
@@ -731,6 +769,8 @@ type ForwardBackup struct {
 type ForwardPortBackup struct {
 	NodeID int64 `json:"nodeId"`
 	Port   int   `json:"port"`
+	// InIP is the address the forward listens on.
+	InIP *string `json:"inIp,omitempty"`
 }
 
 type UserTunnelBackup struct {
@@ -811,6 +851,9 @@ type ImportResult struct {
 	InboundsImported      int `json:"inboundsImported"`
 	SubscriptionsImported int `json:"subscriptionsImported"`
 	SubscriptionsRebased  int `json:"subscriptionsRebased"`
+	// PasswordLoginKept: the backup had it switched off, and an administrator
+	// without GitHub could not have signed in any more.
+	PasswordLoginKept bool `json:"passwordLoginKept,omitempty"`
 }
 
 // ─── View Structs (used by Repository, not GORM models) ─────────────
@@ -846,6 +889,7 @@ type TunnelRecord struct {
 	ProbeTargetHost string
 	ProbeTargetPort int
 	Engine          string
+	EntryAddress    string
 }
 
 type UserQuotaView struct {

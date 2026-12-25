@@ -366,26 +366,32 @@ func importInbounds(tx *gorm.DB, backup *model.BackupData, now int64, result *mo
 		seenTokens[sb.Token] = true
 		lastID = max(lastID, sb.ID)
 	}
-	var legacyCounters []model.SubscriptionCounterBackup
-	if slices.ContainsFunc(subs, func(s model.SubscriptionBackup) bool { return s.Counters == nil }) {
-		var ids []int64
-		if err := tx.Model(&model.Node{}).Pluck("id", &ids).Error; err != nil {
-			return 0, err
+	// unread is for a link without readings: the first report of each server
+	// only sets them. reported are the servers the backup has readings of.
+	var unread []model.SubscriptionCounterBackup
+	reported := map[int64]bool{}
+	var nodeIDs []int64
+	if err := tx.Model(&model.Node{}).Pluck("id", &nodeIDs).Error; err != nil {
+		return 0, err
+	}
+	for _, n := range backup.Nodes {
+		nodeIDs = append(nodeIDs, n.ID)
+	}
+	for _, k := range b.Kernels {
+		nodeIDs = append(nodeIDs, k.NodeID)
+	}
+	slices.Sort(nodeIDs)
+	for _, id := range slices.Compact(nodeIDs) {
+		if id <= 0 {
+			continue
 		}
-		for _, n := range backup.Nodes {
-			ids = append(ids, n.ID)
-		}
-		for _, k := range b.Kernels {
-			ids = append(ids, k.NodeID)
-		}
-		slices.Sort(ids)
-		for _, id := range slices.Compact(ids) {
-			if id <= 0 {
-				continue
-			}
-			legacyCounters = append(legacyCounters,
-				model.SubscriptionCounterBackup{NodeID: id, Direction: "up"},
-				model.SubscriptionCounterBackup{NodeID: id, Direction: "down"})
+		unread = append(unread,
+			model.SubscriptionCounterBackup{NodeID: id, Direction: "up"},
+			model.SubscriptionCounterBackup{NodeID: id, Direction: "down"})
+	}
+	for _, sb := range subs {
+		for _, c := range sb.Counters {
+			reported[c.NodeID] = true
 		}
 	}
 	for _, sb := range subs {
@@ -431,12 +437,28 @@ func importInbounds(tx *gorm.DB, backup *model.BackupData, now int64, result *mo
 				return 0, fmt.Errorf("订阅「%s」的链接已换发，不能用旧链接覆盖本地记录", item.Name)
 			}
 		}
+		var reports int64
 		if res.RowsAffected > 0 {
 			if existing.UserID != item.UserID {
 				return 0, fmt.Errorf("订阅「%s」的链接已有不同归属，请先解除分配并换发链接", item.Name)
 			}
 			item.ID = existing.ID
 			item.MemberSince = max(item.MemberSince, existing.MemberSince)
+			// A backup from before node groups has none: the link keeps those it
+			// has here, instead of getting another one each time.
+			if item.GroupIDs == "" {
+				item.GroupIDs = existing.GroupIDs
+			}
+			// Has this panel gone on counting since the backup was made? Then
+			// what it has is newer: usage, readings and history stay as they are.
+			err := tx.Model(&model.SubscriptionCounter{}).Where("subscription_id = ? AND updated_time >= ?", item.ID, backup.ExportedAt).Count(&reports).Error
+			if err != nil {
+				return 0, err
+			}
+			if reports > 0 {
+				item.UploadBytes, item.DownloadBytes = existing.UploadBytes, existing.DownloadBytes
+				item.TrafficResetTime, item.TrafficSince = existing.TrafficResetTime, existing.TrafficSince
+			}
 			if err := tx.Save(&item).Error; err != nil {
 				return 0, err
 			}
@@ -451,21 +473,41 @@ func importInbounds(tx *gorm.DB, backup *model.BackupData, now int64, result *mo
 			}
 		}
 		result.SubscriptionsImported++
-		// Use the resolved local ID. A collision can move the incoming link to another row.
-		if err := tx.Where("subscription_id = ?", item.ID).Delete(&model.SubscriptionCounter{}).Error; err != nil {
+		number, readings := item.ID, sb.Counters
+		switch {
+		case reports > 0:
+			continue
+		case sb.ID > 0 && sb.ID != item.ID:
+			// The number was taken. The servers still count this link under
+			// the old one, for which nobody here must pay, and start at zero
+			// with the new one.
+			number, readings = sb.ID, unread
+		case sb.Counters == nil:
+			readings = unread
+			if len(unread) > 0 {
+				result.SubscriptionsRebased++
+			}
+		default:
+			// All that a server without a reading of this link reports is new.
+			for _, c := range unread {
+				if reported[c.NodeID] && !slices.ContainsFunc(sb.Counters, func(r model.SubscriptionCounterBackup) bool {
+					return r.NodeID == c.NodeID && r.Direction == c.Direction
+				}) {
+					c.UpdatedTime = 1 // A reading of zero, older than any statistics.
+					readings = append(readings, c)
+				}
+			}
+		}
+		if err := tx.Where("subscription_id = ?", number).Delete(&model.SubscriptionCounter{}).Error; err != nil {
 			return 0, err
 		}
-		if sb.Counters == nil && len(legacyCounters) > 0 {
-			sb.Counters = legacyCounters
-			result.SubscriptionsRebased++
-		}
-		rows := make([]model.SubscriptionCounter, 0, len(sb.Counters))
-		for _, c := range sb.Counters {
+		rows := make([]model.SubscriptionCounter, 0, len(readings))
+		for _, c := range readings {
 			if c.NodeID <= 0 || (c.Direction != "up" && c.Direction != "down") || c.Bytes < 0 || len(c.Epoch) > 32 || c.UpdatedTime < 0 {
 				return 0, fmt.Errorf("订阅「%s」的流量读数无效", item.Name)
 			}
 			rows = append(rows, model.SubscriptionCounter{
-				SubscriptionID: item.ID, NodeID: c.NodeID, Direction: c.Direction,
+				SubscriptionID: number, NodeID: c.NodeID, Direction: c.Direction,
 				Epoch: c.Epoch, Bytes: c.Bytes, UpdatedTime: c.UpdatedTime,
 			})
 		}
@@ -477,6 +519,34 @@ func importInbounds(tx *gorm.DB, backup *model.BackupData, now int64, result *mo
 		}
 	}
 	return len(b.Inbounds), nil
+}
+
+// checkRestoredPorts refuses a merge that puts a node of the backup on the port
+// of one that is here: the kernel cannot start with both, which takes down
+// every node of the server.
+func checkRestoredPorts(tx *gorm.DB, inbounds []model.InboundBackup) error {
+	type address struct {
+		node int64
+		port int
+	}
+	restored := make(map[int64]bool, len(inbounds))
+	ports := make(map[address]string)
+	for _, i := range inbounds {
+		restored[i.ID] = true
+		if i.Enabled == 1 && i.KernelID != 0 {
+			ports[address{i.NodeID, i.Port}] = i.Name
+		}
+	}
+	var current []model.NodeInbound
+	if err := tx.Where("enabled = 1 AND kernel_id <> 0").Order("id ASC").Find(&current).Error; err != nil {
+		return err
+	}
+	for _, in := range current {
+		if name, taken := ports[address{in.NodeID, in.Port}]; taken && !restored[in.ID] {
+			return fmt.Errorf("备份中的节点「%s」和现有节点「%s」使用同一台服务器的端口 %d，请先停用或删除「%s」再恢复", name, in.Name, in.Port, in.Name)
+		}
+	}
+	return nil
 }
 
 func validateRestoredRoutes(tx *gorm.DB, restoring bool) error {

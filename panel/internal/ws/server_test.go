@@ -5,12 +5,14 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"go-backend/internal/auth"
+	"go-backend/internal/store/model"
 	"go-backend/internal/store/repo"
 
 	"github.com/gorilla/websocket"
@@ -114,6 +116,7 @@ func TestValidateAdminSessionRejectsAuthStateChanges(t *testing.T) {
 		{name: "disabled", state: &auth.UserAuthState{ID: 1, RoleID: 0, Status: 0, PasswordChangedAt: 0}},
 		{name: "role changed", state: &auth.UserAuthState{ID: 1, RoleID: 1, Status: 1, PasswordChangedAt: 0}},
 		{name: "password changed", state: &auth.UserAuthState{ID: 1, RoleID: 0, Status: 1, PasswordChangedAt: claims.IatMs + 1}},
+		{name: "signed out", state: &auth.UserAuthState{ID: 1, RoleID: 0, Status: 1, EndedSessions: []string{"another", claims.SessionID()}}},
 	}
 
 	for _, tt := range tests {
@@ -248,6 +251,31 @@ func TestTCPPingCommandCarriesQueueAndExecutionBudget(t *testing.T) {
 	}
 }
 
+// A server that is gone has not answered: the result must not look like it.
+func TestLostConnectionIsNoAnswer(t *testing.T) {
+	serverConn, agentConn := websocketTestPipe(t)
+	defer serverConn.Close()
+	defer agentConn.Close()
+	server := NewServer(nil)
+	server.nodes[7] = &nodeSession{nodeID: 7, conn: &connWrap{conn: serverConn}}
+	type answer struct {
+		result CommandResult
+		err    error
+	}
+	done := make(chan answer, 1)
+	go func() {
+		result, err := server.SendCommand(7, "KernelApply", nil, 5*time.Second)
+		done <- answer{result, err}
+	}()
+	if _, _, err := agentConn.ReadMessage(); err != nil {
+		t.Fatal(err)
+	}
+	server.failPendingForNode(7)
+	if got := <-done; got.err == nil || got.err.Error() != "服务器连接已断开" || got.result.Message != "" {
+		t.Fatalf("%+v", got)
+	}
+}
+
 func TestRealtimeSessionGetsLatestNodeMetricOnConnect(t *testing.T) {
 	secret := "unit-test-secret"
 	token, err := auth.GenerateToken(1, "admin_user", 0, secret)
@@ -350,5 +378,68 @@ func TestRealtimeSessionGetsLatestNodeMetricOnConnect(t *testing.T) {
 		if strings.Contains(string(raw), `"type":"metric"`) {
 			t.Fatalf("expected no metric replay after the node went offline, got %s", raw)
 		}
+	}
+}
+
+// The rollback dialog says which version comes back: the one the server kept a
+// copy of during the last upgrade, whatever was done to it by hand since.
+func TestUpgradeNotesTheReplacedAgent(t *testing.T) {
+	r, err := repo.Open(t.TempDir() + "/agents.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	node := model.Node{Name: "US", Secret: "node-secret", ServerIP: "192.0.2.1", Port: "1000-2000"}
+	if err := r.DB().Create(&node).Error; err != nil {
+		t.Fatal(err)
+	}
+	server := NewServer(r)
+	ts := httptest.NewServer(server)
+	defer ts.Close()
+	const own, official = "0.3.0-local (debian/amd64)", "0.3.1 (debian/amd64)"
+	for i, tt := range []struct {
+		what, version string
+		steps         []string
+		want          string
+	}{
+		{"no upgrade", own, nil, ""},
+		{"an upgrade that stops before the copy", own, []string{"downloading 100", "installing 50"}, ""},
+		{"an upgrade", own, []string{"installing 50", "installing 80", "installing 100"}, own},
+		{"the new agent", official, nil, own},
+		{"another one put there by hand", "0.3.2 (debian/amd64)", nil, own},
+		{"rolled back", own, nil, own},
+		{"the next upgrade", official, []string{"installing 80"}, official},
+	} {
+		conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(ts.URL, "http")+"/system-info?type=1&secret=node-secret&version="+url.QueryEscape(tt.version), nil)
+		if err != nil {
+			t.Fatal(tt.what, err)
+		}
+		for _, step := range tt.steps {
+			stage, percent, _ := strings.Cut(step, " ")
+			if err := conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"UpgradeProgress","data":{"stage":"`+stage+`","percent":`+percent+`,"message":""}}`)); err != nil {
+				t.Fatal(tt.what, err)
+			}
+		}
+		// The metric comes after the steps, so they have been read by then.
+		if err := conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"metric","data":{"uptime":`+strconv.Itoa(i+1)+`}}`)); err != nil {
+			t.Fatal(tt.what, err)
+		}
+		var got string
+		for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+			if !strings.Contains(string(server.LastMetric(node.ID)), `"uptime":`+strconv.Itoa(i+1)) {
+				continue
+			}
+			nodes, err := r.ListNodes()
+			if err != nil || len(nodes) != 1 {
+				t.Fatal(tt.what, nodes, err)
+			}
+			if got = nodes[0]["previousVersion"].(string); got == tt.want {
+				break
+			}
+		}
+		if got != tt.want {
+			t.Errorf("%s: %q, want %q", tt.what, got, tt.want)
+		}
+		_ = conn.Close()
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -76,7 +77,7 @@ func TestNftIdentityApplyFailureKeepsPreviousEpoch(t *testing.T) {
 	if err := n.sync([]Port{{InboundID: 7, Port: 443, Network: "tcp"}}, nil); err == nil {
 		t.Fatal("apply failure was ignored")
 	}
-	if n.state != before {
+	if !reflect.DeepEqual(n.state, before) {
 		t.Fatal("failed apply paired an existing epoch with a different table")
 	}
 }
@@ -84,7 +85,7 @@ func TestNftIdentityApplyFailureKeepsPreviousEpoch(t *testing.T) {
 func TestNftIdentityDoesNotResetCountersOnUpgrade(t *testing.T) {
 	rec := stubNft(t)
 	ports := []Port{{InboundID: 7, Port: 443, Network: "tcp"}}
-	script := nftScript(expandPorts(ports), expandGuards(ports), nil, nil)
+	script := nftScript(expandPorts(ports), expandGuards(ports), nil, nil, nil)
 	rec.scripts = []string{script}
 	dir := t.TempDir()
 	state := nftState{Table: nftTable, Signature: hashString(script), Epoch: "existing-epoch"}
@@ -114,7 +115,8 @@ func TestNewNftIdentity(t *testing.T) {
 	}
 	table := nftTable
 	raw := []byte("table inet " + table + " {\n\tcounter uup_7 {\n\t\tpackets 1 bytes 123\n\t}\n}\n")
-	_, users, err := parseCounters(raw)
+	values, err := parseCounters(raw)
+	_, users := sortCounters(values)
 	if err != nil || len(users) != 1 || users[0].Bytes != 123 {
 		t.Fatalf("%s: %+v %v", table, users, err)
 	}
@@ -127,7 +129,8 @@ func TestParseCountersFromNftTextListing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	counters, users, err := parseCounters(raw)
+	values, err := parseCounters(raw)
+	counters, users := sortCounters(values)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -143,7 +146,7 @@ func TestParseCountersFromNftTextListing(t *testing.T) {
 	if !found {
 		t.Fatalf("missing in_2_udp bytes: %+v", counters)
 	}
-	if _, _, err := parseCounters([]byte("table inet qingzhou_kernel {\n\tcounter in_1_tcp {\n\t\tpackets 1 bytes x\n\t}\n}\n")); err == nil {
+	if _, err := parseCounters([]byte("table inet qingzhou_kernel {\n\tcounter in_1_tcp {\n\t\tpackets 1 bytes x\n\t}\n}\n")); err == nil {
 		t.Fatal("malformed byte count accepted")
 	}
 }

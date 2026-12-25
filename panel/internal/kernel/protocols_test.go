@@ -197,11 +197,11 @@ func TestChainToNewProtocols(t *testing.T) {
 	if err := CheckChain(TypeSingbox, ep(ins[2])); err == nil {
 		t.Fatal("wireguard is not an exit for sing-box either")
 	}
-	ob, err := xrayChainOutbound(ep(ins[3]), "via")
+	ob, err := xrayChainOutbound(ep(ins[3]), "via", false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	user := ob["settings"].(obj)["vnext"].([]interface{})[0].(obj)["users"].([]interface{})[0].(obj)
+	user := ob["settings"].(obj)
 	if !strings.HasPrefix(user["encryption"].(string), "mlkem768x25519plus.native.0rtt.") {
 		t.Fatalf("xray dials VLESS Encryption: %v", user)
 	}

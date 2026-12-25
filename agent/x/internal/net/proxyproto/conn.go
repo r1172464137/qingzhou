@@ -6,8 +6,10 @@ import (
 	proxyproto "github.com/pires/go-proxyproto"
 )
 
+// WrapClientConn puts the PROXY protocol header at the beginning of c. UDP is
+// left alone: there the header would be a datagram of its own.
 func WrapClientConn(ppv int, src, dst net.Addr, c net.Conn) net.Conn {
-	if ppv <= 0 {
+	if ppv <= 0 || src.Network() == "udp" {
 		return c
 	}
 

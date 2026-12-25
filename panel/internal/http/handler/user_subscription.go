@@ -60,6 +60,15 @@ func nextResetAt(d int, now time.Time) time.Time {
 	return thisMonth.AddDate(0, 1, 0)
 }
 
+// handedOver is when the member got a subscription that somebody else may have
+// used before; 0 when it was made for this member.
+func handedOver(s *model.Subscription) int64 {
+	if s.MemberSince <= s.CreatedTime {
+		return 0
+	}
+	return s.MemberSince
+}
+
 func (h *Handler) userSubscriptionView(s *model.Subscription, c *subContext, meters trafficMeters, pending map[int64]bool, now time.Time) userSubscriptionView {
 	view := h.subscriptionView(s, c, now)
 	pipe := view.Options
@@ -71,7 +80,7 @@ func (h *Handler) userSubscriptionView(s *model.Subscription, c *subContext, met
 	}
 	v.MemberSince = s.MemberSince
 	ids := c.inboundIDs(s)
-	v.trafficCoverage = meters.coverage(s.ID, ids, v.TrafficSince, s.MemberSince, now, subUsed(s) > 0)
+	v.trafficCoverage = meters.coverage(s.ID, ids, v.TrafficSince, handedOver(s), now, subUsed(s) > 0)
 	for _, id := range ids {
 		if pending[id] {
 			v.SyncPending = true
@@ -82,6 +91,25 @@ func (h *Handler) userSubscriptionView(s *model.Subscription, c *subContext, met
 		v.NextResetTime = nextResetAt(s.ResetDay, now).UnixMilli()
 	}
 	return v
+}
+
+// subscriptionTotals adds up the subscriptions of a member. There is a limit (0 =
+// none) when each has one; expire is the first expiry (unix ms; 0 none).
+func subscriptionTotals(subs []model.Subscription) (up, down, limit, expire int64) {
+	unlimited := false
+	for _, s := range subs {
+		up += s.UploadBytes
+		down += s.DownloadBytes
+		limit += s.TrafficLimit
+		unlimited = unlimited || s.TrafficLimit == 0
+		if expire == 0 || s.ExpireTime != 0 && s.ExpireTime < expire {
+			expire = s.ExpireTime
+		}
+	}
+	if unlimited {
+		limit = 0
+	}
+	return up, down, limit, expire
 }
 
 // userSubscriptionList returns the subscriptions assigned to the caller.

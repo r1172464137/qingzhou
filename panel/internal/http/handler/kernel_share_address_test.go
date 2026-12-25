@@ -59,6 +59,14 @@ func TestShareAddressFamilyAndSubscriptions(t *testing.T) {
 	if err := validateShareAddress("ipv6", "", &model.Node{ServerIP: "192.0.2.1"}); err == nil {
 		t.Fatal("missing IPv6 must not silently fall back to IPv4")
 	}
+	for host, ok := range map[string]bool{
+		"entry.example.com": true, "192.0.2.7": true, "2001:db8::7": true, "[2001:db8::7]": true, "节点.example.com": true,
+		"https://x.y/": false, "x.y:443": false, "a b": false, "192.0.2.7:443": false, "[2001:db8::7]:443": false,
+	} {
+		if err := validateShareAddress("custom", host, node); (err == nil) != ok {
+			t.Errorf("%s: %v", host, err)
+		}
+	}
 	if err := validateShareAddress("custom", "", node); err == nil {
 		t.Fatal("empty custom address")
 	}

@@ -81,6 +81,11 @@ func TestProbeNodeLatencyMeasuresOnlineLocalNodes(t *testing.T) {
 	online := mustCreateLatencyNode(t, r, "online", 1, 0)
 	offline := mustCreateLatencyNode(t, r, "offline", 0, 0)
 	remote := mustCreateLatencyNode(t, r, "remote", 1, 1)
+	// A server in nftables mode has no agent that could measure.
+	nft := mustCreateLatencyNode(t, r, "nft", 1, 0)
+	if err := r.DB().Exec("UPDATE node SET forward_mode = 'nftables' WHERE id = ?", nft).Error; err != nil {
+		t.Fatal(err)
+	}
 
 	calls := stubLatencyPing(t, func(_ int64, host string) (map[string]interface{}, error) {
 		switch host {

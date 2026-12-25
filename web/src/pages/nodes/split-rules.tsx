@@ -1,6 +1,7 @@
 import type { Member } from "@/api/members";
 import type { PolicyEntry, SplitIssue, SplitHit } from "@/api/routing-policies";
 import type {
+  ExitProblem,
   InboundApiItem,
   SplitCategory,
   SplitProtocol,
@@ -38,6 +39,8 @@ interface RuleProps {
   policyId?: number;
   inboundId?: number;
   scope?: { members: Member[]; entries: PolicyEntry[] };
+  /** Exits that cannot carry traffic now. */
+  problems?: ExitProblem[];
   hits?: SplitHit[];
   onChange: (rules: SplitRule[]) => Promise<string | void>;
   onSorting: (sorting: boolean) => void;
@@ -60,17 +63,69 @@ export const exitName = (r: SplitRule, targets: InboundApiItem[]) =>
 const selected = (ids: number[], id: number) =>
   ids.includes(id) ? ids.filter((v) => v !== id) : [...ids, id];
 
+/** Leaves nothing for the rules after it, on the entries it is for. */
+const takesEverything = (r: SplitRule) =>
+  !!r.allTargets &&
+  !r.network &&
+  !r.ports &&
+  !r.sourcePorts &&
+  !r.protocols?.length &&
+  !r.sources?.length;
+
+/** Where a new rule goes: last, but before the rules that take everything. */
+function insertPlace(rules: SplitRule[]) {
+  let at = rules.length;
+
+  while (at > 0 && takesEverything(rules[at - 1])) at -= 1;
+
+  return at;
+}
+
+export const isForMember = (r: SplitRule, id: number) =>
+  r.memberScope !== "selected" || !!r.memberIds?.includes(id);
+export const isForEntry = (r: SplitRule, id: number) =>
+  r.inboundScope !== "selected" || !!r.inboundIds?.includes(id);
+
+/** Entries where a rule never applies: an earlier one takes everything there. */
+function findTaken(
+  rule: SplitRule,
+  before: SplitRule[],
+  { scope, targets }: Pick<RuleProps, "scope" | "targets">,
+) {
+  if (rule.disabled) return undefined;
+  for (const [i, earlier] of before.entries()) {
+    if (earlier.disabled || !takesEverything(earlier)) continue;
+    const entries = earlier.inboundIds?.filter((id) => isForEntry(rule, id));
+    // Named when the earlier rule is not for everybody.
+    const members =
+      earlier.memberScope === "selected"
+        ? earlier.memberIds?.filter((id) => isForMember(rule, id))
+        : undefined;
+
+    if (!entries?.length || members?.length === 0) continue;
+    const who = members
+      ?.map((id) => scope?.members.find((m) => m.id === id)?.username)
+      .join("、");
+    const where = entries.map((id) => entryName(targets, id)).join("、");
+
+    return {
+      position: i + 1,
+      text: `第 ${i + 1} 条已接管${who ? ` ${who} 在` : ""}「${where}」的全部流量，这条规则在那里不生效`,
+    };
+  }
+
+  return undefined;
+}
+
 function scopeMembers(r: SplitRule, scope: RuleProps["scope"]) {
   if (!scope) return [];
 
   return scope.members.filter(
     (m) =>
       m.enabled &&
-      (r.memberScope !== "selected" || r.memberIds?.includes(m.id)) &&
+      isForMember(r, m.id) &&
       scope.entries.some(
-        (e) =>
-          e.activeIds.includes(m.id) &&
-          (r.inboundScope !== "selected" || r.inboundIds?.includes(e.id)),
+        (e) => e.activeIds.includes(m.id) && isForEntry(r, e.id),
       ),
   );
 }
@@ -139,6 +194,28 @@ function RuleNotice({
   );
 }
 
+/** The place of a rule keeps it from some of its entries. */
+function TakenNotice({
+  taken,
+  onMove,
+}: {
+  taken: NonNullable<ReturnType<typeof findTaken>>;
+  onMove: () => void;
+}) {
+  return (
+    <div className="text-xs leading-5 text-warning-700 dark:text-warning-400">
+      {taken.text}
+      <button
+        className="ml-1 font-medium text-primary"
+        type="button"
+        onClick={onMove}
+      >
+        移至第 {taken.position} 条前
+      </button>
+    </div>
+  );
+}
+
 interface Editing {
   rule: SplitRule;
   index: number;
@@ -174,6 +251,7 @@ function RuleDialog({
     ? rules
     : rules.filter((_, i) => i !== editing.index);
   const active = scopeMembers(draft, scope);
+  const taken = findTaken(draft, others.slice(0, position), context);
   const patch = (next: Partial<SplitRule>) => {
     setDraft((s) => ({ ...s, ...next }));
     setConflict(undefined);
@@ -431,7 +509,9 @@ function RuleDialog({
             </div>
             {draft.allTargets ? (
               <p className="rounded-lg bg-primary/5 p-3 text-xs leading-5">
-                不限制目标，请至少限制网络、端口、识别协议或来源中的一项。
+                {scope
+                  ? "不限制目标，请指定入口，或至少限制网络、端口、识别协议或来源中的一项。"
+                  : "不限制目标，请至少限制网络、端口、识别协议或来源中的一项。"}
               </p>
             ) : (
               <TargetFields
@@ -616,15 +696,7 @@ function RuleDialog({
             </label>
           </div>
         </ModalBody>
-        <ModalFooter>
-          {error && (
-            <p
-              className="max-h-24 w-full overflow-y-auto break-all text-sm text-danger"
-              role="alert"
-            >
-              {error}
-            </p>
-          )}
+        <ModalFooter error={error}>
           {conflict && (
             <div className="w-full">
               <RuleNotice
@@ -638,6 +710,14 @@ function RuleDialog({
                       }
                     : undefined
                 }
+              />
+            </div>
+          )}
+          {taken && !conflict && (
+            <div className="w-full">
+              <TakenNotice
+                taken={taken}
+                onMove={() => setPosition(taken.position - 1)}
               />
             </div>
           )}
@@ -693,6 +773,7 @@ export function SplitRulesEditor(props: RuleProps) {
     onSorting,
     busy,
     hits,
+    problems,
     policyId,
     inboundId,
   } = props;
@@ -701,14 +782,16 @@ export function SplitRulesEditor(props: RuleProps) {
   const [confirm, setConfirm] = useState<{ index: number; remove: boolean }>();
   const [order, setOrder] = useState<SplitRule[]>();
   const [inspection, setInspection] = useState<{
-    input: SplitRule[];
+    /** The rules it is about, as JSON: a reload brings the same ones anew. */
+    input: string;
     issues: SplitIssue[];
     message?: string;
   }>();
   const [error, setError] = useState("");
   const rules = order ?? props.rules;
-  const issues = inspection?.input === rules ? inspection.issues : [];
-  const checking = rules.length > 1 && inspection?.input !== rules;
+  const input = JSON.stringify(rules);
+  const issues = inspection?.input === input ? inspection.issues : [];
+  const checking = rules.length > 1 && inspection?.input !== input;
   const create = (index: number, rule: SplitRule = { action: "direct" }) => {
     setMore(undefined);
     setEditing({ rule, index, insert: true });
@@ -757,8 +840,8 @@ export function SplitRulesEditor(props: RuleProps) {
       if (current)
         setInspection(
           res.code === 0
-            ? { input: rules, issues: res.data.issues }
-            : { input: rules, issues: [], message: res.msg || "无法检查规则" },
+            ? { input, issues: res.data.issues }
+            : { input, issues: [], message: res.msg || "无法检查规则" },
         );
     }, 150);
 
@@ -766,7 +849,10 @@ export function SplitRulesEditor(props: RuleProps) {
       current = false;
       window.clearTimeout(timer);
     };
-  }, [rules, policyId, inboundId]);
+  }, [input, policyId, inboundId]);
+  // The page is locked while sorting; not any longer when other rules take
+  // the place of these.
+  useEffect(() => () => onSorting(false), []);
   const confirming = confirm && rules[confirm.index];
   const confirmVerb = confirm?.remove
     ? "删除"
@@ -828,7 +914,7 @@ export function SplitRulesEditor(props: RuleProps) {
                 isDisabled={busy || rules.length >= 50}
                 size="sm"
                 startContent={<Plus size={16} />}
-                onPress={() => create(rules.length)}
+                onPress={() => create(insertPlace(rules))}
               >
                 添加规则
               </Button>
@@ -848,7 +934,7 @@ export function SplitRulesEditor(props: RuleProps) {
           {error}
         </p>
       )}
-      {inspection?.input === rules && inspection.message && (
+      {inspection?.input === input && inspection.message && (
         <p className="mb-2 text-sm text-danger">{inspection.message}</p>
       )}
       <div className="divide-y divide-divider overflow-hidden rounded-xl border border-divider bg-content1">
@@ -864,10 +950,15 @@ export function SplitRulesEditor(props: RuleProps) {
           const missing =
             rule.action === "proxy" &&
             !targets.some((t) => t.id === rule.outboundId);
+          const down =
+            rule.action === "proxy" && !rule.disabled
+              ? problems?.find((p) => p.id === rule.outboundId)
+              : undefined;
           const alerts = issues.filter((v) => v.later === i + 1);
           const warning =
             alerts.find((v) => v.blocking) ??
             alerts.find((v) => v.kind === "shadow" || v.kind === "duplicate");
+          const taken = findTaken(rule, rules.slice(0, i), props);
           const active = scopeMembers(rule, scope);
           const custom = !!(rule.geosite?.length || rule.geoip?.length);
 
@@ -896,9 +987,10 @@ export function SplitRulesEditor(props: RuleProps) {
                       {rule.remark || match}
                     </span>
                     <span
-                      className={`max-w-full break-all text-sm font-medium sm:max-w-[38%] ${missing || rule.action === "block" ? "text-danger" : rule.disabled ? "text-default-400" : "text-primary"}`}
+                      className={`max-w-full break-all text-sm font-medium sm:max-w-[38%] ${missing || down || rule.action === "block" ? "text-danger" : rule.disabled ? "text-default-400" : "text-primary"}`}
                     >
                       → {exitName(rule, targets)}
+                      {down && !missing && ` · ${down.reason}`}
                     </span>
                   </span>
                   <span className="mt-0.5 block break-all text-xs leading-5 text-default-500">
@@ -990,6 +1082,14 @@ export function SplitRulesEditor(props: RuleProps) {
                   <RuleNotice
                     issue={warning}
                     onMove={() => sort(moved(rules, i, warning.earlier - 1))}
+                  />
+                </div>
+              )}
+              {taken && !warning && (
+                <div className="pl-6 sm:pl-8">
+                  <TakenNotice
+                    taken={taken}
+                    onMove={() => sort(moved(rules, i, taken.position - 1))}
                   />
                 </div>
               )}

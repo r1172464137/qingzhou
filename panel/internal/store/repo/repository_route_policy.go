@@ -5,6 +5,8 @@ import (
 
 	"errors"
 	"go-backend/internal/store/model"
+
+	"gorm.io/gorm"
 )
 
 func (r *Repository) ListRoutePolicies() ([]model.RoutePolicy, error) {
@@ -27,6 +29,41 @@ func (r *Repository) SaveRoutePolicy(policy *model.RoutePolicy) error {
 		return ErrPolicyChanged
 	}
 	return nil
+}
+
+// SaveRoutePolicies stores all of the policies or none.
+func (r *Repository) SaveRoutePolicies(policies ...*model.RoutePolicy) error {
+	return r.db.Transaction(func(tx *gorm.DB) error {
+		for _, p := range policies {
+			if err := (&Repository{db: tx, dbPath: r.dbPath}).SaveRoutePolicy(p); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// RestoreRoutePolicies goes back from policies just saved to those before
+// them, all or none, times included: an open draft can then be saved again.
+// A policy that was new, whose before is empty, goes.
+func (r *Repository) RestoreRoutePolicies(saved, before []model.RoutePolicy) error {
+	return r.db.Transaction(func(tx *gorm.DB) error {
+		for i := range saved {
+			q := tx.Where("id = ? AND updated_time = ?", saved[i].ID, saved[i].UpdatedTime)
+			if before[i].ID == 0 {
+				q = q.Delete(&model.RoutePolicy{})
+			} else {
+				q = q.Select("name", "outbound_id", "split_rules", "member_ids", "updated_time").Updates(&before[i])
+			}
+			if q.Error != nil {
+				return q.Error
+			}
+			if q.RowsAffected == 0 {
+				return ErrPolicyChanged
+			}
+		}
+		return nil
+	})
 }
 
 var ErrPolicyChanged = errors.New("策略或引用资源已变更，草稿已保留，请刷新后核对")

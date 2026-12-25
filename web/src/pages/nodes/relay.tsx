@@ -25,6 +25,13 @@ import {
 import { RelayLatencyCell } from "@/components/relay-latency";
 import ForwardPage from "@/pages/nodes/forward";
 import { RelayModal } from "@/pages/nodes/relay-modal";
+import {
+  relayBroken,
+  relayExplanation,
+  relayProblem,
+  relayRowStatus,
+  relayState,
+} from "@/pages/nodes/relay-state";
 import TunnelPage from "@/pages/nodes/tunnel";
 import { TunnelMonitorView } from "@/components/lazy-charts";
 import { Chip } from "@/shadcn-bridge/heroui/chip";
@@ -78,7 +85,8 @@ function RelayLines({
     <div className="flex flex-col gap-2">
       {lines.map((l) => {
         const entry = l.entries[0];
-        const ok = l.forwardExists && l.forwardStatus === 1;
+        const problem = relayProblem(l);
+        const broken = relayBroken(l);
         const entryText = entry
           ? `${l.shareHost || entry.Host}:${entry.Port}`
           : "-";
@@ -86,17 +94,24 @@ function RelayLines({
         return (
           <div
             key={l.id}
-            className="flex items-center gap-2.5 overflow-x-auto rounded-[11px] border border-divider bg-default-50 px-3 py-2"
+            className="flex flex-col gap-1.5 rounded-[11px] border border-divider bg-default-50 px-3 py-2 sm:flex-row sm:items-center sm:gap-2.5"
           >
             <div className="min-w-0 flex-1 rounded-lg border border-divider bg-content1 px-2.5 py-1.5">
-              <div className="flex items-center gap-1.5 text-[11px] text-default-400">
+              <div
+                className="flex items-center gap-1.5 text-[11px] text-default-400"
+                title={relayExplanation(l)}
+              >
                 <span
-                  className={`size-1.5 shrink-0 rounded-full ${ok ? "bg-success" : "bg-warning"}`}
-                  title={
-                    ok ? "转发正常" : "转发已暂停或被删除，不会出现在订阅中"
-                  }
+                  className={`size-1.5 shrink-0 rounded-full ${broken ? "bg-danger" : problem ? "bg-warning" : "bg-success"}`}
                 />
-                <span>中转入口</span>
+                <span className="shrink-0">中转入口</span>
+                {problem && (
+                  <span
+                    className={`min-w-0 truncate font-medium ${broken ? "text-danger" : "text-warning-600"}`}
+                  >
+                    {problem}
+                  </span>
+                )}
               </div>
               <div
                 className="truncate text-[13px] font-semibold text-foreground"
@@ -109,9 +124,12 @@ function RelayLines({
               </div>
             </div>
 
-            <div className="flex shrink-0 flex-col items-center gap-0.5 px-1">
-              <div className="text-xs">{renderLatency(l)}</div>
-              <div className="flex items-center">
+            <div className="flex min-w-0 items-center gap-1.5 px-1 sm:shrink-0 sm:flex-col sm:gap-0.5">
+              <span className="shrink-0 text-[11px] text-default-400 sm:hidden">
+                延迟
+              </span>
+              <div className="min-w-0 text-xs">{renderLatency(l)}</div>
+              <div className="hidden items-center sm:flex">
                 <span className="h-[2px] w-8 rounded-full bg-gradient-to-r from-primary/40 to-primary" />
                 <span className="h-0 w-0 border-y-[4px] border-l-[6px] border-y-transparent border-l-primary" />
               </div>
@@ -141,6 +159,7 @@ const LINES_PAGE = "relay-lines";
 function LinesView() {
   // A revisit shows the last data at once and reloads in the background.
   const [loading, setLoading] = useState(() => !pageCached(LINES_PAGE));
+  const [loadError, setLoadError] = useState("");
   const [inbounds, setInbounds] = useCachedState<InboundApiItem[]>(
     LINES_PAGE,
     "inbounds",
@@ -183,9 +202,17 @@ function LinesView() {
           }));
         });
       }
-      if (inRes.code === 0 && relRes.code === 0) markPageCached(LINES_PAGE);
-      if (!silent && (inRes.code !== 0 || relRes.code !== 0))
-        toast.error(inRes.msg || relRes.msg || "加载失败");
+      if (inRes.code === 0 && relRes.code === 0) {
+        setLoadError("");
+        markPageCached(LINES_PAGE);
+      } else {
+        const message =
+          (inRes.code !== 0 ? inRes.msg : relRes.msg) || "加载失败";
+
+        // Shown in place of the list as long as there is none.
+        setLoadError(message);
+        if (!silent && pageCached(LINES_PAGE)) toast.error(message);
+      }
     } catch {
       if (!silent) toast.error("加载失败");
     } finally {
@@ -289,7 +316,19 @@ function LinesView() {
         )}
       </PageToolbar>
 
-      {shown.length === 0 ? (
+      {inbounds.length === 0 && loadError ? (
+        <EmptyHint
+          action={{
+            key: "reload",
+            label: "重新加载",
+            onPress: () => {
+              setLoading(true);
+              void load();
+            },
+          }}
+          text={loadError}
+        />
+      ) : shown.length === 0 ? (
         <EmptyHint
           text={
             inbounds.length === 0
@@ -303,14 +342,24 @@ function LinesView() {
         <div className="qz-card flex flex-col overflow-hidden">
           {shown.map((i) => {
             const lines = byInbound.get(i.id) ?? [];
-            const broken = lines.some(
-              (l) => !(l.forwardExists && l.forwardStatus === 1),
-            );
+            const broken = lines.filter(relayBroken).length;
+            const partly = lines.filter(
+              (l) => relayState(l) === "partly",
+            ).length;
+            const off =
+              lines.filter((l) => relayState(l) !== "ok").length - partly;
             const landing = i.external ? "导入的节点" : i.nodeName;
-            const summary =
+            const summary = [
+              landing,
               lines.length === 0
-                ? `${landing} · 无中转，点击添加`
-                : `${landing} · ${lines.length} 条中转${broken ? " · 有暂停" : ""}`;
+                ? "无中转，点击添加"
+                : `${lines.length} 条中转`,
+              broken > 0 && `${broken} 条异常`,
+              partly > 0 && `${partly} 条部分离线`,
+              off > broken && `${off - broken} 条未启用`,
+            ]
+              .filter(Boolean)
+              .join(" · ");
             const lineList = lines.length > 0 && (
               <RelayLines
                 landingName={landing}
@@ -323,11 +372,28 @@ function LinesView() {
               <ListRow
                 key={i.id}
                 badges={
-                  i.relayOnly && (
-                    <Chip className="shrink-0" size="sm" variant="flat">
-                      仅中转
-                    </Chip>
-                  )
+                  <>
+                    {i.relayOnly && (
+                      <Chip className="shrink-0" size="sm" variant="flat">
+                        仅中转
+                      </Chip>
+                    )}
+                    {i.outboundName && (
+                      <Chip
+                        className="shrink-0"
+                        color={
+                          i.exitProblems?.some((p) => p.default)
+                            ? "danger"
+                            : "primary"
+                        }
+                        size="sm"
+                        title="这个节点的出口，在节点的「出站」里设置"
+                        variant="flat"
+                      >
+                        经 {i.outboundName}
+                      </Chip>
+                    )}
+                  </>
                 }
                 footer={
                   lineList && <div className="mt-2.5 lg:hidden">{lineList}</div>
@@ -340,13 +406,16 @@ function LinesView() {
                     </div>
                   )
                 }
-                status={lines.length === 0 ? "off" : broken ? "warn" : "ok"}
+                status={relayRowStatus(lines)}
                 statusTitle={
                   lines.length === 0
                     ? "无中转"
-                    : broken
-                      ? "有中转转发已暂停或被删除"
-                      : "中转正常"
+                    : off + partly === 0
+                      ? "中转正常"
+                      : lines
+                          .filter((l) => relayState(l) !== "ok")
+                          .map((l) => `${relayLabel(l)}：${relayProblem(l)}`)
+                          .join("\n")
                 }
                 title={i.name}
                 onPress={() => setEditing(i)}

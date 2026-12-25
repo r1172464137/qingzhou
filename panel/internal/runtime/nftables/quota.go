@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
+	"strings"
 )
 
 // Keep quota filtering outside the NAT table: changing a block must neither
@@ -31,10 +33,31 @@ func (r *SSHRunner) SetBlocked(ctx context.Context, cfg SSHConfig, port int, blo
 	return r.run(ctx, cfg, buildSetBlockedCommand(nftBinary(cfg), port, blocked))
 }
 
-func buildSetBlockedCommand(nft string, port int, blocked bool) string {
-	command := "set -eu\n" + nft + " list tables >/dev/null\ntable=qingzhou_quota\n" +
+// ensureQuotaTable begins a script that changes the blocked ports.
+func ensureQuotaTable(nft string) string {
+	return "set -eu\n" + nft + " list tables >/dev/null\ntable=qingzhou_quota\n" +
 		"if ! " + nft + " list table inet \"$table\" >/dev/null 2>&1; then\n" +
 		nft + " -f - <<EOF\n" + quotaTable + "\nEOF\nfi\n"
+}
+
+// renderBlocks blocks the ports of paused rules and no others. It is applied
+// together with the rules, so that a paused one never forwards.
+func renderBlocks(rules []Rule) string {
+	var ports []string
+	for _, rule := range sortedRules(rules) {
+		if rule.Paused {
+			ports = append(ports, strconv.Itoa(rule.InPort))
+		}
+	}
+	script := "flush set inet qingzhou_quota blocked_ports\n"
+	if len(ports) > 0 {
+		script += "add element inet qingzhou_quota blocked_ports { " + strings.Join(ports, ", ") + " }\n"
+	}
+	return script
+}
+
+func buildSetBlockedCommand(nft string, port int, blocked bool) string {
+	command := ensureQuotaTable(nft)
 	element := fmt.Sprintf(" element inet \"$table\" blocked_ports '{ %d }'", port)
 	if blocked {
 		return command + nft + " add" + element
@@ -53,10 +76,4 @@ func (m *Manager) SetBlocked(ctx context.Context, cfg SSHConfig, port int, block
 		return errors.New("nftables runner does not support traffic blocking")
 	}
 	return runner.SetBlocked(ctx, cfg, port, blocked)
-}
-
-// Clearing nftables also removes quota filters so those ports can be reused.
-func (r *SSHRunner) ClearBlocks(ctx context.Context, cfg SSHConfig) error {
-	nft := nftBinary(cfg)
-	return r.run(ctx, cfg, "set -eu\n"+nft+" list tables >/dev/null\ntable=qingzhou_quota\n"+"if "+nft+" list table inet \"$table\" >/dev/null 2>&1; then\n"+nft+" delete table inet \"$table\"\nfi")
 }

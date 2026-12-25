@@ -1,31 +1,10 @@
 # System Configuration API
 
-Manage system-wide settings and configurations.
-
-## POST /api/v1/config/get
-
-Get a single configuration by name. This endpoint is public (no auth required).
-
-**Request:**
-```json
-{"name": "site_name"}
-```
-
-**Response:**
-```json
-{
-  "code": 0,
-  "data": {
-    "name": "site_name",
-    "value": "My Qingzhou Panel",
-    "time": 1706659200000
-  }
-}
-```
+Panel-wide settings. All values are strings.
 
 ## POST /api/v1/config/list
 
-List all configurations (requires authentication).
+All settings that were ever saved. Missing keys have their default.
 
 **Request:** `{}`
 
@@ -34,73 +13,60 @@ List all configurations (requires authentication).
 {
   "code": 0,
   "data": {
-    "site_name": "My Qingzhou Panel",
-    "site_logo": "https://example.com/logo.png",
-    "site_announcement": "System maintenance scheduled",
-    "captcha_enabled": "true",
-    "captcha_type": "turnstile",
-    "turnstile_site_key": "...",
-    "default_user_flow": "100",
-    "default_user_exp_days": "30"
+    "app_name": "青舟",
+    "ip": "panel.example.com",
+    "hide_footer_brand": "false"
   }
 }
 ```
 
-## POST /api/v1/config/update
+The answer contains secrets such as `cloudflare_secret_key`. Do not repeat them to the user.
 
-Batch update multiple configurations (admin only).
+## POST /api/v1/config/get
 
-**Request:**
-```json
-{
-  "site_name": "New Panel Name",
-  "site_announcement": "Welcome to the new panel!",
-  "default_user_flow": "50"
-}
-```
-
-Only include the keys you want to update.
-
-**Response:**
-```json
-{"code": 0, "msg": "success"}
-```
-
-## POST /api/v1/config/update-single
-
-Update a single configuration (admin only).
+One setting.
 
 **Request:**
 ```json
-{
-  "name": "site_name",
-  "value": "My Awesome Panel"
-}
+{"name": "app_name"}
 ```
-
-## POST /api/v1/announcement/get
-
-Get the site announcement (public endpoint).
-
-**Method:** GET
 
 **Response:**
 ```json
 {
   "code": 0,
-  "data": {
-    "content": "System maintenance scheduled for tonight"
-  }
+  "data": {"id": 1, "name": "app_name", "value": "青舟", "time": 1706659200000}
 }
 ```
 
-## POST /api/v1/announcement/update
+Without a token only the names and pictures of the sign-in page can be read (`app_name`, `app_logo`, `app_favicon`, `app_bg_image`, `cloudflare_site_key` and a few more). Others answer `code` 401. A setting that was never saved answers `code` -1, `配置不存在`.
 
-Update the site announcement (admin only).
+## POST /api/v1/config/update
+
+Change several settings. Only send the keys to change.
 
 **Request:**
 ```json
-{"content": "New announcement message"}
+{
+  "app_name": "Company Panel",
+  "notify_daily_hour": "9"
+}
+```
+
+**Response:**
+```json
+{"code": 0, "msg": "操作成功"}
+```
+
+An unknown key is saved without an error and does nothing, so check the spelling.
+
+## POST /api/v1/config/update-single
+
+Change one setting.
+
+**Request:**
+```json
+{"name": "app_name", "value": "Company Panel"}
 ```
 
 ---
@@ -109,41 +75,25 @@ Update the site announcement (admin only).
 
 | Key | Description | Example |
 |-----|-------------|---------|
-| `site_name` | Panel display name | `"My Qingzhou Panel"` |
-| `site_logo` | Logo URL | `"https://example.com/logo.png"` |
-| `site_announcement` | Announcement HTML | `"<p>Notice...</p>"` |
-| `captcha_enabled` | Enable captcha | `"true"` or `"false"` |
-| `captcha_type` | Captcha provider | `"turnstile"` or `"local"` |
-| `turnstile_site_key` | Cloudflare Turnstile site key | `"0x4..."` |
-| `turnstile_secret_key` | Cloudflare Turnstile secret | `"0x4..."` |
-| `default_user_flow` | Default user traffic (GB) | `"100"` |
-| `default_user_exp_days` | Default user expiry days | `"30"` |
-| `default_user_num` | Default max forwards | `"10"` |
+| `app_name` | Panel display name | `"Company Panel"` |
+| `ip` | Address the agents connect to (面板后端地址), needed for install commands | `"https://panel.example.com"` |
+| `panel_domain` | Domain other panels know this one by | `"panel.example.com"` |
+| `captcha_enabled` | Cloudflare Turnstile at sign-in, needs both keys below | `"true"` or `"false"` |
+| `cloudflare_site_key`, `cloudflare_secret_key` | Turnstile keys | `"0x4..."` |
+| `monitor_retention_days` | Days to keep monitoring details | `"7"` |
+| `notify_enabled` | Send notifications | `"true"` or `"false"` |
+| `notify_webhook_url` | Where to send them | `"https://hooks.example.com/x"` |
+| `notify_telegram_bot_token`, `notify_telegram_chat_id` | Telegram instead of or besides a webhook | |
+| `notify_events` | Comma-separated events, empty = all: `node_offline`, `inbound_down`, `latency_bad`, `route_change`, `kernel_error`, `node_expiry`, `user_quota`, `backup_failed`, `daily_report` | `"node_offline,user_quota"` |
+| `notify_daily_hour` | Hour of the daily summary, 0–23 | `"9"` |
 
----
+⚠️ Turning on captcha locks this skill out: it cannot solve one.
 
-## Example: Update Panel Name and Announcement
+## POST /api/v1/notify/test
 
-```bash
-curl -s -X POST "${QINGZHOU_BASE_URL}/api/v1/config/update" \
-  -H "Authorization: ${TOKEN}" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "site_name": "Awesome Traffic Panel",
-    "site_announcement": "<strong>Welcome!</strong> New nodes added."
-  }'
-```
+Send a test message. Empty fields use the saved settings.
 
-## Example: Enable Cloudflare Turnstile Captcha
-
-```bash
-curl -s -X POST "${QINGZHOU_BASE_URL}/api/v1/config/update" \
-  -H "Authorization: ${TOKEN}" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "captcha_enabled": "true",
-    "captcha_type": "turnstile",
-    "turnstile_site_key": "0x4AAAAAAAAjq0JN9YQg",
-    "turnstile_secret_key": "0x4AAAAAAAAjq0JN9YQg_secret"
-  }'
+**Request:**
+```json
+{"webhookUrl": "", "telegramToken": "", "telegramChatId": ""}
 ```

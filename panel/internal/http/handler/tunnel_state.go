@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -110,6 +111,13 @@ type tunnelCreateState struct {
 	OutNodes     []tunnelRuntimeNode
 	Nodes        map[int64]*nodeRecord
 	NodeIDList   []int64
+}
+
+// usesSharedServers: other panels have to set up a part of the tunnel.
+func (s *tunnelCreateState) usesSharedServers() bool {
+	shared := func(n tunnelRuntimeNode) bool { return s.Nodes[n.NodeID] != nil && s.Nodes[n.NodeID].IsRemote == 1 }
+	return slices.ContainsFunc(s.OutNodes, shared) ||
+		slices.ContainsFunc(s.ChainHops, func(hop []tunnelRuntimeNode) bool { return slices.ContainsFunc(hop, shared) })
 }
 
 func (h *Handler) prepareTunnelCreateState(tx *gorm.DB, req map[string]interface{}, tunnelType int, excludeTunnelID int64) (*tunnelCreateState, error) {
@@ -267,6 +275,9 @@ func (h *Handler) prepareTunnelCreateState(tx *gorm.DB, req map[string]interface
 				return nil, errors.New("部分服务器不在线")
 			}
 		}
+		if isNftablesForwardMode(node.ForwardMode) && len(nodeIDs) > 1 {
+			return nil, fmt.Errorf("服务器 %s 是 nftables 模式，没有 Agent，只能单独作为端口转发的入口", nodeDisplayName(node))
+		}
 		state.Nodes[nodeID] = node
 	}
 
@@ -337,48 +348,6 @@ func (h *Handler) validateTunnelChainReplacementTx(tx *gorm.DB, state *tunnelCre
 		}
 	}
 	return nil
-}
-
-func buildTunnelInIP(inNodes []tunnelRuntimeNode, nodes map[int64]*nodeRecord, ipPreference string) string {
-	set := make(map[string]struct{})
-	ordered := make([]string, 0)
-	preferV6 := strings.TrimSpace(ipPreference) == "v6"
-	for _, inNode := range inNodes {
-		node := nodes[inNode.NodeID]
-		if node == nil {
-			continue
-		}
-		v4 := strings.TrimSpace(node.ServerIPv4)
-		v6 := strings.TrimSpace(node.ServerIPv6)
-		var addrs []string
-		if preferV6 {
-			if v6 != "" {
-				addrs = append(addrs, v6)
-			}
-			if v4 != "" {
-				addrs = append(addrs, v4)
-			}
-		} else {
-			if v4 != "" {
-				addrs = append(addrs, v4)
-			}
-			if v6 != "" {
-				addrs = append(addrs, v6)
-			}
-		}
-		if len(addrs) == 0 {
-			if v := strings.TrimSpace(node.ServerIP); v != "" {
-				addrs = append(addrs, v)
-			}
-		}
-		for _, a := range addrs {
-			if _, ok := set[a]; !ok {
-				set[a] = struct{}{}
-				ordered = append(ordered, a)
-			}
-		}
-	}
-	return strings.Join(ordered, ",")
 }
 
 func validateTunnelConnectIPConstraints(req map[string]interface{}) error {

@@ -136,44 +136,18 @@ func resolveAllowHost(host string) []string {
 	return out
 }
 
-// syncRelayProxyProtocol makes every managed relay forward of an inbound send
-// (or stop sending) PROXY protocol to match the inbound setting.
-func (h *Handler) syncRelayProxyProtocol(row model.NodeInbound) []string {
-	want := 0
-	if row.AcceptProxyProtocol == 1 {
-		want = relayProxyProtocolVersion
+// relayProxyProtocol returns the PROXY protocol version the relays of a node
+// send (0 = none), given what one sends now. A node that expects it refuses
+// connections without, and the other way round. What an imported node expects
+// is not known here, so its relays keep what was set on them.
+func relayProxyProtocol(row *model.NodeInbound, current int) int {
+	switch {
+	case isExternalInbound(row) || current != 0 && row.AcceptProxyProtocol == 1:
+		return current
+	case row.AcceptProxyProtocol == 1:
+		return relayProxyProtocolVersion
 	}
-	relays, err := h.repo.ListInboundRelays(row.ID)
-	if err != nil {
-		return []string{err.Error()}
-	}
-	var problems []string
-	for _, rel := range relays {
-		if !rel.ForwardExists || rel.Managed != 1 {
-			continue
-		}
-		fwd, err := h.getForwardRecord(rel.ForwardID)
-		if err != nil || fwd == nil {
-			continue
-		}
-		_, current := normalizeForwardProxyProtocol(fwd.ProxyProtocol, fwd.ProxyProtocolReceive, fwd.ProxyProtocolSend)
-		if current == want {
-			continue
-		}
-		if err := h.repo.UpdateForward(fwd.ID, fwd.Name, fwd.TunnelID, fwd.RemoteAddr, fwd.Strategy, time.Now().UnixMilli(),
-			0, fwd.ProxyProtocolReceive, want); err != nil {
-			problems = append(problems, rel.Name+": "+err.Error())
-			continue
-		}
-		updated, err := h.getForwardRecord(fwd.ID)
-		if err != nil || updated == nil {
-			continue
-		}
-		if err := h.syncForwardServices(updated, "UpdateService", true); err != nil {
-			problems = append(problems, rel.Name+": "+err.Error())
-		}
-	}
-	return problems
+	return 0
 }
 
 // refreshInboundWhitelist re-applies the kernel when the relay set of a

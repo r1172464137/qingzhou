@@ -6,6 +6,7 @@ import (
 	"github.com/go-gost/core/chain"
 	"github.com/go-gost/core/metadata"
 	"github.com/go-gost/core/selector"
+	xchain "github.com/go-gost/x/chain"
 )
 
 type chainRegistry struct {
@@ -79,7 +80,7 @@ func (w *chainWrapper) Metadata() metadata.Metadata {
 func (w *chainWrapper) Route(ctx context.Context, network, address string, opts ...chain.RouteOption) chain.Route {
 	v := w.r.get(w.name)
 	if v == nil {
-		return nil
+		return xchain.NoRoute // a tunnel that is being set up, or was deleted
 	}
 	return v.Route(ctx, network, address, opts...)
 }

@@ -1,80 +1,80 @@
 import type {
   NodeMetricApiItem,
   ServiceMonitorApiItem,
-  ServiceMonitorResultApiItem,
-  ServiceMonitorMutationPayload,
   ServiceMonitorLimitsApiData,
+  ServiceMonitorMutationPayload,
+  ServiceMonitorResultApiItem,
 } from "@/api/types";
 
-import React, {
-  useCallback,
-  useEffect,
-  useMemo,
-  useState,
-  useRef,
-} from "react";
 import {
-  LineChart,
-  Line,
-  XAxis,
-  YAxis,
-  CartesianGrid,
-  Tooltip,
-  ResponsiveContainer,
-} from "recharts";
-import {
+  Activity,
+  ArrowLeft,
+  Edit,
   MoreHorizontal,
+  Play,
   Plus,
   RefreshCw,
-  Trash2,
-  Edit,
-  Activity,
-  Play,
   Server,
-  ArrowLeft,
+  Trash2,
 } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import toast from "react-hot-toast";
+import {
+  CartesianGrid,
+  Line,
+  LineChart,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from "recharts";
 
-import { useLatestRequest } from "@/hooks/use-latest-request";
-import { formatTraffic } from "@/utils/traffic";
-import { EmptyHint, ListGroup, ListRow } from "@/components/page-kit";
 import {
-  getNodeMetrics,
-  getServiceMonitorList,
-  getServiceMonitorLimits,
-  getServiceMonitorResults,
-  getServiceMonitorLatestResults,
   createServiceMonitor,
-  updateServiceMonitor,
   deleteServiceMonitor,
+  getNodeMetrics,
+  getServiceMonitorLatestResults,
+  getServiceMonitorLimits,
+  getServiceMonitorList,
+  getServiceMonitorResults,
   runServiceMonitor,
+  updateServiceMonitor,
 } from "@/api";
+import { REQUEST_TIMEOUT } from "@/api/error-message";
+import { EmptyHint, ListGroup, ListRow } from "@/components/page-kit";
+import { useLatestRequest } from "@/hooks/use-latest-request";
 import { useVisiblePolling } from "@/hooks/use-visible-polling";
-import { Button } from "@/shadcn-bridge/heroui/button";
-import {
-  Modal,
-  ModalContent,
-  ModalHeader,
-  ModalBody,
-  ModalFooter,
-} from "@/shadcn-bridge/heroui/modal";
-import { Input } from "@/shadcn-bridge/heroui/input";
-import { Switch } from "@/shadcn-bridge/heroui/switch";
-import { Select, SelectItem } from "@/shadcn-bridge/heroui/select";
-import { Chip } from "@/shadcn-bridge/heroui/chip";
-import {
-  Dropdown,
-  DropdownTrigger,
-  DropdownMenu,
-  DropdownItem,
-} from "@/shadcn-bridge/heroui/dropdown";
-import { Card, CardBody, CardHeader } from "@/shadcn-bridge/heroui/card";
+import { MonitorFormModal } from "@/pages/servers/monitor-form-modal";
 import {
   mergeMonitorResults,
   storeMonitorHistory,
   type MonitorResultsCache,
 } from "@/pages/servers/monitor-results";
+import { MonitorResultsModal } from "@/pages/servers/monitor-results-modal";
+import {
+  FULL_METRICS_RANGE_MS,
+  METRICS_MAX_ROWS,
+  MetricType,
+  NodeMetricsChartCard,
+  NodeMetricsStrip,
+  RealtimeNodeMetric,
+  formatBytes,
+  formatBytesPerSecond,
+  formatTimestamp,
+  formatUptime,
+  getColorByUsage,
+} from "@/pages/servers/node-metrics";
 import { useNodeRealtime } from "@/pages/servers/use-node-realtime";
+import { Button } from "@/shadcn-bridge/heroui/button";
+import { Card, CardBody, CardHeader } from "@/shadcn-bridge/heroui/card";
+import { Chip } from "@/shadcn-bridge/heroui/chip";
+import {
+  Dropdown,
+  DropdownItem,
+  DropdownMenu,
+  DropdownTrigger,
+} from "@/shadcn-bridge/heroui/dropdown";
+import { Select, SelectItem } from "@/shadcn-bridge/heroui/select";
 
 interface MonitorViewProps {
   nodeMap: Map<
@@ -89,408 +89,8 @@ interface MonitorViewProps {
   onBack?: () => void;
 }
 
-type RealtimeNodeMetric = {
-  receivedAt: number;
-  cpuUsage: number;
-  memoryUsage: number;
-  diskUsage: number;
-  netInBytes: number;
-  netOutBytes: number;
-  netInSpeed: number;
-  netOutSpeed: number;
-  load1: number;
-  load5: number;
-  load15: number;
-  tcpConns: number;
-  udpConns: number;
-  uptime: number;
-};
-
 const isSupportedMonitorType = (t: string): t is "tcp" | "icmp" =>
   t === "tcp" || t === "icmp";
-
-const formatTimestamp = (ts: number, rangeMs?: number): string => {
-  const date = new Date(ts);
-  const includeDate = (rangeMs ?? 0) >= 24 * 60 * 60 * 1000;
-
-  if (includeDate) {
-    return date.toLocaleString("zh-CN", {
-      month: "2-digit",
-      day: "2-digit",
-      hour: "2-digit",
-      minute: "2-digit",
-    });
-  }
-
-  return date.toLocaleTimeString("zh-CN", {
-    hour: "2-digit",
-    minute: "2-digit",
-  });
-};
-
-const formatDateTime = (ts: number): string => {
-  return new Date(ts).toLocaleString("zh-CN", {
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-  });
-};
-
-const formatBytes = formatTraffic;
-
-const formatBytesPerSecond = (bytesPerSecond: number): string => {
-  if (!Number.isFinite(bytesPerSecond) || bytesPerSecond <= 0) return "0 B/s";
-
-  const k = 1024;
-  const sizes = ["B/s", "KB/s", "MB/s", "GB/s", "TB/s"];
-  const i = Math.floor(Math.log(bytesPerSecond) / Math.log(k));
-
-  return `${parseFloat((bytesPerSecond / Math.pow(k, i)).toFixed(2))} ${sizes[i]}`;
-};
-
-const formatUptime = (seconds: number) => {
-  if (!seconds) return "-";
-  const days = Math.floor(seconds / 86400);
-  const hours = Math.floor((seconds % 86400) / 3600);
-
-  if (days > 0) return `${days} 天 ${hours} 小时`;
-
-  return `${hours} 小时`;
-};
-
-const getColorByUsage = (usage?: number) => {
-  if (usage === undefined || usage === null) return "default";
-  if (usage >= 90) return "danger";
-  if (usage >= 75) return "warning";
-  if (usage >= 50) return "primary";
-
-  return "success";
-};
-
-const BAR_TONE: Record<string, string> = {
-  success: "bg-success",
-  primary: "bg-primary",
-  warning: "bg-warning",
-  danger: "bg-danger",
-  default: "bg-default-300",
-};
-
-/** A labelled usage bar for a list row (CPU, 内存). */
-function UsageMini({ label, value }: { label: string; value: number }) {
-  return (
-    <div className="min-w-0 space-y-1">
-      <div className="flex items-baseline justify-between gap-2 text-[11px]">
-        <span className="text-default-500">{label}</span>
-        <span className="font-mono font-medium">{value.toFixed(1)}%</span>
-      </div>
-      <div className="h-1.5 overflow-hidden rounded-full bg-default-100">
-        <div
-          className={`h-full rounded-full ${BAR_TONE[getColorByUsage(value)]}`}
-          style={{ width: `${Math.max(2, Math.min(100, value))}%` }}
-        />
-      </div>
-    </div>
-  );
-}
-
-/** Two stacked values (↑/↓ speed or traffic, connections/uptime). */
-function MetricPair({
-  label,
-  top,
-  bottom,
-}: {
-  label: string;
-  top: React.ReactNode;
-  bottom: React.ReactNode;
-}) {
-  return (
-    <div className="min-w-0 text-[11px] leading-4">
-      <div className="text-default-500">{label}</div>
-      <div className="truncate font-mono">{top}</div>
-      <div className="truncate font-mono">{bottom}</div>
-    </div>
-  );
-}
-
-/**
- * Live metrics under a node's list row. Phones show CPU, memory and speed
- * (the rest is in the row's meta line); wider screens spread every metric
- * across the row.
- */
-function NodeMetricsStrip({ metric }: { metric: RealtimeNodeMetric }) {
-  const up = <span className="font-bold text-primary-500">↑</span>;
-  const down = <span className="font-bold text-success-500">↓</span>;
-
-  return (
-    <div className="grid grid-cols-3 gap-3 md:grid-cols-5 md:gap-6">
-      <UsageMini label="CPU" value={metric.cpuUsage} />
-      <UsageMini label="内存" value={metric.memoryUsage} />
-      <MetricPair
-        bottom={
-          <>
-            {down} {formatBytesPerSecond(metric.netInSpeed)}
-          </>
-        }
-        label="网速"
-        top={
-          <>
-            {up} {formatBytesPerSecond(metric.netOutSpeed)}
-          </>
-        }
-      />
-      <div className="hidden md:block">
-        <MetricPair
-          bottom={
-            <>
-              {down} {formatBytes(metric.netInBytes)}
-            </>
-          }
-          label="累计流量"
-          top={
-            <>
-              {up} {formatBytes(metric.netOutBytes)}
-            </>
-          }
-        />
-      </div>
-      <div className="hidden md:block">
-        <MetricPair
-          bottom={`已运行 ${formatUptime(metric.uptime)}`}
-          label="连接 / 运行"
-          top={`TCP ${metric.tcpConns} · UDP ${metric.udpConns}`}
-        />
-      </div>
-    </div>
-  );
-}
-
-type MetricType =
-  | "cpu"
-  | "memory"
-  | "disk"
-  | "network"
-  | "load"
-  | "connections";
-
-const METRICS_MAX_ROWS = 5000;
-
-/* ─── Memoized Node Metrics Chart sub-component ─────────────────── */
-
-interface NodeMetricsChartCardProps {
-  rangeMs: number;
-  onRangeChange: (v: number) => void;
-  activeMetricType: MetricType;
-  onMetricTypeChange: (t: MetricType) => void;
-  loading: boolean;
-  error: string | null;
-  truncated: boolean;
-  maxRows: number;
-  data: Array<Record<string, unknown>>;
-  nodeId: number | null;
-  onRefresh: (id: number) => void;
-}
-
-const METRIC_TYPE_BUTTONS: { key: MetricType; label: string }[] = [
-  { key: "cpu", label: "CPU" },
-  { key: "memory", label: "内存" },
-  { key: "disk", label: "磁盘" },
-  { key: "network", label: "网络" },
-  { key: "load", label: "负载" },
-  { key: "connections", label: "连接" },
-];
-
-const NodeMetricsChartCard = React.memo(function NodeMetricsChartCard({
-  rangeMs,
-  onRangeChange,
-  activeMetricType,
-  onMetricTypeChange,
-  loading,
-  error,
-  truncated,
-  maxRows,
-  data,
-  nodeId,
-  onRefresh,
-}: NodeMetricsChartCardProps) {
-  const chartConfig = (() => {
-    switch (activeMetricType) {
-      case "cpu":
-        return {
-          lines: [{ dataKey: "cpu", color: "#3b82f6", name: "CPU %" }],
-          yAxisLabel: "使用率 (%)",
-        };
-      case "memory":
-        return {
-          lines: [{ dataKey: "memory", color: "#8b5cf6", name: "内存 %" }],
-          yAxisLabel: "使用率 (%)",
-        };
-      case "disk":
-        return {
-          lines: [{ dataKey: "disk", color: "#f59e0b", name: "磁盘 %" }],
-          yAxisLabel: "使用率 (%)",
-        };
-      case "network":
-        return {
-          lines: [
-            { dataKey: "netIn", color: "#10b981", name: "接收速度" },
-            { dataKey: "netOut", color: "#ef4444", name: "发送速度" },
-          ],
-          yAxisLabel: "速度 (bytes/s)",
-        };
-      case "load":
-        return {
-          lines: [
-            { dataKey: "load1", color: "#3b82f6", name: "负载 1m" },
-            { dataKey: "load5", color: "#8b5cf6", name: "负载 5m" },
-            { dataKey: "load15", color: "#f59e0b", name: "负载 15m" },
-          ],
-          yAxisLabel: "负载值",
-        };
-      case "connections":
-        return {
-          lines: [
-            { dataKey: "tcp", color: "#3b82f6", name: "TCP 连接" },
-            { dataKey: "udp", color: "#10b981", name: "UDP 连接" },
-          ],
-          yAxisLabel: "连接数",
-        };
-    }
-  })();
-
-  const yAxisTickFormatter = (value: unknown) => {
-    const n = Number(value);
-
-    if (!Number.isFinite(n)) return "";
-    switch (activeMetricType) {
-      case "network":
-        return formatBytesPerSecond(n);
-      case "cpu":
-      case "memory":
-      case "disk":
-        return `${n.toFixed(0)}%`;
-      case "load":
-        return n.toFixed(1);
-      case "connections":
-        return String(Math.round(n));
-    }
-  };
-
-  const tooltipFormatter = (value: unknown) => {
-    const n = Number(value);
-
-    if (!Number.isFinite(n)) return "-";
-    switch (activeMetricType) {
-      case "network":
-        return formatBytesPerSecond(n);
-      case "cpu":
-      case "memory":
-      case "disk":
-        return `${n.toFixed(1)}%`;
-      case "load":
-        return n.toFixed(2);
-      case "connections":
-        return String(Math.round(n));
-    }
-  };
-
-  return (
-    <Card>
-      <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
-        <h3 className="text-base font-semibold">服务器指标图表</h3>
-        <div className="flex items-center gap-2">
-          <Select
-            className="w-28"
-            selectedKeys={[String(rangeMs)]}
-            onSelectionChange={(keys) => {
-              const v = Number(Array.from(keys)[0]);
-
-              if (v > 0) onRangeChange(v);
-            }}
-          >
-            <SelectItem key={String(15 * 60 * 1000)}>15分钟</SelectItem>
-            <SelectItem key={String(60 * 60 * 1000)}>1小时</SelectItem>
-            <SelectItem key={String(6 * 60 * 60 * 1000)}>6小时</SelectItem>
-            <SelectItem key={String(24 * 60 * 60 * 1000)}>24小时</SelectItem>
-          </Select>
-          <Button
-            isLoading={loading}
-            size="sm"
-            variant="flat"
-            onPress={() => nodeId && onRefresh(nodeId)}
-          >
-            <RefreshCw className="w-4 h-4 mr-1" />
-            刷新
-          </Button>
-        </div>
-      </CardHeader>
-      <CardBody className="space-y-4">
-        <div className="flex flex-wrap gap-2">
-          {METRIC_TYPE_BUTTONS.map((item) => (
-            <Button
-              key={item.key}
-              color={activeMetricType === item.key ? "primary" : "default"}
-              size="sm"
-              variant={activeMetricType === item.key ? "solid" : "flat"}
-              onPress={() => onMetricTypeChange(item.key)}
-            >
-              {item.label}
-            </Button>
-          ))}
-        </div>
-
-        {loading ? (
-          <div className="flex justify-center py-8">
-            <RefreshCw className="w-6 h-6 animate-spin" />
-          </div>
-        ) : error ? (
-          <div className="text-center py-8 text-danger text-sm">{error}</div>
-        ) : data.length > 0 ? (
-          <>
-            <div className="h-64">
-              <ResponsiveContainer height="100%" width="100%">
-                <LineChart data={data}>
-                  <CartesianGrid strokeDasharray="3 3" />
-                  <XAxis dataKey="time" fontSize={12} />
-                  <YAxis fontSize={12} tickFormatter={yAxisTickFormatter} />
-                  <Tooltip
-                    contentStyle={{
-                      backgroundColor: "rgba(0,0,0,0.8)",
-                      border: "none",
-                      borderRadius: "8px",
-                    }}
-                    formatter={tooltipFormatter}
-                    labelStyle={{ color: "#fff" }}
-                  />
-                  {chartConfig.lines.map((line) => (
-                    <Line
-                      key={line.dataKey}
-                      dataKey={line.dataKey}
-                      dot={false}
-                      name={line.name}
-                      stroke={line.color}
-                      strokeWidth={2}
-                      type="monotone"
-                    />
-                  ))}
-                </LineChart>
-              </ResponsiveContainer>
-            </div>
-            {truncated && (
-              <div className="text-xs text-default-500">
-                数据点过多，已截断为最近 {maxRows} 条，建议缩小时间范围。
-              </div>
-            )}
-          </>
-        ) : (
-          <div className="text-center py-8 text-default-500">暂无指标数据</div>
-        )}
-      </CardBody>
-    </Card>
-  );
-});
 
 const DEFAULT_SERVICE_MONITOR_LIMITS: ServiceMonitorLimitsApiData = {
   checkerScanIntervalSec: 1,
@@ -523,6 +123,9 @@ export function MonitorView({
   const [activeMetricType, setActiveMetricType] = useState<MetricType>("cpu");
 
   const [metricsRangeMs, setMetricsRangeMs] = useState(60 * 60 * 1000);
+  const allReports = metricsRangeMs <= FULL_METRICS_RANGE_MS;
+  /** When the newest report on the chart was made. */
+  const newestMetric = useRef(0);
 
   const [serviceMonitors, setServiceMonitors] = useState<
     ServiceMonitorApiItem[]
@@ -716,7 +319,13 @@ export function MonitorView({
       if (!silent) setMetricsLoading(true);
       try {
         const end = Date.now();
-        const start = end - metricsRangeMs;
+        const oldest = end - metricsRangeMs;
+        // A poll asks only for what is new. Averages are different every
+        // time, so they are read as a whole.
+        const append = silent && allReports && newestMetric.current > 0;
+        const start = append
+          ? Math.max(oldest, newestMetric.current + 1)
+          : oldest;
         const response = await getNodeMetrics(nodeId, start, end).finally(
           () => {
             loadMetricsPending.current -= 1;
@@ -728,12 +337,22 @@ export function MonitorView({
         if (response.code === 0 && Array.isArray(response.data)) {
           setAccessDenied(null);
           setMetricsError(null);
-          setMetricsTruncated(response.data.length >= METRICS_MAX_ROWS);
           const ordered = [...response.data].sort(
             (a, b) => a.timestamp - b.timestamp,
           );
 
-          setMetrics(ordered);
+          if (ordered.length) {
+            newestMetric.current = ordered[ordered.length - 1].timestamp;
+          }
+          if (append) {
+            setMetrics((held) => [
+              ...held.filter((m) => m.timestamp >= oldest),
+              ...ordered,
+            ]);
+          } else {
+            setMetricsTruncated(ordered.length >= METRICS_MAX_ROWS);
+            setMetrics(ordered);
+          }
 
           return;
         }
@@ -746,10 +365,8 @@ export function MonitorView({
         }
         setMetricsTruncated(false);
         const msg = response.msg || "加载指标失败";
-        const isTimeout = msg.toLowerCase().includes("timeout");
-        const friendlyMsg = isTimeout
-          ? "加载指标超时，请缩小时间范围后重试"
-          : msg;
+        const friendlyMsg =
+          msg === REQUEST_TIMEOUT ? "加载指标超时，请缩小时间范围后重试" : msg;
 
         setMetricsError(friendlyMsg);
         if (!silent) toast.error(friendlyMsg);
@@ -761,10 +378,11 @@ export function MonitorView({
         if (isCurrent()) setMetricsLoading(false);
       }
     },
-    [metricsRangeMs, beginMetricsRequest],
+    [metricsRangeMs, allReports, beginMetricsRequest],
   );
 
   useEffect(() => {
+    newestMetric.current = 0;
     setMetrics([]);
     setMetricsError(null);
     setMetricsTruncated(false);
@@ -914,13 +532,19 @@ export function MonitorView({
   }, [loadLatestMonitorResults, loadServiceMonitorLimits, loadServiceMonitors]);
 
   useVisiblePolling(
-    useCallback(async () => {
-      await Promise.all([
-        loadServiceMonitors({ silent: true }),
-        loadLatestMonitorResults(true),
-      ]);
-    }, [loadLatestMonitorResults, loadServiceMonitors]),
+    useCallback(
+      () => loadServiceMonitors({ silent: true }),
+      [loadServiceMonitors],
+    ),
+    60_000,
+  );
+  useVisiblePolling(
+    useCallback(
+      () => loadLatestMonitorResults(true),
+      [loadLatestMonitorResults],
+    ),
     5_000,
+    serviceMonitors.length > 0,
   );
 
   useEffect(() => {
@@ -933,7 +557,7 @@ export function MonitorView({
     useCallback(async () => {
       if (selectedNodeId) await loadMetrics(selectedNodeId, { silent: true });
     }, [selectedNodeId, loadMetrics]),
-    15_000,
+    allReports ? 15_000 : 60_000,
   );
 
   useEffect(() => {
@@ -1369,7 +993,7 @@ export function MonitorView({
               variant="flat"
               onPress={() => (onBack ? onBack() : setDetailNodeId(null))}
             >
-              <ArrowLeft className="w-4 h-4 mr-1" />
+              <ArrowLeft className="w-4 h-4" />
               {onBack ? "返回服务器" : "返回总览"}
             </Button>
             <div className="flex items-center gap-2">
@@ -1534,7 +1158,7 @@ export function MonitorView({
                           });
                         }}
                       >
-                        <RefreshCw className="w-4 h-4 mr-1" />
+                        <RefreshCw className="w-4 h-4" />
                         刷新
                       </Button>
                     )}
@@ -1544,7 +1168,7 @@ export function MonitorView({
                       variant="flat"
                       onPress={() => handleOpenEditModal()}
                     >
-                      <Plus className="w-4 h-4 mr-1" />
+                      <Plus className="w-4 h-4" />
                       添加监控
                     </Button>
                   </div>
@@ -1605,12 +1229,15 @@ export function MonitorView({
                               {resolvedActiveMonitor.target}
                             </span>
                             <span className="text-xs text-default-500">
-                              每秒测试，30秒上报
+                              每 {resolvedActiveMonitor.intervalSec} 秒测试一次
                             </span>
-                            {activeLatestResult &&
-                            Number.isFinite(activeLatestResult.latencyMs) ? (
+                            {activeLatestResult?.success === 1 ? (
                               <span className="font-mono text-xs font-semibold text-success">
                                 {activeLatestResult.latencyMs.toFixed(0)}ms
+                              </span>
+                            ) : activeLatestResult ? (
+                              <span className="text-xs font-semibold text-danger">
+                                连不上
                               </span>
                             ) : null}
                             {activeStale ? (
@@ -1686,7 +1313,12 @@ export function MonitorView({
                         <div className="h-64">
                           <ResponsiveContainer height="100%" width="100%">
                             <LineChart data={activeLatencyData}>
-                              <CartesianGrid strokeDasharray="3 3" />
+                              <CartesianGrid
+                                stroke="currentColor"
+                                strokeDasharray="3 3"
+                                strokeOpacity={0.15}
+                                vertical={false}
+                              />
                               <XAxis dataKey="time" fontSize={12} />
                               <YAxis
                                 fontSize={12}
@@ -1736,281 +1368,32 @@ export function MonitorView({
         </>
       )}
 
-      <Modal
-        isOpen={resultsModalOpen}
-        scrollBehavior="inside"
-        size="xl"
-        onClose={() => {
-          setResultsModalOpen(false);
-          setResultsMonitorId(null);
-        }}
-      >
-        <ModalContent>
-          <ModalHeader
-            closable
-            className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between"
-          >
-            <div className="min-w-0">
-              <div className="text-base font-semibold truncate">
-                监控记录
-                {resultsMonitor?.name ? ` - ${resultsMonitor.name}` : ""}
-              </div>
-              {resultsMonitor?.nodeId && resultsMonitor.nodeId > 0 ? (
-                <div className="text-xs text-default-500 truncate">
-                  服务器:{" "}
-                  {nodeMap.get(resultsMonitor.nodeId)?.name ||
-                    resultsMonitor.nodeId}
-                </div>
-              ) : (
-                <div className="text-xs text-default-500 truncate">
-                  面板执行
-                </div>
-              )}
+      <MonitorResultsModal
+        handleRunMonitor={handleRunMonitor}
+        loadResultsForModal={loadResultsForModal}
+        modalResults={modalResults}
+        nodeMap={nodeMap}
+        resultsLimit={resultsLimit}
+        resultsLoading={resultsLoading}
+        resultsModalOpen={resultsModalOpen}
+        resultsMonitor={resultsMonitor}
+        resultsMonitorId={resultsMonitorId}
+        setResultsLimit={setResultsLimit}
+        setResultsModalOpen={setResultsModalOpen}
+        setResultsMonitorId={setResultsMonitorId}
+      />
 
-              {modalResults.length > 0 ? (
-                <div className="text-xs text-default-500 truncate">
-                  最新检查:{" "}
-                  <span className="font-mono">
-                    {formatDateTime(modalResults[0].timestamp)}
-                  </span>
-                </div>
-              ) : null}
-            </div>
-            {resultsMonitorId != null ? (
-              <div className="flex shrink-0 items-center gap-2">
-                <Select
-                  className="w-28"
-                  selectedKeys={[String(resultsLimit)]}
-                  onSelectionChange={(keys) => {
-                    const v = Number(Array.from(keys)[0]);
-
-                    if (v > 0) setResultsLimit(v);
-                  }}
-                >
-                  <SelectItem key="20">20条</SelectItem>
-                  <SelectItem key="50">50条</SelectItem>
-                  <SelectItem key="100">100条</SelectItem>
-                  <SelectItem key="200">200条</SelectItem>
-                </Select>
-                <Button
-                  size="sm"
-                  variant="flat"
-                  onPress={() =>
-                    resultsMonitorId != null &&
-                    handleRunMonitor(resultsMonitorId)
-                  }
-                >
-                  <Play className="w-4 h-4 mr-1" />
-                  检查
-                </Button>
-                <Button
-                  isLoading={resultsLoading}
-                  size="sm"
-                  variant="flat"
-                  onPress={() => void loadResultsForModal()}
-                >
-                  <RefreshCw className="w-4 h-4 mr-1" />
-                  刷新
-                </Button>
-              </div>
-            ) : null}
-          </ModalHeader>
-          <ModalBody>
-            {resultsLoading ? (
-              <div className="flex justify-center py-10">
-                <RefreshCw className="w-6 h-6 animate-spin" />
-              </div>
-            ) : modalResults.length > 0 ? (
-              <div className="divide-y divide-divider">
-                {modalResults.map((r) => (
-                  <div key={r.id} className="py-2">
-                    <div className="flex items-center gap-2 text-sm">
-                      <span
-                        className={`h-2 w-2 shrink-0 rounded-full ${r.success === 1 ? "bg-success" : "bg-danger"}`}
-                        title={r.success === 1 ? "成功" : "失败"}
-                      />
-                      <span className="font-mono text-xs text-default-600">
-                        {formatDateTime(r.timestamp)}
-                      </span>
-                      <span className="ml-auto font-mono text-xs">
-                        {Number.isFinite(r.latencyMs)
-                          ? `${r.latencyMs.toFixed(0)}ms`
-                          : "-"}
-                      </span>
-                      <span
-                        className={`w-8 text-right text-xs ${r.success === 1 ? "text-default-500" : "text-danger"}`}
-                      >
-                        {r.success === 1 ? "成功" : "失败"}
-                      </span>
-                    </div>
-                    {r.errorMessage && (
-                      <div className="mt-0.5 break-all pl-4 text-xs text-danger">
-                        {r.errorMessage}
-                      </div>
-                    )}
-                  </div>
-                ))}
-              </div>
-            ) : (
-              <div className="text-center py-10 text-default-500">
-                暂无监控记录
-              </div>
-            )}
-          </ModalBody>
-        </ModalContent>
-      </Modal>
-
-      <Modal isOpen={editModalOpen} onClose={() => setEditModalOpen(false)}>
-        <ModalContent>
-          <ModalHeader>{editingMonitor ? "编辑监控" : "添加监控"}</ModalHeader>
-          <ModalBody className="space-y-4">
-            <Input
-              label="名称"
-              placeholder="例如: Google DNS"
-              value={monitorForm.name}
-              onChange={(e) =>
-                setMonitorForm((f) => ({ ...f, name: e.target.value }))
-              }
-            />
-            <Select
-              label="类型"
-              selectedKeys={[monitorForm.type]}
-              onSelectionChange={(keys) => {
-                const nextType = Array.from(keys)[0] as "tcp" | "icmp";
-
-                setMonitorForm((f) => {
-                  let nextNodeId = f.nodeId;
-
-                  if (nextType === "icmp" && (!nextNodeId || nextNodeId <= 0)) {
-                    nextNodeId = onlineNodes.length > 0 ? onlineNodes[0].id : 0;
-                  }
-
-                  return {
-                    ...f,
-                    type: nextType,
-                    nodeId: nextNodeId,
-                  };
-                });
-              }}
-            >
-              <SelectItem key="tcp">TCP</SelectItem>
-              <SelectItem key="icmp">ICMP Ping</SelectItem>
-            </Select>
-            <Input
-              label="目标"
-              placeholder={
-                monitorForm.type === "icmp"
-                  ? "例如: 8.8.8.8 或 1.1.1.1"
-                  : "例如: 8.8.8.8:53"
-              }
-              value={monitorForm.target}
-              onChange={(e) =>
-                setMonitorForm((f) => ({ ...f, target: e.target.value }))
-              }
-            />
-            <div className="grid grid-cols-2 gap-4">
-              <Input
-                description={`最小 ${resolvedServiceMonitorLimits.minIntervalSec}s（扫描周期 ${resolvedServiceMonitorLimits.checkerScanIntervalSec}s）`}
-                errorMessage={
-                  monitorForm.intervalSec <
-                  resolvedServiceMonitorLimits.minIntervalSec
-                    ? `不能小于 ${resolvedServiceMonitorLimits.minIntervalSec}s`
-                    : undefined
-                }
-                isInvalid={
-                  monitorForm.intervalSec <
-                  resolvedServiceMonitorLimits.minIntervalSec
-                }
-                label="检查间隔(秒)"
-                type="number"
-                value={String(monitorForm.intervalSec)}
-                onChange={(e) =>
-                  setMonitorForm((f) => ({
-                    ...f,
-                    intervalSec:
-                      Number(e.target.value) ||
-                      resolvedServiceMonitorLimits.defaultIntervalSec,
-                  }))
-                }
-              />
-              <Input
-                description={`范围 ${resolvedServiceMonitorLimits.minTimeoutSec}-${resolvedServiceMonitorLimits.maxTimeoutSec}s`}
-                errorMessage={
-                  monitorForm.timeoutSec <
-                    resolvedServiceMonitorLimits.minTimeoutSec ||
-                  monitorForm.timeoutSec >
-                    resolvedServiceMonitorLimits.maxTimeoutSec
-                    ? `需在 ${resolvedServiceMonitorLimits.minTimeoutSec}-${resolvedServiceMonitorLimits.maxTimeoutSec}s 范围内`
-                    : undefined
-                }
-                isInvalid={
-                  monitorForm.timeoutSec <
-                    resolvedServiceMonitorLimits.minTimeoutSec ||
-                  monitorForm.timeoutSec >
-                    resolvedServiceMonitorLimits.maxTimeoutSec
-                }
-                label="超时时间(秒)"
-                type="number"
-                value={String(monitorForm.timeoutSec)}
-                onChange={(e) =>
-                  setMonitorForm((f) => ({
-                    ...f,
-                    timeoutSec:
-                      Number(e.target.value) ||
-                      resolvedServiceMonitorLimits.defaultTimeoutSec,
-                  }))
-                }
-              />
-            </div>
-            <Select
-              label="执行服务器"
-              selectedKeys={
-                monitorForm.type === "icmp"
-                  ? monitorForm.nodeId
-                    ? [String(monitorForm.nodeId)]
-                    : []
-                  : monitorForm.nodeId
-                    ? [String(monitorForm.nodeId)]
-                    : ["0"]
-              }
-              onSelectionChange={(keys) =>
-                setMonitorForm((f) => ({
-                  ...f,
-                  nodeId: Number(Array.from(keys)[0]),
-                }))
-              }
-            >
-              {monitorForm.type !== "icmp" && (
-                <SelectItem key="0">面板执行</SelectItem>
-              )}
-              {onlineNodes.map((node) => (
-                <SelectItem key={String(node.id)}>{node.name}</SelectItem>
-              ))}
-            </Select>
-            <div className="flex items-center gap-2">
-              <Switch
-                isSelected={monitorForm.enabled}
-                onValueChange={(v) =>
-                  setMonitorForm((f) => ({ ...f, enabled: v }))
-                }
-              />
-              <span className="text-sm">启用</span>
-            </div>
-          </ModalBody>
-          <ModalFooter>
-            <Button variant="light" onPress={() => setEditModalOpen(false)}>
-              取消
-            </Button>
-            <Button
-              color="primary"
-              isLoading={submitLoading}
-              onPress={handleSubmitMonitor}
-            >
-              {editingMonitor ? "更新" : "创建"}
-            </Button>
-          </ModalFooter>
-        </ModalContent>
-      </Modal>
+      <MonitorFormModal
+        editModalOpen={editModalOpen}
+        editingMonitor={editingMonitor}
+        handleSubmitMonitor={handleSubmitMonitor}
+        monitorForm={monitorForm}
+        onlineNodes={onlineNodes}
+        resolvedServiceMonitorLimits={resolvedServiceMonitorLimits}
+        setEditModalOpen={setEditModalOpen}
+        setMonitorForm={setMonitorForm}
+        submitLoading={submitLoading}
+      />
     </div>
   );
 }

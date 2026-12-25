@@ -123,10 +123,20 @@ func (r SplitRule) target() string {
 	return r.Action
 }
 
-func splitTag(in Inbound, i int) string { return fmt.Sprintf("via-%d-s%d", in.ID, i+1) }
-
-func splitUserTag(in Inbound, i int, userID int64) string {
-	return fmt.Sprintf("via-%d-s%d-u%d", in.ID, i+1, userID)
+// ruleExitTag names the exit of a rule after where it leads, and after the
+// member it is for (0: everybody else). The rule's place in the list moves
+// whenever a member before it comes or goes, and a new name makes the kernel
+// drop the connections through the exit. A rule without a target has only its
+// place.
+func ruleExitTag(in Inbound, i int, target, userID int64) string {
+	tag := fmt.Sprintf("%s-t%d", chainTag(in), target)
+	if target == 0 {
+		tag = fmt.Sprintf("%s-s%d", chainTag(in), i+1)
+	}
+	if userID != 0 {
+		tag += fmt.Sprintf("-u%d", userID)
+	}
+	return tag
 }
 
 // ---- Xray ----
@@ -208,14 +218,14 @@ func (in Inbound) splitExits(i int, r SplitRule, counted []int64) []splitExit {
 			}
 		}
 		if r.target() == SplitProxy {
-			exit.tag = splitUserTag(in, i, id)
+			exit.tag = ruleExitTag(in, i, r.OutboundID, id)
 		}
 		exits = append(exits, exit)
 	}
 	if r.subscriptionID == 0 {
 		tag := "direct"
 		if r.target() == SplitProxy {
-			tag = splitTag(in, i)
+			tag = ruleExitTag(in, i, r.OutboundID, 0)
 		}
 		exits = append(exits, splitExit{tag: tag})
 	}
@@ -290,7 +300,7 @@ func singPorts(rule obj, field, ports string) {
 	}
 }
 
-func xraySplitRoutes(in Inbound, registry splitRouteTags) ([]interface{}, []interface{}, error) {
+func xraySplitRoutes(in Inbound, registry splitRouteTags, nested bool) ([]interface{}, []interface{}, error) {
 	var outbounds, rules []interface{}
 	tags := []string{in.Tag()}
 	users := in.countedUsers()
@@ -305,7 +315,7 @@ func xraySplitRoutes(in Inbound, registry splitRouteTags) ([]interface{}, []inte
 				if registry.reuse(r.OutboundID, in.OutboundIPStrategy, exit) {
 					continue
 				}
-				ob, err := xrayChainOutbound(*r.Via, exit.tag)
+				ob, err := xrayChainOutbound(*r.Via, exit.tag, nested)
 				if err != nil {
 					return nil, nil, fmt.Errorf("入站 %d 第 %d 条分流: %v", in.ID, i+1, err)
 				}

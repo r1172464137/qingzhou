@@ -1,13 +1,11 @@
-import { useState, useEffect, useMemo, useCallback, useRef } from "react";
-import toast from "react-hot-toast";
 import {
   DndContext,
   KeyboardSensor,
   MouseSensor,
   TouchSensor,
-  type DragEndEvent,
   useSensor,
   useSensors,
+  type DragEndEvent,
 } from "@dnd-kit/core";
 import {
   SortableContext,
@@ -15,106 +13,106 @@ import {
   rectSortingStrategy,
   sortableKeyboardCoordinates,
 } from "@dnd-kit/sortable";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import toast from "react-hot-toast";
 
-import { Alert } from "@/shadcn-bridge/heroui/alert";
-import { Progress } from "@/shadcn-bridge/heroui/progress";
 import {
-  createNode,
-  getNodeList,
-  updateNode,
-  deleteNode,
-  getNodeInstallCommands,
-  updateNodeOrder,
   batchDeleteNodes,
-  type NodeBatchDeleteResult,
-  upgradeNode,
   batchUpgradeNodes,
-  getNodeReleases,
-  rollbackNode,
-  getPeerRemoteUsageList,
+  createNode,
+  deleteNode,
   dismissNodeExpiryReminder,
-  probeNodeLatency,
+  getNodeInstallCommands,
+  getNodeList,
   getNodeMonthTraffic,
+  getNodeReleases,
+  getPeerRemoteUsageList,
+  probeNodeLatency,
+  reconcileNodeNftables,
+  rollbackNode,
+  testNodeNftables,
+  updateNode,
+  updateNodeOrder,
+  upgradeNode,
+  type NodeBatchDeleteResult,
   type ReleaseChannel,
 } from "@/api";
-import { RouteModal } from "@/components/route-modal";
+import { ActionSheet, type SheetAction } from "@/components/action-sheet";
 import { LatencyTrendModal } from "@/components/lazy-charts";
-import { LatencyTargetsModal } from "@/pages/servers/latency-targets-modal";
-import { PageLoadingState } from "@/components/page-state";
-import { ActionSheet } from "@/components/action-sheet";
 import {
   EmptyHint,
   PageHeader,
   PageShell,
   PageTabs,
   PageToolbar,
-  ToolbarButton,
   SelectionBar,
+  ToolbarButton,
 } from "@/components/page-kit";
-import { getRemoteSyncErrorMessage } from "@/pages/servers/display";
-import { NodeTuneModal } from "@/pages/servers/tune-modal";
-import { copyWithToast } from "@/utils/clipboard";
-import {
-  formatNodeRenewalTime,
-  getNodeRenewalCycleLabel,
-} from "@/pages/servers/renewal";
-import { useNodeOfflineTimers } from "@/pages/servers/use-node-offline-timers";
-import { applyNodeRealtimeBatch } from "@/pages/servers/realtime-state";
-import {
-  useNodeRealtime,
-  type NodeRealtimeMessage,
-} from "@/pages/servers/use-node-realtime";
+import { PageLoadingState } from "@/components/page-state";
+import { RouteModal } from "@/components/route-modal";
 import {
   markPageCached,
   pageCached,
   useCachedState,
 } from "@/hooks/use-cached-state";
-import { useVisiblePolling } from "@/hooks/use-visible-polling";
-import { latestProbe } from "@/utils/latest-probe";
 import { useLocalStorageState } from "@/hooks/use-local-storage-state";
-import { loadStoredOrder, saveOrder } from "@/utils/order-storage";
+import { useVisiblePolling } from "@/hooks/use-visible-polling";
 import {
-  Node,
-  NodeForm,
-  NodeTab,
-  RemoteUsageNode,
-  NodeFilterMode,
-} from "@/pages/servers/types";
-import {
-  getNodeReminderEnabled,
-  getNodeExpiryMeta,
-  mergeNodeRealtimeState,
-} from "@/pages/servers/helpers";
-import { NodeFormModal } from "@/pages/servers/node-form-modal";
+  InstallCommandModal,
+  UpgradeNodeModal,
+  type InstallCommands,
+} from "@/pages/servers/agent-modals";
 import {
   BatchDeleteNodesModal,
   DeleteNodeModal,
   RollbackNodeModal,
 } from "@/pages/servers/confirm-modals";
-import {
-  InstallCommandModal,
-  type InstallCommands,
-  UpgradeNodeModal,
-} from "@/pages/servers/agent-modals";
 import { NodeFilterModal } from "@/pages/servers/filter-modal";
-import { NodeRow } from "@/pages/servers/node-row";
-import { formatSpeed, formatUptime, formatFlow } from "@/pages/servers/format";
+import { formatFlow, formatUptime } from "@/pages/servers/format";
+import {
+  getNodeExpiryMeta,
+  getNodeReminderEnabled,
+  mergeNodeRealtimeState,
+  serverOrder,
+  toServerRows,
+} from "@/pages/servers/helpers";
+import { LatencyTargetsModal } from "@/pages/servers/latency-targets-modal";
+import {
+  nodeFormErrors,
+  validateIpv4Literal,
+  validateIpv6Literal,
+} from "@/pages/servers/node-form";
+import { NodeFormModal } from "@/pages/servers/node-form-modal";
+import { sortNodes } from "@/pages/servers/node-order";
+import { NodeListHeader, NodeRow } from "@/pages/servers/node-row";
+import { applyNodeRealtimeBatch } from "@/pages/servers/realtime-state";
+import {
+  formatNodeRenewalTime,
+  getNodeRenewalCycleLabel,
+} from "@/pages/servers/renewal";
+import { NodeTuneModal } from "@/pages/servers/tune-modal";
+import {
+  Node,
+  NodeFilterMode,
+  NodeForm,
+  NodeTab,
+  RemoteUsageNode,
+} from "@/pages/servers/types";
+import { useNodeOfflineTimers } from "@/pages/servers/use-node-offline-timers";
+import {
+  useNodeRealtime,
+  type NodeRealtimeMessage,
+} from "@/pages/servers/use-node-realtime";
 import { useWideNodeLayout } from "@/pages/servers/use-wide-node-layout";
-
-// IPv4/IPv6 格式验证（仅用于判定地址族）
-const ipv4Regex =
-  /^(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)$/;
-const ipv6Regex =
-  /^(([0-9a-fA-F]{1,4}:){7,7}[0-9a-fA-F]{1,4}|([0-9a-fA-F]{1,4}:){1,7}:|([0-9a-fA-F]{1,4}:){1,6}:[0-9a-fA-F]{1,4}|([0-9a-fA-F]{1,4}:){1,5}(:[0-9a-fA-F]{1,4}){1,2}|([0-9a-fA-F]{1,4}:){1,4}(:[0-9a-fA-F]{1,4}){1,3}|([0-9a-fA-F]{1,4}:){1,3}(:[0-9a-fA-F]{1,4}){1,4}|([0-9a-fA-F]{1,4}:){1,2}(:[0-9a-fA-F]{1,4}){1,5}|[0-9a-fA-F]{1,4}:((:[0-9a-fA-F]{1,4}){1,6})|:((:[0-9a-fA-F]{1,4}){1,7}|:)|fe80:(:[0-9a-fA-F]{0,4}){0,4}%[0-9a-zA-Z]{1,}|::(ffff(:0{1,4}){0,1}:){0,1}((25[0-5]|(2[0-4]|1{0,1}[0-9]){0,1}[0-9])\.){3,3}(25[0-5]|(2[0-4]|1{0,1}[0-9]){0,1}[0-9])|([0-9a-fA-F]{1,4}:){1,4}:((25[0-5]|(2[0-4]|1{0,1}[0-9]){0,1}[0-9])\.){3,3}(25[0-5]|(2[0-4]|1{0,1}[0-9]){0,1}[0-9]))$/;
-
-const validateIpv4Literal = (ip: string): boolean => ipv4Regex.test(ip.trim());
-const validateIpv6Literal = (ip: string): boolean => ipv6Regex.test(ip.trim());
-
-// Hostname/domain validation (no scheme/port)
-const hostnameRegex =
-  /^(?=.{1,253}$)(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)(?:\.(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?))*$/;
+import { Alert } from "@/shadcn-bridge/heroui/alert";
+import { Progress } from "@/shadcn-bridge/heroui/progress";
+import { copyWithToast } from "@/utils/clipboard";
+import { latestProbe } from "@/utils/latest-probe";
+import { saveOrder } from "@/utils/order-storage";
 
 const PAGE = "node";
+/** What needs an agent, which a server in nftables mode does not have. */
+const AGENT_ACTIONS = ["install", "tune", "targets", "upgrade", "rollback"];
 const MOUSE_SENSOR_OPTIONS = { activationConstraint: { distance: 8 } };
 const TOUCH_SENSOR_OPTIONS = {
   activationConstraint: { delay: 250, tolerance: 8 },
@@ -142,6 +140,7 @@ export default function NodePage({
   const [nodeList, setNodeList] = useCachedState<Node[]>(PAGE, "nodes", []);
   const [nodeOrder, setNodeOrder] = useCachedState<number[]>(PAGE, "order", []);
   const [loading, setLoading] = useState(() => !pageCached(PAGE));
+  const [loadError, setLoadError] = useState("");
   const [localSearchKeyword, setLocalSearchKeyword] = useLocalStorageState(
     "node-search-keyword-local",
     "",
@@ -349,49 +348,22 @@ export default function NodePage({
       const res = await getNodeList();
 
       if (res.code === 0) {
-        const nodesData: Node[] = (res.data || []).map((node: any) => ({
-          ...node,
-          inx: node.inx ?? 0,
-          connectionStatus: node.syncError
-            ? "offline"
-            : node.status === 1
-              ? "online"
-              : "offline",
-          syncError: node.syncError || undefined,
-          systemInfo: null,
-          copyLoading: false,
-        }));
+        const rows = toServerRows(res.data || []);
 
+        setLoadError("");
         markPageCached(PAGE);
         setNodeList((prev) => {
           const previousById = new Map(prev.map((node) => [node.id, node]));
 
-          return nodesData.map((node) =>
+          return rows.map((node) =>
             mergeNodeRealtimeState(node, previousById.get(node.id)),
           );
         });
-
-        // 优先使用数据库中的 inx 字段进行排序，否则回退到本地排序
-        const hasDbOrdering = nodesData.some(
-          (n) => n.inx !== undefined && n.inx !== 0,
-        );
-
-        if (hasDbOrdering) {
-          const dbOrder = [...nodesData]
-            .sort((a, b) => (a.inx ?? 0) - (b.inx ?? 0))
-            .map((n) => n.id);
-
-          setNodeOrder(dbOrder);
-        } else {
-          setNodeOrder(
-            loadStoredOrder(
-              "node-order",
-              nodesData.map((n) => n.id),
-            ),
-          );
-        }
+        setNodeOrder(serverOrder(rows));
       } else {
-        if (!silent) {
+        // Shown in place of the list as long as there is none.
+        setLoadError(res.msg || "加载服务器列表失败");
+        if (!silent && pageCached(PAGE)) {
           toast.error(res.msg || "加载服务器列表失败");
         }
       }
@@ -472,147 +444,13 @@ export default function NodePage({
     active,
   );
 
-  const validateHostname = (host: string): boolean => {
-    const v = host.trim();
-
-    if (!v) return false;
-    if (v === "localhost") return true;
-
-    return hostnameRegex.test(v);
-  };
-
-  // 验证端口格式：支持 80,443,100-600
-  const validatePort = (
-    portStr: string,
-  ): { valid: boolean; error?: string } => {
-    if (!portStr || !portStr.trim()) {
-      return { valid: false, error: "请输入端口" };
-    }
-
-    const trimmed = portStr.trim();
-    const parts = trimmed
-      .split(",")
-      .map((p) => p.trim())
-      .filter((p) => p);
-
-    if (parts.length === 0) {
-      return { valid: false, error: "请输入有效的端口" };
-    }
-
-    for (const part of parts) {
-      // 检查是否是端口范围 (如 100-600)
-      if (part.includes("-")) {
-        const range = part.split("-").map((p) => p.trim());
-
-        if (range.length !== 2) {
-          return { valid: false, error: `端口范围格式错误: ${part}` };
-        }
-
-        const start = parseInt(range[0]);
-        const end = parseInt(range[1]);
-
-        if (isNaN(start) || isNaN(end)) {
-          return { valid: false, error: `端口必须是数字: ${part}` };
-        }
-
-        if (start < 1 || start > 65535 || end < 1 || end > 65535) {
-          return {
-            valid: false,
-            error: `端口范围必须在 1-65535 之间: ${part}`,
-          };
-        }
-
-        if (start >= end) {
-          return { valid: false, error: `起始端口必须小于结束端口: ${part}` };
-        }
-      } else {
-        // 单个端口
-        const port = parseInt(part);
-
-        if (isNaN(port)) {
-          return { valid: false, error: `端口必须是数字: ${part}` };
-        }
-
-        if (port < 1 || port > 65535) {
-          return { valid: false, error: `端口必须在 1-65535 之间: ${part}` };
-        }
-      }
-    }
-
-    return { valid: true };
-  };
-
   // 表单验证
   const validateForm = (): boolean => {
-    const newErrors: Record<string, string> = {};
+    const problems = nodeFormErrors(form, isEdit);
 
-    if (!form.name.trim()) {
-      newErrors.name = "请输入服务器名称";
-    } else if (form.name.trim().length < 2) {
-      newErrors.name = "服务器名称长度至少2位";
-    } else if (form.name.trim().length > 50) {
-      newErrors.name = "服务器名称长度不能超过50位";
-    }
+    setErrors(problems);
 
-    if (
-      (form.renewalCycle && !form.expiryTime) ||
-      (!form.renewalCycle && form.expiryTime)
-    ) {
-      newErrors.expiryTime = "请同时设置续费周期和续费基准时间";
-    }
-
-    const v4 = form.serverIpV4.trim();
-    const v6 = form.serverIpV6.trim();
-    const host = form.serverHost.trim();
-
-    if (!v4 && !v6 && !host) {
-      const msg = "请至少填写一个 IPv4/IPv6 地址或域名";
-
-      newErrors.serverIpV4 = msg;
-      newErrors.serverIpV6 = msg;
-      newErrors.serverHost = msg;
-    } else {
-      if (v4 && !validateIpv4Literal(v4)) {
-        newErrors.serverIpV4 = "请输入有效的IPv4地址";
-      }
-      if (v6 && !validateIpv6Literal(v6)) {
-        newErrors.serverIpV6 = "请输入有效的IPv6地址";
-      }
-      if (host && !validateHostname(host)) {
-        newErrors.serverHost = "请输入有效的域名/主机名";
-      }
-    }
-
-    const portValidation = validatePort(form.port);
-
-    if (!portValidation.valid) {
-      newErrors.port = portValidation.error || "端口格式错误";
-    }
-
-    if (form.forwardMode === "nftables") {
-      if (!form.sshHost.trim()) {
-        newErrors.sshHost = "请输入 SSH 主机";
-      }
-      const sshPort = Number(form.sshPort);
-
-      if (!Number.isInteger(sshPort) || sshPort < 1 || sshPort > 65535) {
-        newErrors.sshPort = "SSH 端口必须为 1-65535";
-      }
-      if (!form.sshUsername.trim()) {
-        newErrors.sshUsername = "请输入 SSH 用户名";
-      }
-      if (form.sshAuthType === "password") {
-        if (!isEdit && !form.sshPassword.trim()) {
-          newErrors.sshPassword = "请输入 SSH 密码";
-        }
-      } else if (!isEdit && !form.sshPrivateKey.trim()) {
-        newErrors.sshPrivateKey = "请输入 SSH 私钥";
-      }
-    }
-
-    setErrors(newErrors);
-
-    return Object.keys(newErrors).length === 0;
+    return Object.keys(problems).length === 0;
   };
 
   // 新增节点
@@ -881,9 +719,17 @@ export default function NodePage({
         );
 
         if (res.code === 0) {
-          toast.success(
-            `已向 ${selectedLocalIds.length} 台服务器发送 Agent 升级命令`,
-          );
+          const failed = (res.data?.results ?? []).filter((r) => !r.success);
+          const sent = selectedLocalIds.length - failed.length;
+
+          if (sent > 0) {
+            toast.success(`已向 ${sent} 台服务器发送 Agent 升级命令`);
+          }
+          for (const r of failed) {
+            const name = nodeList.find((n) => n.id === r.id)?.name ?? r.id;
+
+            toast.error(`${name} 没有升级：${r.message}`, { duration: 10000 });
+          }
         } else {
           toast.error(res.msg || "批量升级失败");
         }
@@ -896,10 +742,15 @@ export default function NodePage({
   };
 
   // 回退节点
-  const handleRollbackNode = useCallback((node: Node) => {
-    setNodeToRollback(node);
-    setRollbackModalOpen(true);
-  }, []);
+  const handleRollbackNode = useCallback(
+    (node: Node) => {
+      setNodeToRollback(node);
+      setRollbackModalOpen(true);
+      // An upgrade may have changed the versions since the list was read.
+      void loadNodes({ silent: true });
+    },
+    [loadNodes],
+  );
 
   const confirmRollback = async () => {
     if (!nodeToRollback) return;
@@ -975,7 +826,12 @@ export default function NodePage({
       const res = await apiCall(data);
 
       if (res.code === 0) {
-        toast.success(isEdit ? "更新成功" : "创建成功");
+        if (res.msg && res.msg !== "操作成功") {
+          // Saved, but some lines still use the old address: names them.
+          toast(res.msg, { icon: "⚠️", duration: 10000 });
+        } else {
+          toast.success(isEdit ? "更新成功" : "创建成功");
+        }
         setDialogVisible(false);
 
         if (isEdit) {
@@ -1000,6 +856,7 @@ export default function NodePage({
                     tcpListenAddr: form.tcpListenAddr,
                     udpListenAddr: form.udpListenAddr,
                     interfaceName: form.interfaceName,
+                    extraIPs: form.extraIPs.trim(),
                     forwardMode: form.forwardMode,
                     sshConfig,
                     http: form.http,
@@ -1009,6 +866,8 @@ export default function NodePage({
                 : n,
             ),
           );
+          // Saving has tested the connection.
+          if (form.forwardMode === "nftables") void loadNodes({ silent: true });
         } else {
           loadNodes();
         }
@@ -1240,42 +1099,10 @@ export default function NodePage({
   }, [nodeList]);
 
   // 根据排序顺序获取节点列表
-  const sortedNodes = useMemo((): Node[] => {
-    if (!nodeList || nodeList.length === 0) return [];
-
-    const sortedByDb = [...nodeList].sort((a, b) => {
-      const aInx = a.inx ?? 0;
-      const bInx = b.inx ?? 0;
-
-      return aInx - bInx;
-    });
-
-    // 如果数据库中没有排序信息，则使用本地存储的顺序
-    if (
-      nodeOrder &&
-      nodeOrder.length > 0 &&
-      sortedByDb.every((n) => n.inx === undefined || n.inx === 0)
-    ) {
-      const nodeMap = new Map(nodeList.map((n) => [n.id, n] as const));
-      const localSorted: Node[] = [];
-
-      nodeOrder.forEach((id) => {
-        const node = nodeMap.get(id);
-
-        if (node) localSorted.push(node);
-      });
-
-      nodeList.forEach((node) => {
-        if (!nodeOrder.includes(node.id)) {
-          localSorted.push(node);
-        }
-      });
-
-      return localSorted;
-    }
-
-    return sortedByDb;
-  }, [nodeList, nodeOrder]);
+  const sortedNodes = useMemo(
+    (): Node[] => sortNodes(nodeList, nodeOrder),
+    [nodeList, nodeOrder],
+  );
 
   const filterNodesByKeyword = useCallback((nodes: Node[], keyword: string) => {
     const normalizedKeyword = keyword.trim().toLowerCase();
@@ -1362,6 +1189,130 @@ export default function NodePage({
     [displayNodes],
   );
 
+  /** Tests a server in nftables mode, or gives it its rules again. */
+  const manageNftables = async (
+    node: Node,
+    call: typeof testNodeNftables,
+    done: string,
+  ) => {
+    const id = toast.loading(`正在连接 ${node.name}...`);
+
+    try {
+      const res = await call(node.id);
+
+      if (res.code === 0) {
+        toast.success(done, { id });
+      } else {
+        toast.error(res.msg || "操作失败", { id, duration: 10000 });
+      }
+    } catch {
+      toast.error("网络错误，请重试", { id });
+    }
+    void loadNodes({ silent: true });
+  };
+
+  /** What can be done with a server: its dialog and its row's menu. */
+  const listNodeActions = (node: Node): SheetAction[] => {
+    const online = node.connectionStatus === "online";
+    const remove: SheetAction = {
+      key: "delete",
+      label: "删除",
+      color: "danger",
+      onPress: () => handleDelete(node),
+    };
+
+    if (node.isRemote === 1) return [remove];
+    const nftables = node.forwardMode === "nftables";
+
+    const actions: SheetAction[] = [
+      ...(onOpenMonitor
+        ? [
+            {
+              key: "monitor",
+              label: "监控",
+              onPress: () => onOpenMonitor(node.id),
+            },
+          ]
+        : []),
+      {
+        key: "install",
+        label: "安装命令",
+        onPress: () => openInstallSelector(node),
+      },
+      {
+        key: "tune",
+        label: "调优",
+        disabled: !online,
+        onPress: () => setTuneNode(node),
+      },
+      { key: "edit", label: "编辑", onPress: () => handleEdit(node) },
+      ...(nftables
+        ? [
+            {
+              key: "test",
+              label: "测试连接",
+              onPress: () =>
+                void manageNftables(
+                  node,
+                  testNodeNftables,
+                  "连接正常，可以下发规则",
+                ),
+            },
+            {
+              key: "reconcile",
+              label: "重新下发",
+              onPress: () =>
+                void manageNftables(
+                  node,
+                  reconcileNodeNftables,
+                  "规则已重新下发",
+                ),
+            },
+          ]
+        : []),
+      {
+        key: "targets",
+        label: "测试点",
+        onPress: () => setTargetNodes([node]),
+      },
+      {
+        key: "upgrade",
+        label: "升级 Agent",
+        disabled: !online,
+        onPress: () => openUpgradeModal("single", node.id),
+      },
+      {
+        key: "rollback",
+        label: "回退 Agent",
+        disabled: !online,
+        onPress: () => handleRollbackNode(node),
+      },
+      ...(node.expiryTime &&
+      node.renewalCycle &&
+      !node.expiryReminderDismissed &&
+      getNodeExpiryMeta(node.expiryTime, node.renewalCycle).isHighlighted
+        ? [
+            {
+              key: "dismiss",
+              label: "关闭到期提醒",
+              onPress: () => handleDismissExpiryReminder(node.id),
+            },
+          ]
+        : []),
+      remove,
+    ];
+
+    return nftables
+      ? actions.filter((a) => !AGENT_ACTIONS.includes(a.key))
+      : actions;
+  };
+  // The rows are memoized: they reach the current handlers through this.
+  const nodeActionsRef = useRef(listNodeActions);
+
+  useEffect(() => {
+    nodeActionsRef.current = listNodeActions;
+  });
+
   const wide = useWideNodeLayout();
   const rowActions = useMemo(
     () => ({
@@ -1371,6 +1322,7 @@ export default function NodePage({
       setSheetNodeId,
       setRouteNode,
       setTrendNode,
+      listActions: (node: Node) => nodeActionsRef.current(node),
     }),
     [
       toggleSelect,
@@ -1523,6 +1475,15 @@ export default function NodePage({
 
       {loading ? (
         <PageLoadingState message="正在加载..." />
+      ) : nodeList.length === 0 && loadError ? (
+        <EmptyHint
+          action={{
+            key: "reload",
+            label: "重新加载",
+            onPress: () => void loadNodes(),
+          }}
+          text={loadError}
+        />
       ) : nodeList.length === 0 ? (
         <EmptyHint
           action={{ key: "add", label: "新建服务器", onPress: handleAdd }}
@@ -1544,7 +1505,10 @@ export default function NodePage({
             items={sortableNodeIds}
             strategy={rectSortingStrategy}
           >
-            <div className="flex flex-col">
+            <div className="qz-card flex flex-col divide-y divide-divider overflow-hidden">
+              {wide && !selectMode && activeTab === "local" && (
+                <NodeListHeader />
+              )}
               {displayNodes.map((node) => (
                 <NodeRow
                   key={node.id}
@@ -1580,12 +1544,13 @@ export default function NodePage({
                 ["地址", usage?.remoteUrl || node.remoteUrl || "-"],
                 ...(usage
                   ? ([
-                      ["流量", formatFlow(usage.currentFlow)],
                       [
-                        "带宽上限",
-                        usage.maxBandwidth > 0
-                          ? formatSpeed(usage.maxBandwidth)
-                          : "不限",
+                        "分享流量",
+                        `${formatFlow(usage.currentFlow)} / ${
+                          usage.maxBandwidth > 0
+                            ? formatFlow(usage.maxBandwidth)
+                            : "不限"
+                        }`,
                       ],
                       [
                         "占用端口",
@@ -1605,7 +1570,9 @@ export default function NodePage({
                     .filter(Boolean)
                     .join(" / ") || node.serverIp.trim(),
                 ],
-                ["版本", node.version || "未知"],
+                node.forwardMode === "nftables"
+                  ? ["转发模式", "nftables"]
+                  : ["版本", node.version || "未知"],
                 ...(online && node.systemInfo
                   ? ([
                       ["已运行", formatUptime(node.systemInfo.uptime)],
@@ -1626,84 +1593,7 @@ export default function NodePage({
 
         return (
           <ActionSheet
-            actions={
-              !node
-                ? []
-                : isRemoteNode
-                  ? [
-                      {
-                        key: "delete",
-                        label: "删除",
-                        color: "danger" as const,
-                        onPress: () => handleDelete(node),
-                      },
-                    ]
-                  : [
-                      ...(onOpenMonitor
-                        ? [
-                            {
-                              key: "monitor",
-                              label: "监控",
-                              color: "primary" as const,
-                              onPress: () => onOpenMonitor(node.id),
-                            },
-                          ]
-                        : []),
-                      {
-                        key: "install",
-                        label: "安装命令",
-                        color: "primary" as const,
-                        onPress: () => openInstallSelector(node),
-                      },
-                      {
-                        key: "tune",
-                        label: "调优",
-                        disabled: !online,
-                        onPress: () => setTuneNode(node),
-                      },
-                      {
-                        key: "edit",
-                        label: "编辑",
-                        onPress: () => handleEdit(node),
-                      },
-                      {
-                        key: "targets",
-                        label: "测试点",
-                        onPress: () => setTargetNodes([node]),
-                      },
-                      {
-                        key: "upgrade",
-                        label: "升级 Agent",
-                        disabled: !online,
-                        onPress: () => openUpgradeModal("single", node.id),
-                      },
-                      {
-                        key: "rollback",
-                        label: "回退 Agent",
-                        disabled: !online,
-                        onPress: () => handleRollbackNode(node),
-                      },
-                      ...(node.expiryTime &&
-                      node.renewalCycle &&
-                      !node.expiryReminderDismissed &&
-                      expiryMeta?.isHighlighted
-                        ? [
-                            {
-                              key: "dismiss",
-                              label: "关闭到期提醒",
-                              onPress: () =>
-                                handleDismissExpiryReminder(node.id),
-                            },
-                          ]
-                        : []),
-                      {
-                        key: "delete",
-                        label: "删除",
-                        color: "danger" as const,
-                        onPress: () => handleDelete(node),
-                      },
-                    ]
-            }
+            actions={node ? listNodeActions(node) : []}
             isOpen={Boolean(node)}
             subtitle={
               node &&
@@ -1711,7 +1601,9 @@ export default function NodePage({
                 ? "远程服务器"
                 : online
                   ? "在线"
-                  : "离线 · Agent 未连接面板")
+                  : node.forwardMode === "nftables"
+                    ? `离线 · ${node.nftError || "面板还不能管理它"}`
+                    : "离线 · Agent 未连接面板")
             }
             title={node?.name ?? ""}
             onClose={close}
@@ -1720,7 +1612,7 @@ export default function NodePage({
               <div className="space-y-2 text-sm">
                 {isRemoteNode && node.syncError && (
                   <p className="rounded-lg bg-warning-50 px-2 py-1.5 text-xs text-warning-700 dark:bg-warning-100/10 dark:text-warning-400">
-                    {getRemoteSyncErrorMessage(node.syncError)}
+                    {node.syncError}
                   </p>
                 )}
                 {rows.map(([k, v]) => (
@@ -1770,7 +1662,9 @@ export default function NodePage({
       {/* 回退确认模态框 */}
       <RollbackNodeModal
         confirmRollback={confirmRollback}
-        nodeToRollback={nodeToRollback}
+        nodeToRollback={
+          nodeList.find((n) => n.id === nodeToRollback?.id) ?? null
+        }
         rollbackModalOpen={rollbackModalOpen}
         setRollbackModalOpen={setRollbackModalOpen}
       />
@@ -1796,6 +1690,13 @@ export default function NodePage({
       {/* 版本选择升级模态框 */}
       <UpgradeNodeModal
         handleConfirmUpgrade={handleConfirmUpgrade}
+        ownBuilds={nodeList.filter(
+          (n) =>
+            n.version?.includes("-local") &&
+            (upgradeTarget === "single"
+              ? n.id === upgradeTargetNodeId
+              : selectedIds.has(n.id)),
+        )}
         releases={releases}
         releasesLoading={releasesLoading}
         selectedIds={selectedIds}

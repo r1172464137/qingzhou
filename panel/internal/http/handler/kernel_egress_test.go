@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"go-backend/internal/kernel"
+	"go-backend/internal/store/model"
 	"go-backend/internal/store/repo"
 )
 
@@ -12,6 +13,17 @@ func TestOutboundIPVersionAndChain(t *testing.T) {
 	for _, version := range []string{"1.13.0", "1.14.3", "latest"} {
 		if !kernelCaps(version).SingboxPreferGoDNS {
 			t.Fatalf("%s must prefer Go DNS", version)
+		}
+	}
+	for installed, nested := range map[string]bool{
+		"Xray 25.8.3 (Xray, Penetrates Everything.) a1b2c3d (go1.24.5 linux/amd64)":   true,
+		"Xray 25.10.15 (Xray, Penetrates Everything.) a1b2c3d (go1.25.3 linux/amd64)": false,
+		"Xray 26.12.22 (Xray, Penetrates Everything.) cb0b20e (go1.27.5 linux/amd64)": false,
+		"": false, // installs the newest one
+	} {
+		k := &model.NodeKernel{KernelType: kernel.TypeXray, Version: "latest", InstalledVersion: installed}
+		if kernelCaps(effectiveKernelVersion(k)).XrayNestedOutbounds != nested {
+			t.Errorf("%q: nested outbounds must be %v", installed, nested)
 		}
 	}
 	if kernelCaps("1.12.0").SingboxPreferGoDNS {
@@ -104,5 +116,13 @@ func TestXrayPreferredEgressVersion(t *testing.T) {
 	}
 	if err := validateOutboundIPVersion(kernel.TypeXray, "24.12.31", kernel.OutboundIPv4Only); err != nil {
 		t.Fatalf("strict policies must keep supporting older Xray: %v", err)
+	}
+}
+
+func TestXrayVersionsThatResolveFirst(t *testing.T) {
+	for version, want := range map[string]bool{"26.4.25": false, "26.5.3": true, "26.7.28": true, "26.9.9": false, "26.12.22": false} {
+		if got := kernelCaps(version).XrayResolvesFirst; got != want {
+			t.Errorf("%s: %v", version, got)
+		}
 	}
 }

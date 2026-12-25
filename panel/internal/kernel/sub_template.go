@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -25,7 +26,8 @@ import (
 //   - Surge: include-all-proxies=1 with an optional policy-regex-filter;
 //     the client fills them.
 //
-// Everything else in the template is kept as it is.
+// Everything else in the template is kept as it is, except that new sing-box
+// clients get rule sets in their own form (see marshalSingbox).
 
 const (
 	TemplateClash   = "clash"
@@ -455,33 +457,24 @@ func reindent(block string, indent int) []string {
 var autoKeys = map[string]bool{"include-all": true, "include-all-proxies": true, "include-all-providers": true,
 	"filter": true, "exclude-filter": true, "exclude-type": true}
 
-// expandedGroup writes out an auto group's nodes (its own members first),
-// for clients that don't fill include-all groups; nil for other groups. A
-// filter that does not compile keeps every node. types maps node names to
-// their Mihomo proxy type, for exclude-type.
-func expandedGroup(g *yaml.Node, names []string, types map[string]string) yamlNode {
+// expandedGroup writes out an auto group's nodes (its own members first, see
+// groupMembers), for clients that don't fill include-all groups; nil for
+// other groups. A filter that does not compile keeps every node. types maps
+// node names to their Mihomo proxy type, for exclude-type.
+func expandedGroup(g *yaml.Node, names, notices []string, types map[string]string) yamlNode {
 	g = tplFlat(g)
 	if tplScalar(g, "include-all") != "true" && tplScalar(g, "include-all-proxies") != "true" {
 		return nil
 	}
-	picked := names
 	inc, err1 := compileAll(strings.Split(tplScalar(g, "filter"), "`"))
 	exc, err2 := compileAll(strings.Split(tplScalar(g, "exclude-filter"), "`"))
-	if errors.Join(err1, err2) == nil {
-		picked = nameFilter{include: inc, exclude: exc}.apply(names)
-	}
-	picked = excludeTypes(picked, tplScalar(g, "exclude-type"), types)
-	seen := map[string]bool{}
-	list := []interface{}{}
-	for _, m := range append(tplStrings(g, "proxies"), picked...) {
-		if !seen[m] {
-			seen[m] = true
-			list = append(list, m)
+	pick := func(names []string) []string {
+		if errors.Join(err1, err2) == nil {
+			names = nameFilter{include: inc, exclude: exc}.apply(names)
 		}
+		return excludeTypes(names, tplScalar(g, "exclude-type"), types)
 	}
-	if len(list) == 0 {
-		list = []interface{}{"DIRECT"} // an empty group is rejected
-	}
+	list := groupMembers(append(tplStrings(g, "proxies"), pick(names)...), pick(notices), len(names) == 0, "DIRECT")
 	out := yamlNode{}
 	placed := false
 	for i := 0; i+1 < len(g.Content); i += 2 {
@@ -499,6 +492,25 @@ func expandedGroup(g *yaml.Node, names []string, types map[string]string) yamlNo
 	}
 	if !placed {
 		out = append(out, yamlField{"proxies", list})
+	}
+	return out
+}
+
+// groupMembers completes the members of a template group that takes nodes,
+// each once. direct ("" if the template has none) joins them when the group
+// would be empty, which clients reject, or the profile has no node; notices
+// come last.
+func groupMembers(members, notices []string, noNodes bool, direct string) []string {
+	if len(members) == 0 || noNodes {
+		members = append(members, direct)
+	}
+	seen := map[string]bool{"": true}
+	out := []string{}
+	for _, m := range append(members, notices...) {
+		if !seen[m] {
+			seen[m] = true
+			out = append(out, m)
+		}
 	}
 	return out
 }
@@ -560,32 +572,36 @@ func proxyTypes(proxies []interface{}) map[string]string {
 // Encryption or WireGuard).
 //
 // Groups that take every node (include-all) are written out when relay
-// nodes are hidden, since Mihomo cannot leave them out by itself.
-func clashTemplateProfile(content string, endpoints []Endpoint, slot string, hideRelays bool) (string, error) {
+// nodes are hidden, since Mihomo cannot leave them out by itself, and when
+// there are notices: it sorts by name, which may put one first. Not the
+// latter for a template with proxy-providers, whose nodes the panel does not
+// know.
+func clashTemplateProfile(content string, endpoints []Endpoint, slot string, opts SubOptions) (string, error) {
 	doc, err := parseClashTemplate(content)
 	if err != nil {
 		return "", err
 	}
 	root := doc.Content[0]
-	var proxies []interface{}
-	var names []string
-	var chainGroupNodes []interface{}
-	hidden := false
+	var proxies, chainGroupNodes []interface{}
+	var nodes []Endpoint
 	if slot == TemplateShadowrocket {
-		proxies, names = shadowrocketProxies(endpoints)
+		proxies, nodes = shadowrocketProxies(endpoints, opts)
 	} else {
-		proxies, names, chainGroupNodes, hidden = clashTemplateProxies(endpoints, hideRelays)
+		proxies, nodes, chainGroupNodes = clashTemplateProxies(endpoints)
 	}
-	expand := slot == TemplateStash || slot == TemplateShadowrocket || hidden
+	names, notices := groupNames(nodes, opts)
+	hidden := len(names)+len(notices) < len(nodes)
+	providers, _ := tplMapGet(root, "proxy-providers")
+	expand := slot == TemplateStash || slot == TemplateShadowrocket || hidden || len(notices) > 0 && providers == nil
 	types := proxyTypes(proxies)
 	groups, gi := tplMapGet(root, "proxy-groups")
 	if root.Style&yaml.FlowStyle != 0 || groups == nil || groups.Kind != yaml.SequenceNode || groups.Style&yaml.FlowStyle != 0 ||
-		(expand && expandsAnchor(groups, names, types)) {
+		(expand && expandsAnchor(groups)) {
 		// Through the encoder: a rewritten group that carries an anchor
 		// keeps it, so the aliases pointing at it stay valid.
 		if expand && groups != nil && groups.Kind == yaml.SequenceNode {
 			for i, g := range groups.Content {
-				if x := expandedGroup(g, names, types); x != nil {
+				if x := expandedGroup(g, names, notices, types); x != nil {
 					if n, err := tplValue(x); err == nil {
 						n.Anchor = g.Anchor
 						groups.Content[i] = n
@@ -614,7 +630,7 @@ func clashTemplateProfile(content string, endpoints []Endpoint, slot string, hid
 	if expand {
 		end := clashBlockEnd(root, gi, lines)
 		for i, g := range groups.Content {
-			x := expandedGroup(g, names, types)
+			x := expandedGroup(g, names, notices, types)
 			if x == nil {
 				continue
 			}
@@ -662,23 +678,21 @@ func clashTemplateProfile(content string, endpoints []Endpoint, slot string, hid
 
 // expandsAnchor reports whether a group to be written out carries an
 // anchor that text splicing would drop.
-func expandsAnchor(groups *yaml.Node, names []string, types map[string]string) bool {
+func expandsAnchor(groups *yaml.Node) bool {
 	if groups == nil || groups.Kind != yaml.SequenceNode {
 		return false
 	}
 	for _, g := range groups.Content {
-		if g.Anchor != "" && expandedGroup(g, names, types) != nil {
+		if g.Anchor != "" && expandedGroup(g, nil, nil, nil) != nil {
 			return true
 		}
 	}
 	return false
 }
 
-// clashTemplateProxies renders Mihomo / Stash proxies, with the chain
-// groups when the chain applies; names are the nodes groups list, and
-// hidden is set when relay nodes were left out of them.
-func clashTemplateProxies(endpoints []Endpoint, hideRelays bool) (proxies []interface{}, names []string, chainNodes []interface{}, hidden bool) {
-	var rendered []Endpoint
+// clashTemplateProxies renders Mihomo / Stash proxies and returns the nodes
+// they are, with the chain groups when the chain applies.
+func clashTemplateProxies(endpoints []Endpoint) (proxies []interface{}, rendered []Endpoint, chainNodes []interface{}) {
 	var nodes []yamlNode
 	for _, e := range endpoints {
 		if p, ok := ClashProxy(e); ok {
@@ -694,11 +708,6 @@ func clashTemplateProxies(endpoints []Endpoint, hideRelays bool) (proxies []inte
 			p = append(p, yamlField{"dialer-proxy", ChainRelayGroup})
 		}
 		proxies = append(proxies, p)
-		if listed(e, chain, SubOptions{ChainHideRelays: hideRelays}) {
-			names = append(names, e.Name)
-		} else {
-			hidden = true
-		}
 	}
 	if chain {
 		chainNodes = []interface{}{
@@ -706,7 +715,7 @@ func clashTemplateProxies(endpoints []Endpoint, hideRelays bool) (proxies []inte
 			yamlNode{{"name", ChainRelayGroup}, {"type", "select"}, {"proxies", toInterfaces(relay)}},
 		}
 	}
-	return proxies, names, chainNodes, hidden
+	return proxies, rendered, chainNodes
 }
 
 // clashTemplateReencode handles flow-style templates ({...} documents):
@@ -846,7 +855,7 @@ func asSlice(v interface{}) []interface{} {
 	return list
 }
 
-func singboxTemplateProfile(content string, endpoints []Endpoint, snell, hideRelays bool) (string, error) {
+func singboxTemplateProfile(content string, endpoints []Endpoint, opts SubOptions) (string, error) {
 	cfg, err := parseSingboxTemplate(content)
 	if err != nil {
 		return "", err
@@ -854,14 +863,14 @@ func singboxTemplateProfile(content string, endpoints []Endpoint, snell, hideRel
 	var rendered []Endpoint
 	var obsList [][]map[string]interface{}
 	for _, e := range endpoints {
-		if obs, ok := singboxOutbounds(e, snell); ok {
+		if obs, ok := singboxOutbounds(e, opts.Singbox114); ok {
 			rendered = append(rendered, e)
 			obsList = append(obsList, obs)
 		}
 	}
 	landing, relay, chain := chainGroups(rendered)
+	names, notices := groupNames(rendered, opts)
 	var nodeOutbounds, wgEndpoints []interface{}
-	names := make([]string, 0, len(rendered))
 	for i, e := range rendered {
 		for _, o := range obsList[i] {
 			if _, detour := o["detour"]; chain && e.ChainRole == ChainRoleLanding && !detour {
@@ -873,9 +882,6 @@ func singboxTemplateProfile(content string, endpoints []Endpoint, snell, hideRel
 			}
 			nodeOutbounds = append(nodeOutbounds, o)
 		}
-		if listed(e, chain, SubOptions{ChainHideRelays: hideRelays}) {
-			names = append(names, e.Name)
-		}
 	}
 	direct := ""
 	for _, o := range cfg["outbounds"].([]interface{}) {
@@ -884,38 +890,24 @@ func singboxTemplateProfile(content string, endpoints []Endpoint, snell, hideRel
 		}
 	}
 	for _, g := range singboxGroups(cfg) {
-		members := asSlice(g["outbounds"])
-		hasAll := false
-		for _, m := range members {
-			if m == singboxAll {
-				hasAll = true
-			}
-		}
-		if !hasAll {
+		members := asStrings(g["outbounds"])
+		if !slices.Contains(members, singboxAll) {
 			continue
 		}
 		picked, err := singboxFilter(g["filter"], names)
 		if err != nil {
 			return "", err
 		}
-		var out []interface{}
+		texts, _ := singboxFilter(g["filter"], notices)
+		var list []string
 		for _, m := range members {
 			if m == singboxAll {
-				for _, n := range picked {
-					out = append(out, n)
-				}
-				continue
+				list = append(list, picked...)
+			} else {
+				list = append(list, m)
 			}
-			out = append(out, m)
 		}
-		// sing-box rejects a group without members.
-		if len(out) == 0 && direct != "" {
-			out = []interface{}{direct}
-		}
-		if out == nil {
-			out = []interface{}{}
-		}
-		g["outbounds"] = out
+		g["outbounds"] = groupMembers(list, texts, len(names) == 0, direct)
 		delete(g, "filter")
 	}
 	outbounds := cfg["outbounds"].([]interface{})
@@ -928,11 +920,7 @@ func singboxTemplateProfile(content string, endpoints []Endpoint, snell, hideRel
 	if len(wgEndpoints) > 0 {
 		cfg["endpoints"] = append(asSlice(cfg["endpoints"]), wgEndpoints...)
 	}
-	b, err := json.MarshalIndent(cfg, "", "  ")
-	if err != nil {
-		return "", err
-	}
-	return string(b) + "\n", nil
+	return marshalSingbox(cfg, opts.Singbox114)
 }
 
 // --- Surge ---
@@ -1028,9 +1016,9 @@ func checkSurgeTemplate(content string, names []string) (TemplateSummary, error)
 }
 
 // surgeListed writes out the groups that take every node
-// (include-all-proxies) with the listed nodes only: Surge would add the
-// hidden relay nodes too.
-func surgeListed(lines []string, listed []string) {
+// (include-all-proxies): Surge would add the hidden relay nodes too, and
+// leave a notice without DIRECT.
+func surgeListed(lines []string, names, notices []string) {
 	start, ok := surgeSections(lines)["proxy group"]
 	if !ok {
 		return
@@ -1067,19 +1055,25 @@ func surgeListed(lines []string, listed []string) {
 		if !all {
 			continue
 		}
-		picked := listed
+		picked, texts := names, notices
 		if inc, err := compileAll([]string{filter}); err == nil {
-			picked = nameFilter{include: inc}.apply(listed)
+			f := nameFilter{include: inc}
+			picked, texts = f.apply(names), f.apply(notices)
 		}
-		members = append(members, picked...)
-		if len(members) == 1 {
-			members = append(members, "DIRECT") // an empty group is rejected
-		}
-		lines[i] = strings.TrimSpace(name) + " = " + strings.Join(append(members, params...), ", ")
+		typ := members[:1]
+		members = groupMembers(append(members[1:], picked...), texts, len(names) == 0, "DIRECT")
+		lines[i] = strings.TrimSpace(name) + " = " + strings.Join(slices.Concat(typ, members, params), ", ")
 	}
 }
 
-func surgeTemplateProfile(content string, endpoints []Endpoint, hideRelays bool) (string, error) {
+// surgeHasProxies reports whether a template brings proxies of its own; the
+// groups that take every node start with those.
+func surgeHasProxies(lines []string) bool {
+	p, ok := surgeSections(lines)["proxy"]
+	return ok && slices.ContainsFunc(lines[p+1:surgeSectionEnd(lines, p)], func(l string) bool { return !surgeComment(l) })
+}
+
+func surgeTemplateProfile(content string, endpoints []Endpoint, opts SubOptions) (string, error) {
 	if _, err := checkSurgeTemplate(content, nil); err != nil {
 		return "", err
 	}
@@ -1087,27 +1081,21 @@ func surgeTemplateProfile(content string, endpoints []Endpoint, hideRelays bool)
 	var proxyLines []string
 	for _, e := range endpoints {
 		if line, ok := SurgeLine(e); ok {
-			e.Name = strings.SplitN(line, " = ", 2)[0]
 			rendered = append(rendered, e)
 			proxyLines = append(proxyLines, line)
 		}
 	}
 	landing, relay, chain := chainGroups(rendered)
-	var listedNames []string
-	hidden := false
 	for i := range proxyLines {
 		if chain && rendered[i].ChainRole == ChainRoleLanding {
 			proxyLines[i] += ", underlying-proxy=" + ChainRelayGroup
 		}
-		if listed(rendered[i], chain, SubOptions{ChainHideRelays: hideRelays}) {
-			listedNames = append(listedNames, rendered[i].Name)
-		} else {
-			hidden = true
-		}
 	}
 	lines := strings.Split(strings.ReplaceAll(content, "\r\n", "\n"), "\n")
-	if hidden {
-		surgeListed(lines, listedNames)
+	names, notices := groupNames(rendered, opts)
+	hidden := len(names)+len(notices) < len(rendered)
+	if hidden || len(names) == 0 && !surgeHasProxies(lines) {
+		surgeListed(lines, names, notices)
 	}
 	insert := func(at int, add []string) {
 		lines = append(lines[:at], append(append([]string{}, add...), lines[at:]...)...)
@@ -1141,11 +1129,11 @@ func surgeTemplateProfile(content string, endpoints []Endpoint, hideRelays bool)
 func templateProfile(slot, content string, endpoints []Endpoint, opts SubOptions) (string, error) {
 	switch slot {
 	case TemplateClash, TemplateStash, TemplateShadowrocket:
-		return clashTemplateProfile(content, endpoints, slot, opts.ChainHideRelays)
+		return clashTemplateProfile(content, endpoints, slot, opts)
 	case TemplateSingbox:
-		return singboxTemplateProfile(content, endpoints, opts.SingboxSnell, opts.ChainHideRelays)
+		return singboxTemplateProfile(content, endpoints, opts)
 	case TemplateSurge:
-		return surgeTemplateProfile(content, endpoints, opts.ChainHideRelays)
+		return surgeTemplateProfile(content, endpoints, opts)
 	}
 	return "", fmt.Errorf("不支持的模板格式 %s", slot)
 }

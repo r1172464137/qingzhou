@@ -365,9 +365,6 @@ func (h *Handler) resetIfDue(s *model.Subscription, now time.Time) error {
 		return err
 	}
 	h.routeRevision++
-	if h.notifier != nil {
-		h.notifier.clearAlerts(fmt.Sprintf("subflow:%d:", s.ID))
-	}
 	return nil
 }
 
@@ -378,14 +375,15 @@ func kernelUser(s *model.Subscription) kernel.User {
 }
 
 // activeUsersByInbound maps inbound ids to the share subscriptions whose
-// credentials the kernels must currently accept.
-func (h *Handler) activeUsersByInbound(now time.Time) (map[int64][]kernel.User, error) {
+// credentials the kernels must currently accept. relays are those that members
+// may go through to reach another node (链式代理).
+func (h *Handler) activeUsersByInbound(now time.Time) (users map[int64][]kernel.User, relays map[int64]bool, err error) {
 	subs, err := h.repo.ListSubscriptions()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var c *subContext
-	out := map[int64][]kernel.User{}
+	users, relays = map[int64][]kernel.User{}, map[int64]bool{}
 	for i := range subs {
 		s := &subs[i]
 		if !isShare(s) || !subActive(s, now) {
@@ -393,19 +391,25 @@ func (h *Handler) activeUsersByInbound(now time.Time) (map[int64][]kernel.User, 
 		}
 		if c == nil {
 			if c, err = h.loadSubContext(); err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 		}
+		chain := parsePipeline(s.Options).options().ChainsThroughOwn()
 		for _, id := range c.inboundIDs(s) {
-			out[id] = append(out[id], kernelUser(s))
+			users[id] = append(users[id], kernelUser(s))
+			relays[id] = relays[id] || chain
 		}
 	}
-	return out, nil
+	return users, relays, nil
 }
 
 // applyKernelsForInbounds pushes the kernels serving the given inbounds,
 // once each. Imported nodes have no kernel and are skipped.
 func (h *Handler) applyKernelsForInbounds(ids []int64) error {
+	return h.applyKernelsForInboundsWith(ids, kernelApplyOptions{retryRoute: true})
+}
+
+func (h *Handler) applyKernelsForInboundsWith(ids []int64, opts kernelApplyOptions) error {
 	seen := map[int64]bool{}
 	var failures []error
 	for _, id := range ids {
@@ -418,10 +422,13 @@ func (h *Handler) applyKernelsForInbounds(ids []int64) error {
 			continue
 		}
 		seen[row.KernelID] = true
-		if err := h.applyKernelWith(row.KernelID, kernelApplyOptions{retryRoute: true}); err != nil {
+		if err := h.applyKernelWith(row.KernelID, opts); err != nil {
 			name := fmt.Sprintf("服务器 #%d", row.NodeID)
 			if node, _ := h.repo.GetNodeByID(row.NodeID); node != nil {
 				name = node.Name
+			}
+			if refused := (*refusedError)(nil); errors.As(err, &refused) {
+				refused.server = name
 			}
 			status := "下发失败"
 			if strings.Contains(err.Error(), "不在线") {
@@ -834,9 +841,6 @@ func (h *Handler) commitSubscription(w http.ResponseWriter, finish func(), c *su
 		}
 		response.WriteJSON(w, response.ErrDefault(err.Error()))
 		return
-	}
-	if reset && h.notifier != nil {
-		h.notifier.clearAlerts(fmt.Sprintf("subflow:%d:", s.ID))
 	}
 	finish()
 	respondAfterSubPush(w, h.withUserName(h.subscriptionView(s, c, now), nil), h.applySubscription(s, boolToInt(isShare(s) && subActive(s, now)), push))

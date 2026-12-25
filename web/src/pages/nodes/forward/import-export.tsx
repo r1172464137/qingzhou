@@ -10,7 +10,12 @@ import {
   ModalBody,
   ModalFooter,
 } from "@/shadcn-bridge/heroui/modal";
-import { ImportFormat, Tunnel } from "@/pages/nodes/forward/types";
+import { RULE_LINE } from "@/pages/nodes/forward/import-format";
+import {
+  ImportFormat,
+  ImportResult,
+  Tunnel,
+} from "@/pages/nodes/forward/types";
 
 export interface ExportModalProps {
   copyExportData: () => Promise<void>;
@@ -57,7 +62,10 @@ export function ExportModal({
         <ModalHeader closable className="flex flex-col gap-1">
           <h2 className="text-xl font-bold">导出规则数据</h2>
           <p className="text-small text-default-500">
-            格式：目标地址|规则名称|入口端口
+            每行一条规则，格式：{RULE_LINE}，末尾的默认值会省略
+          </p>
+          <p className="text-small text-default-400">
+            不包含流量统计和暂停状态，导入后的规则都是启用的
           </p>
         </ModalHeader>
         <ModalBody className="pb-6">
@@ -199,26 +207,12 @@ export interface ImportModalProps {
   importFormat: ImportFormat;
   importLoading: boolean;
   importModalOpen: boolean;
-  importResults: {
-    line: string;
-    success: boolean;
-    message: string;
-    forwardName?: string;
-  }[];
+  importResults: ImportResult[];
   selectedTunnelForImport: number | null;
   setImportData: Dispatch<SetStateAction<string>>;
   setImportFormat: Dispatch<SetStateAction<ImportFormat>>;
   setImportModalOpen: Dispatch<SetStateAction<boolean>>;
-  setImportResults: Dispatch<
-    SetStateAction<
-      {
-        line: string;
-        success: boolean;
-        message: string;
-        forwardName?: string;
-      }[]
-    >
-  >;
+  setImportResults: Dispatch<SetStateAction<ImportResult[]>>;
   setSelectedTunnelForImport: Dispatch<SetStateAction<number | null>>;
   tunnels: Tunnel[];
 }
@@ -244,6 +238,7 @@ export function ImportModal({
       classNames={{
         base: "!w-[calc(100%-32px)] !mx-auto sm:!w-full overflow-hidden",
       }}
+      isDismissable={false}
       isOpen={importModalOpen}
       placement="center"
       scrollBehavior="inside"
@@ -256,10 +251,13 @@ export function ImportModal({
           {importFormat === "qingzhou" ? (
             <>
               <p className="text-small text-default-500">
-                格式：目标地址|规则名称|入口端口，每行一个，入口端口留空将自动分配可用端口
+                每行一条规则，格式：{RULE_LINE}，只有前两项必填
               </p>
               <p className="text-small text-default-400">
-                目标地址支持单个地址(如：example.com:8080)或多个地址用逗号分隔(如：3.3.3.3:3,4.4.4.4:4)
+                多个目标用逗号分隔，IPv6 写成
+                [2001:db8::10]:443；入口端口留空自动分配；负载策略填
+                fifo（主备）、round（轮询）、rand（随机）或 hash（哈希）；Proxy
+                Protocol 填 1 或 2，0 或留空为禁用
               </p>
             </>
           ) : (
@@ -337,7 +335,7 @@ export function ImportModal({
               minRows={8}
               placeholder={
                 importFormat === "qingzhou"
-                  ? "请输入要导入的规则数据，格式：目标地址|规则名称|入口端口"
+                  ? "请输入要导入的规则数据，例如：\n203.0.113.7:443|web|30080\n203.0.113.7:80,203.0.113.8:80|site|30081|round"
                   : '请输入ny格式数据，每行一个JSON对象，如：{"dest":["1.2.3.4:80"],"listen_port":8080,"name":"规则1"}；listen_port可省略自动分配'
               }
               value={importData}

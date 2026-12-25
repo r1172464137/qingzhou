@@ -45,9 +45,10 @@ export default defineConfig({
       workbox: {
         navigateFallback: "/index.html",
         navigateFallbackDenylist: [
-          /^\/(api|s|status|flow|system-info|error)(\/|\?|$)/,
+          /^\/(gw|api|s|status|flow|system-info|error)(\/|\?|$)/,
         ],
         cleanupOutdatedCaches: true,
+        importScripts: ["sw-upgrade-2.js"],
         maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
       },
     }),

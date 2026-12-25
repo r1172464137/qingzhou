@@ -67,22 +67,22 @@ type notifier struct {
 	mu             sync.Mutex
 	offlineTimers  map[int64]*time.Timer
 	offlineAlerted map[int64]bool
-	expiryAlerted  map[int64]int64
-	// alerted holds keys of reminders already sent (traffic, expiry).
-	alerted map[string]bool
 	// muted holds incidents whose alert was not sent, so their recovery stays
 	// quiet too.
-	muted  map[string]bool
-	client *http.Client
+	muted map[string]bool
+	// kernelsDown are the kernels reported as not running, by id.
+	kernelsDown map[int64]bool
+	queues      map[string]*notifyQueue // by channel
+	client      *http.Client
 }
 
 func newNotifier() *notifier {
 	return &notifier{
 		offlineTimers:  make(map[int64]*time.Timer),
 		offlineAlerted: make(map[int64]bool),
-		expiryAlerted:  make(map[int64]int64),
-		alerted:        make(map[string]bool),
 		muted:          make(map[string]bool),
+		kernelsDown:    make(map[int64]bool),
+		queues:         make(map[string]*notifyQueue),
 		client:         &http.Client{Timeout: notifySendTimeout},
 	}
 }
@@ -152,13 +152,97 @@ func (h *Handler) notifyForNode(nodeID int64, event, title, message string) bool
 	return true
 }
 
+// notifyRetries are the waits before a message is sent once more that did not
+// get through. After the last one it is given up.
+var notifyRetries = []time.Duration{time.Minute, 5 * time.Minute, 15 * time.Minute}
+
 func (h *Handler) sendNotify(settings notifySettings, app, event, title, message string) {
 	msg := notifyMessage{Event: event, Title: title, Message: message, Time: time.Now().UnixMilli(), App: app}
-	go func() {
-		if err := h.notifier.send(context.Background(), settings, msg); err != nil {
-			log.Printf("notify %s failed: %v", event, err)
+	for _, c := range h.notifier.channels(settings) {
+		h.notifier.queue(c.name).add(c, msg)
+	}
+}
+
+// notifyQueue sends the messages of one channel in the order in which they
+// came: a recovery must not arrive before its alert.
+type notifyQueue struct {
+	mu      sync.Mutex
+	waiting []waitingNotice
+	sending bool
+	more    bool // something came while sending: do not wait then
+	retry   *time.Timer
+}
+
+type waitingNotice struct {
+	channel notifyChannel
+	msg     notifyMessage
+	since   time.Time
+}
+
+func (n *notifier) queue(channel string) *notifyQueue {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	q := n.queues[channel]
+	if q == nil {
+		q = &notifyQueue{}
+		n.queues[channel] = q
+	}
+	return q
+}
+
+func (q *notifyQueue) add(c notifyChannel, msg notifyMessage) {
+	q.mu.Lock()
+	q.waiting = append(q.waiting, waitingNotice{channel: c, msg: msg, since: time.Now()})
+	q.mu.Unlock()
+	go q.send()
+}
+
+// send delivers what is waiting, the oldest first. A new message has it tried
+// again at once, since the line may be back.
+func (q *notifyQueue) send() {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.sending {
+		q.more = true
+		return
+	}
+	q.sending = true
+	defer func() { q.sending = false }()
+	if q.retry != nil {
+		q.retry.Stop()
+	}
+	for len(q.waiting) > 0 {
+		q.more = false
+		next := q.waiting[0]
+		q.mu.Unlock()
+		err := next.channel.send(context.Background(), next.msg)
+		q.mu.Lock()
+		if err != nil && q.more {
+			continue
 		}
-	}()
+		if err != nil && !errors.Is(err, errNotifyRefused) {
+			if wait, ok := nextNotifyTry(time.Since(next.since)); ok {
+				q.retry = time.AfterFunc(wait, q.send)
+				return
+			}
+		}
+		if err != nil {
+			log.Printf("notify %s by %s failed: %v", next.msg.Event, next.channel.name, err)
+		}
+		q.waiting = q.waiting[1:]
+	}
+}
+
+// nextNotifyTry tells how long to wait before a message of this age is tried
+// again, false when it is too old.
+func nextNotifyTry(age time.Duration) (time.Duration, bool) {
+	var at time.Duration
+	for _, wait := range notifyRetries {
+		if at += wait; at > age {
+			return at - age, true
+		}
+	}
+	return 0, false
 }
 
 // notifyIncident sends the alert of an incident and remembers when it was not
@@ -194,17 +278,33 @@ func (h *Handler) incidentAlerted(event, key string) bool {
 	return !muted
 }
 
+type notifyChannel struct {
+	name string
+	send func(ctx context.Context, msg notifyMessage) error
+}
+
+// channels are the configured ways to deliver a message.
+func (n *notifier) channels(s notifySettings) []notifyChannel {
+	var out []notifyChannel
+	if s.TelegramToken != "" && s.TelegramChatID != "" {
+		out = append(out, notifyChannel{"Telegram", func(ctx context.Context, msg notifyMessage) error {
+			return n.sendTelegram(ctx, s, msg)
+		}})
+	}
+	if s.WebhookURL != "" {
+		out = append(out, notifyChannel{"Webhook", func(ctx context.Context, msg notifyMessage) error {
+			return n.sendWebhook(ctx, s.WebhookURL, msg)
+		}})
+	}
+	return out
+}
+
 // send delivers to every configured channel and reports the failures.
 func (n *notifier) send(ctx context.Context, s notifySettings, msg notifyMessage) error {
 	var errs []string
-	if s.TelegramToken != "" && s.TelegramChatID != "" {
-		if err := n.sendTelegram(ctx, s, msg); err != nil {
-			errs = append(errs, "Telegram: "+err.Error())
-		}
-	}
-	if s.WebhookURL != "" {
-		if err := n.sendWebhook(ctx, s.WebhookURL, msg); err != nil {
-			errs = append(errs, "Webhook: "+err.Error())
+	for _, c := range n.channels(s) {
+		if err := c.send(ctx, msg); err != nil {
+			errs = append(errs, c.name+": "+err.Error())
 		}
 	}
 	if len(errs) > 0 {
@@ -237,12 +337,26 @@ func (n *notifier) sendTelegram(ctx context.Context, s notifySettings, msg notif
 		return err
 	}
 	if json.Unmarshal(raw, &out) == nil && !out.OK && out.Description != "" {
-		return errors.New(out.Description)
+		return notifyRefusal(status, out.Description)
 	}
-	if status < 200 || status >= 300 {
-		return fmt.Errorf("HTTP %d", status)
+	return notifyRefusal(status, "")
+}
+
+// errNotifyRefused marks an answer that will not be another one next time, as
+// for a wrong token. The messages behind it must not wait for it.
+var errNotifyRefused = errors.New("")
+
+func notifyRefusal(status int, reason string) error {
+	if status >= 200 && status < 300 && reason == "" {
+		return nil
 	}
-	return nil
+	if reason == "" {
+		reason = fmt.Sprintf("HTTP %d", status)
+	}
+	if status >= 400 && status < 500 && status != http.StatusRequestTimeout && status != http.StatusTooManyRequests {
+		return fmt.Errorf("%s%w", reason, errNotifyRefused)
+	}
+	return errors.New(reason)
 }
 
 func (n *notifier) sendWebhook(ctx context.Context, url string, msg notifyMessage) error {
@@ -255,10 +369,7 @@ func (n *notifier) sendWebhook(ctx context.Context, url string, msg notifyMessag
 	if err != nil {
 		return err
 	}
-	if status < 200 || status >= 300 {
-		return fmt.Errorf("HTTP %d", status)
-	}
-	return nil
+	return notifyRefusal(status, "")
 }
 
 func (n *notifier) post(ctx context.Context, url string, body []byte) (int, []byte, error) {
@@ -304,6 +415,9 @@ func (h *Handler) notifyNodeOffline(nodeID int64) {
 	}
 	n.offlineTimers[nodeID] = time.AfterFunc(nodeOfflineGrace, func() {
 		settings, app, enabled := h.notifyConfigForNode(nodeID, notifyEventNodeOffline)
+		if node, err := h.repo.GetNodeByID(nodeID); err == nil && node == nil {
+			enabled = false // deleted meanwhile
+		}
 		n.mu.Lock()
 		delete(n.offlineTimers, nodeID)
 		// A muted outage is not marked alerted, so its recovery stays quiet.
@@ -340,45 +454,29 @@ func (h *Handler) notifyNodeOnline(nodeID int64) {
 // checkNodeExpiry reports nodes expiring within notifyExpiryWindow once per
 // expiry date; dismissed reminders stay quiet.
 func (h *Handler) checkNodeExpiry(now time.Time) {
-	if h.notifier == nil {
-		return
-	}
 	nodes, err := h.repo.ListNodesWithExpiry()
 	if err != nil {
 		return
 	}
+	var due []reminder
 	for _, node := range nodes {
-		if !node.ExpiryTime.Valid || node.ExpiryReminderDismissed == 1 {
-			continue
-		}
 		expiry := time.UnixMilli(node.ExpiryTime.Int64)
 		left := expiry.Sub(now)
-		if left > notifyExpiryWindow {
+		if node.ExpiryReminderDismissed == 1 || left > notifyExpiryWindow {
 			continue
 		}
-		h.notifier.mu.Lock()
-		sent := h.notifier.expiryAlerted[node.ID] == node.ExpiryTime.Int64
-		h.notifier.mu.Unlock()
-		if sent {
-			continue
-		}
-		// A muted reminder is not marked sent, so it fires once enabled.
-		settings, app, enabled := h.notifyConfigForNode(node.ID, notifyEventNodeExpiry)
-		if !enabled {
-			continue
-		}
-		h.notifier.mu.Lock()
-		h.notifier.expiryAlerted[node.ID] = node.ExpiryTime.Int64
-		h.notifier.mu.Unlock()
 		title := "服务器即将到期"
 		detail := fmt.Sprintf("剩余约 %d 天", int(left.Hours()/24)+1)
 		if left <= 0 {
 			title = "服务器已到期"
 			detail = "已过期"
 		}
-		h.sendNotify(settings, app, notifyEventNodeExpiry, title, fmt.Sprintf("服务器：%s\n到期：%s（%s）",
-			node.Name, expiry.Format("2006-01-02"), detail))
+		due = append(due, reminder{
+			key: fmt.Sprintf("%d:%d", node.ID, node.ExpiryTime.Int64), nodeID: node.ID, event: notifyEventNodeExpiry, title: title,
+			message: fmt.Sprintf("服务器：%s\n到期：%s（%s）", node.Name, expiry.Format("2006-01-02"), detail),
+		})
 	}
+	h.remindOnce(notifyConfigSentNodes, due, now)
 }
 
 // ---- test ----

@@ -5,19 +5,14 @@ export const SESSION_STORAGE_KEYS = {
   roleId: "role_id",
   name: "name",
   admin: "admin",
+  changePassword: "change_password",
 } as const;
-
-export interface SessionData {
-  token: string | null;
-  roleId: number | null;
-  name: string | null;
-  isAdmin: boolean;
-}
 
 export interface LoginSessionPayload {
   token: string;
   role_id: number;
   name: string;
+  requirePasswordChange?: boolean;
 }
 
 const SESSION_EVENT_NAME = "sessionUpdated";
@@ -61,14 +56,9 @@ export const getAdminFlag = (): boolean => {
   return isAdmin;
 };
 
-export const readSession = (): SessionData => {
-  return {
-    token: getToken(),
-    roleId: getRoleId(),
-    name: getSessionName(),
-    isAdmin: getAdminFlag(),
-  };
-};
+/** Signed in with the initial name or password, which everybody knows. */
+export const mustChangePassword = (): boolean =>
+  localStorage.getItem(SESSION_STORAGE_KEYS.changePassword) === "true";
 
 export const writeLoginSession = (payload: LoginSessionPayload): void => {
   clearPageCache();
@@ -79,6 +69,9 @@ export const writeLoginSession = (payload: LoginSessionPayload): void => {
     SESSION_STORAGE_KEYS.admin,
     String(payload.role_id === 0),
   );
+  if (payload.requirePasswordChange)
+    localStorage.setItem(SESSION_STORAGE_KEYS.changePassword, "true");
+  else localStorage.removeItem(SESSION_STORAGE_KEYS.changePassword);
   window.dispatchEvent(new Event(SESSION_EVENT_NAME));
 };
 
@@ -88,6 +81,7 @@ export const clearSession = (): void => {
   localStorage.removeItem(SESSION_STORAGE_KEYS.roleId);
   localStorage.removeItem(SESSION_STORAGE_KEYS.name);
   localStorage.removeItem(SESSION_STORAGE_KEYS.admin);
+  localStorage.removeItem(SESSION_STORAGE_KEYS.changePassword);
   window.dispatchEvent(new Event(SESSION_EVENT_NAME));
 };
 

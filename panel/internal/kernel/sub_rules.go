@@ -303,33 +303,46 @@ func clashRuleSettings() yamlNode {
 
 // ---- sing-box ----
 
+// singboxSets collects the remote rule sets of a sing-box 1.12+ profile, each
+// once; sites and ips add those of a ruleSet and return their tags.
+type singboxSets struct {
+	list []interface{}
+	seen map[string]bool
+}
+
+func newSingboxSets() *singboxSets {
+	return &singboxSets{list: []interface{}{}, seen: map[string]bool{}}
+}
+
+func (c *singboxSets) sites(s ruleSet) []string { return c.add("site", "geosite", s.sites) }
+func (c *singboxSets) ips(s ruleSet) []string   { return c.add("ip", "geoip", s.ips) }
+
+func (c *singboxSets) add(kind, dir string, names []string) []string {
+	tags := make([]string, len(names))
+	for i, name := range names {
+		tag := ruleSetTag(kind, name)
+		tags[i] = tag
+		if !c.seen[tag] {
+			c.seen[tag] = true
+			c.list = append(c.list, map[string]interface{}{"type": "remote", "tag": tag, "format": "binary",
+				"url": metaRuleURL("sing", dir, name, ".srs"), "download_detour": "节点选择", "update_interval": "1d"})
+		}
+	}
+	return tags
+}
+
+// singboxRemoteDNS resolves names where the nodes are.
+func singboxRemoteDNS() map[string]interface{} {
+	return map[string]interface{}{"type": "https", "tag": "dns-remote", "server": "1.1.1.1", "detour": "节点选择"}
+}
+
 // singboxRules returns the route rules (after sniff / hijack-dns), the
 // remote rule sets and the DNS section for a sing-box 1.12+ profile.
 func singboxRules(opts SubOptions) ([]interface{}, []interface{}, map[string]interface{}) {
-	var sets []interface{}
-	seen := map[string]bool{}
-	ruleSetTags := func(s ruleSet) []string {
-		var tags []string
-		add := func(kind, dir, name string) {
-			tag := ruleSetTag(kind, name)
-			tags = append(tags, tag)
-			if !seen[tag] {
-				seen[tag] = true
-				sets = append(sets, map[string]interface{}{"type": "remote", "tag": tag, "format": "binary",
-					"url": metaRuleURL("sing", dir, name, ".srs"), "download_detour": "节点选择", "update_interval": "1d"})
-			}
-		}
-		for _, n := range s.sites {
-			add("site", "geosite", n)
-		}
-		for _, n := range s.ips {
-			add("ip", "geoip", n)
-		}
-		return tags
-	}
+	sets := newSingboxSets()
 	rules := []interface{}{map[string]interface{}{"ip_is_private": true, "outbound": ruleDirectGroup}}
 	for _, s := range ruleSteps(opts) {
-		rule := map[string]interface{}{"rule_set": ruleSetTags(s.set)}
+		rule := map[string]interface{}{"rule_set": append(sets.sites(s.set), sets.ips(s.set)...)}
 		if s.reject {
 			rule["action"] = "reject"
 		} else {
@@ -339,7 +352,7 @@ func singboxRules(opts SubOptions) ([]interface{}, []interface{}, map[string]int
 	}
 	dns := map[string]interface{}{
 		"servers": []interface{}{
-			map[string]interface{}{"type": "https", "tag": "dns-remote", "server": "1.1.1.1", "detour": "节点选择"},
+			singboxRemoteDNS(),
 			map[string]interface{}{"type": "https", "tag": "dns-local", "server": "223.5.5.5"},
 		},
 		"rules": []interface{}{
@@ -347,7 +360,7 @@ func singboxRules(opts SubOptions) ([]interface{}, []interface{}, map[string]int
 		},
 		"final": "dns-remote",
 	}
-	return rules, sets, dns
+	return rules, sets.list, dns
 }
 
 // ---- Surge ----

@@ -179,7 +179,8 @@ func TestManagerWhitelistGeoDataRestartFailsClosed(t *testing.T) {
 			srv, _ := serveKernel(t, zipWith(t, map[string]string{"xray": binary, "geosite.dat": "old"}))
 			m := NewManager(t.TempDir())
 			defer m.Shutdown()
-			req := applyRequest(srv, `{}`, true)
+			// A list outside the rules takes a restart.
+			req := applyRequest(srv, `{"dns":"geosite:cn"}`, true)
 			req.Ports[0].Allow = []string{"127.0.0.1/32"}
 			if st, err := m.Apply(req); err != nil || !st.Running {
 				t.Fatalf("initial apply: %+v %v", st, err)

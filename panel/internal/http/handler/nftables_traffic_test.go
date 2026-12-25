@@ -571,9 +571,9 @@ func setupNftablesCollectionFixture(t *testing.T) nftablesCollectionFixture {
 	}
 }
 
-func mustCollectionSSHConfig(t *testing.T, h *Handler, nodeID int64) *model.NodeSSHConfig {
+func mustCollectionSSHConfig(t *testing.T, h *Handler, nodeID int64) runtimenft.SSHConfig {
 	t.Helper()
-	cfg, err := h.repo.GetNodeSSHConfig(nodeID)
+	cfg, err := h.loadNftablesSSHConfig(nodeID)
 	if err != nil {
 		t.Fatalf("load ssh config: %v", err)
 	}

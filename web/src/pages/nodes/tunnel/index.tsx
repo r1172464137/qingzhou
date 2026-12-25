@@ -4,51 +4,48 @@ import type {
   TunnelDeletePreviewApiData,
 } from "@/api/types";
 
-import { useState, useEffect, useMemo, useRef, useCallback } from "react";
-import toast from "react-hot-toast";
 import {
   DndContext,
   KeyboardSensor,
   MouseSensor,
   TouchSensor,
-  type DragEndEvent,
   useSensor,
   useSensors,
+  type DragEndEvent,
 } from "@dnd-kit/core";
 import {
-  SortableContext,
   arrayMove,
   rectSortingStrategy,
+  SortableContext,
   sortableKeyboardCoordinates,
   useSortable,
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import { GripVertical } from "lucide-react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import toast from "react-hot-toast";
 
-import { BatchActionResultModal } from "@/components/batch-action-result-modal";
-import { Chip } from "@/shadcn-bridge/heroui/chip";
-import { Alert } from "@/shadcn-bridge/heroui/alert";
-import { Progress } from "@/shadcn-bridge/heroui/progress";
 import {
-  createTunnel,
   batchDeleteTunnelsWithForwards,
-  getTunnelList,
-  updateTunnel,
-  deleteTunnelWithForwards,
-  getNodeList,
-  diagnoseTunnel,
-  updateTunnelOrder,
   batchRedeployTunnels,
+  createTunnel,
+  deleteTunnelWithForwards,
+  diagnoseTunnel,
+  getNodeList,
+  getTunnelList,
   previewBatchTunnelDelete,
   previewTunnelDelete,
+  updateTunnel,
+  updateTunnelOrder,
 } from "@/api";
-import { PageLoadingState } from "@/components/page-state";
+import { diagnoseTunnelStream } from "@/api/diagnosis-stream";
 import {
-  markPageCached,
-  pageCached,
-  useCachedState,
-} from "@/hooks/use-cached-state";
+  buildBatchFailureMessage,
+  extractApiErrorMessage,
+  extractBatchFailures,
+} from "@/api/error-message";
 import { ActionSheet } from "@/components/action-sheet";
+import { BatchActionResultModal } from "@/components/batch-action-result-modal";
 import {
   EmptyHint,
   ListRow,
@@ -56,48 +53,54 @@ import {
   PageToolbar,
   SelectionBar,
 } from "@/components/page-kit";
+import { PageLoadingState } from "@/components/page-state";
 import {
-  buildDiagnosisFallbackResult,
-  type DiagnosisResult,
-} from "@/pages/nodes/tunnel/diagnosis";
-import { diagnoseTunnelStream } from "@/api/diagnosis-stream";
-import {
-  getTunnelTypeDisplay,
-  validateTunnelForm,
-} from "@/pages/nodes/tunnel/form";
+  markPageCached,
+  pageCached,
+  useCachedState,
+} from "@/hooks/use-cached-state";
 import { useLocalStorageState } from "@/hooks/use-local-storage-state";
-import { loadStoredOrder, saveOrder } from "@/utils/order-storage";
-import {
-  buildBatchFailureMessage,
-  extractBatchFailures,
-  extractApiErrorMessage,
-} from "@/api/error-message";
-import {
-  ChainTunnel,
-  Tunnel,
-  Node,
-  TunnelForm,
-  BatchProgressState,
-  BatchResultModalState,
-  TunnelDeleteAction,
-  EMPTY_BATCH_RESULT_MODAL_STATE,
-  DEFAULT_TUNNEL_DELETE_ACTION,
-} from "@/pages/nodes/tunnel/types";
-import {
-  getTunnelDiagnosisTarget,
-  getTunnelForwardMode,
-  createTypedTunnelFormDefaults,
-  TUNNEL_ORDER_KEY,
-  renderBestExitState,
-  mapTunnelApiItems,
-  PageShell,
-} from "@/pages/nodes/tunnel/helpers";
-import { TunnelFormModal } from "@/pages/nodes/tunnel/tunnel-form-modal";
 import {
   BatchDeleteTunnelsModal,
   DeleteTunnelModal,
 } from "@/pages/nodes/tunnel/delete-modals";
+import {
+  buildDiagnosisFallbackResult,
+  type DiagnosisResult,
+} from "@/pages/nodes/tunnel/diagnosis";
 import { TunnelDiagnosisModal } from "@/pages/nodes/tunnel/diagnosis-modal";
+import {
+  getTunnelTypeDisplay,
+  validateTunnelForm,
+} from "@/pages/nodes/tunnel/form";
+import {
+  createTypedTunnelFormDefaults,
+  getTunnelDiagnosisTarget,
+  getTunnelForwardMode,
+  mapTunnelApiItems,
+  PageShell,
+  renderBestExitState,
+  TUNNEL_ORDER_KEY,
+} from "@/pages/nodes/tunnel/helpers";
+import { sortTunnels } from "@/pages/nodes/tunnel/order";
+import { TunnelFormModal } from "@/pages/nodes/tunnel/tunnel-form-modal";
+import {
+  BatchProgressState,
+  BatchResultModalState,
+  ChainTunnel,
+  DEFAULT_TUNNEL_DELETE_ACTION,
+  EMPTY_BATCH_RESULT_MODAL_STATE,
+  Node,
+  Tunnel,
+  TunnelDeleteAction,
+  TunnelForm,
+} from "@/pages/nodes/tunnel/types";
+import { useDiagnosis } from "@/pages/nodes/use-diagnosis";
+import { Alert } from "@/shadcn-bridge/heroui/alert";
+import { Chip } from "@/shadcn-bridge/heroui/chip";
+import { Progress } from "@/shadcn-bridge/heroui/progress";
+import { loadStoredOrder, saveOrder } from "@/utils/order-storage";
+import { toastWarnings } from "@/utils/warnings";
 
 // A revisit shows the last data at once and reloads in the background.
 const PAGE = "tunnel";
@@ -124,12 +127,10 @@ export default function TunnelPage({
   // 模态框状态
   const [modalOpen, setModalOpen] = useState(false);
   const [deleteModalOpen, setDeleteModalOpen] = useState(false);
-  const [diagnosisModalOpen, setDiagnosisModalOpen] = useState(false);
   const [isEdit, setIsEdit] = useState(false);
   const [submitLoading, setSubmitLoading] = useState(false);
   const [deleteLoading, setDeleteLoading] = useState(false);
   const [deletePreviewLoading, setDeletePreviewLoading] = useState(false);
-  const [diagnosisLoading, setDiagnosisLoading] = useState(false);
   const [tunnelToDelete, setTunnelToDelete] = useState<Tunnel | null>(null);
   const [tunnelDeletePreview, setTunnelDeletePreview] =
     useState<TunnelDeletePreviewApiData | null>(null);
@@ -139,18 +140,7 @@ export default function TunnelPage({
   const [deleteTargetTunnelId, setDeleteTargetTunnelId] = useState<
     number | null
   >(null);
-  const [currentDiagnosisTunnel, setCurrentDiagnosisTunnel] =
-    useState<Tunnel | null>(null);
-  const [diagnosisResult, setDiagnosisResult] =
-    useState<DiagnosisResult | null>(null);
-  const [diagnosisProgress, setDiagnosisProgress] = useState({
-    total: 0,
-    completed: 0,
-    success: 0,
-    failed: 0,
-    timedOut: false,
-  });
-  const diagnosisAbortRef = useRef<AbortController | null>(null);
+  const diagnosis = useDiagnosis<Tunnel, DiagnosisResult>();
 
   const getNodeIpOptions = (nodeId: number): string[] => {
     const node = nodes.find((item) => item.id === nodeId);
@@ -223,13 +213,6 @@ export default function TunnelPage({
   });
   const [batchResultModal, setBatchResultModal] =
     useState<BatchResultModalState>(EMPTY_BATCH_RESULT_MODAL_STATE);
-
-  useEffect(() => {
-    return () => {
-      diagnosisAbortRef.current?.abort();
-      diagnosisAbortRef.current = null;
-    };
-  }, []);
 
   const applyTunnelList = useCallback((items: Tunnel[]) => {
     setTunnels(items);
@@ -590,13 +573,6 @@ export default function TunnelPage({
     });
   };
 
-  // 获取所有转发链中已选择的节点ID列表
-  const getSelectedChainNodeIds = (): number[] => {
-    return (form.chainNodes || []).flatMap((group) =>
-      group.map((node) => node.nodeId),
-    );
-  };
-
   // 获取转发链分组（已经是二维数组）
   const getChainGroups = (): ChainTunnel[][] => {
     return form.chainNodes || [];
@@ -695,11 +671,14 @@ export default function TunnelPage({
         : await createTunnel(data);
 
       if (response.code === 0) {
+        toastWarnings(response.data);
         toast.success(isEdit ? "更新成功" : "创建成功");
         setModalOpen(false);
         await refreshTunnelList(false);
       } else {
-        toast.error(response.msg || (isEdit ? "更新失败" : "创建失败"));
+        toast.error(response.msg || (isEdit ? "更新失败" : "创建失败"), {
+          duration: 8000,
+        });
       }
     } catch {
       toast.error("网络错误，请重试");
@@ -709,200 +688,29 @@ export default function TunnelPage({
   };
 
   // 诊断隧道
-  const handleDiagnose = async (tunnel: Tunnel) => {
-    diagnosisAbortRef.current?.abort();
-    const abortController = new AbortController();
-    const diagnosisTarget = getTunnelDiagnosisTarget(tunnel);
-
-    diagnosisAbortRef.current = abortController;
-
-    setCurrentDiagnosisTunnel(tunnel);
-    setDiagnosisModalOpen(true);
-    setDiagnosisLoading(true);
-    setDiagnosisProgress({
-      total: 0,
-      completed: 0,
-      success: 0,
-      failed: 0,
-      timedOut: false,
-    });
-    setDiagnosisResult({
-      tunnelName: tunnel.name,
-      tunnelType: tunnel.type === 1 ? "端口转发" : "隧道转发",
-      timestamp: Date.now(),
-      results: [],
-    });
-
-    try {
-      let streamErrorMessage = "";
-      const streamResult = await diagnoseTunnelStream(
-        tunnel.id,
-        {
-          onStart: (payload) => {
-            const startTunnelName =
-              typeof payload.tunnelName === "string" &&
-              payload.tunnelName.trim() !== ""
-                ? payload.tunnelName
-                : tunnel.name;
-            const startTunnelType =
-              typeof payload.tunnelType === "string" &&
-              payload.tunnelType.trim() !== ""
-                ? payload.tunnelType
-                : tunnel.type === 1
-                  ? "端口转发"
-                  : "隧道转发";
-            const startTotal = Number(payload.total);
-            const startItems = Array.isArray(payload.items)
-              ? (payload.items as DiagnosisResult["results"])
-              : [];
-
-            setDiagnosisResult((prev) => ({
-              tunnelName: startTunnelName,
-              tunnelType: startTunnelType,
-              timestamp: Date.now(),
-              results: startItems.length > 0 ? startItems : prev?.results || [],
-            }));
-            if (Number.isFinite(startTotal) && startTotal >= 0) {
-              setDiagnosisProgress((prev) => ({
-                ...prev,
-                total: startTotal,
-              }));
-            }
-          },
-          onItem: ({ result, progress }) => {
-            setDiagnosisResult((prev) => {
-              const base: DiagnosisResult = prev || {
-                tunnelName: tunnel.name,
-                tunnelType: tunnel.type === 1 ? "端口转发" : "隧道转发",
-                timestamp: Date.now(),
-                results: [],
-              };
-              const nextResults = [...base.results];
-              const existingIndex = nextResults.findIndex(
-                (item) =>
-                  item.description === result.description &&
-                  item.nodeId === result.nodeId &&
-                  item.targetIp === result.targetIp &&
-                  item.targetPort === result.targetPort,
-              );
-
-              if (existingIndex >= 0) {
-                nextResults[existingIndex] = {
-                  ...result,
-                  diagnosing: false,
-                };
-              } else {
-                nextResults.push({
-                  ...result,
-                  diagnosing: false,
-                });
-              }
-
-              return {
-                ...base,
-                timestamp: Date.now(),
-                results: nextResults,
-              };
-            });
-            setDiagnosisProgress({
-              total: progress.total,
-              completed: progress.completed,
-              success: progress.success,
-              failed: progress.failed,
-              timedOut: Boolean(progress.timedOut),
-            });
-          },
-          onDone: (progress) => {
-            setDiagnosisProgress({
-              total: progress.total,
-              completed: progress.completed,
-              success: progress.success,
-              failed: progress.failed,
-              timedOut: Boolean(progress.timedOut),
-            });
-          },
-          onError: (message) => {
-            streamErrorMessage = message;
-          },
-        },
-        abortController.signal,
-      );
-
-      if (streamResult.fallback) {
-        const response = await diagnoseTunnel(tunnel.id);
-
-        if (response.code === 0) {
-          const resultData = response.data as DiagnosisResult;
-          const successCount = resultData.results.filter(
-            (r) => r.success,
-          ).length;
-          const failedCount = resultData.results.length - successCount;
-
-          setDiagnosisResult(resultData);
-          setDiagnosisProgress({
-            total: resultData.results.length,
-            completed: resultData.results.length,
-            success: successCount,
-            failed: failedCount,
-            timedOut: false,
-          });
-        } else {
-          toast.error(response.msg || "诊断失败");
-          setDiagnosisResult(
-            buildDiagnosisFallbackResult({
-              tunnelName: tunnel.name,
-              tunnelType: tunnel.type,
-              description: "诊断失败",
-              message: response.msg || "诊断过程中发生错误",
-              ...diagnosisTarget,
-            }),
-          );
-          setDiagnosisProgress({
-            total: 1,
-            completed: 1,
-            success: 0,
-            failed: 1,
-            timedOut: false,
-          });
-        }
-
-        return;
-      }
-
-      if (streamErrorMessage) {
-        toast.error(streamErrorMessage);
-      }
-      if (streamResult.timedOut) {
-        toast.error("诊断超时（单条30秒 / 整体2分钟），已返回当前结果");
-      }
-    } catch {
-      if (abortController.signal.aborted) {
-        return;
-      }
-      toast.error("网络错误，请重试");
-      setDiagnosisResult(
+  const handleDiagnose = (tunnel: Tunnel) =>
+    diagnosis.run({
+      subject: tunnel,
+      empty: ({ tunnelName, tunnelType }) => ({
+        tunnelName: String(tunnelName ?? "").trim() || tunnel.name,
+        tunnelType:
+          String(tunnelType ?? "").trim() ||
+          (tunnel.type === 1 ? "端口转发" : "隧道转发"),
+        timestamp: Date.now(),
+        results: [],
+      }),
+      stream: (handlers, signal) =>
+        diagnoseTunnelStream(tunnel.id, handlers, signal),
+      atOnce: () => diagnoseTunnel(tunnel.id),
+      failed: (description, message) =>
         buildDiagnosisFallbackResult({
           tunnelName: tunnel.name,
           tunnelType: tunnel.type,
-          description: "网络错误",
-          message: "无法连接到服务器",
-          ...diagnosisTarget,
+          description,
+          message,
+          ...getTunnelDiagnosisTarget(tunnel),
         }),
-      );
-      setDiagnosisProgress({
-        total: 1,
-        completed: 1,
-        success: 0,
-        failed: 1,
-        timedOut: false,
-      });
-    } finally {
-      if (diagnosisAbortRef.current === abortController) {
-        diagnosisAbortRef.current = null;
-      }
-      setDiagnosisLoading(false);
-    }
-  };
+    });
 
   // 处理拖拽结束
   const handleDragEnd = async (event: DragEndEvent) => {
@@ -1179,54 +987,10 @@ export default function TunnelPage({
   );
 
   // 根据排序顺序获取隧道列表
-  const sortedTunnels = useMemo((): Tunnel[] => {
-    if (!tunnels || tunnels.length === 0) return [];
-
-    let filteredTunnels = tunnels;
-
-    if (searchKeyword.trim()) {
-      const lowerKeyword = searchKeyword.toLowerCase();
-
-      filteredTunnels = filteredTunnels.filter(
-        (t) =>
-          (t.name && t.name.toLowerCase().includes(lowerKeyword)) ||
-          (t.inIp && t.inIp.toLowerCase().includes(lowerKeyword)),
-      );
-    }
-
-    const sortedByDb = [...filteredTunnels].sort((a, b) => {
-      const aInx = a.inx ?? 0;
-      const bInx = b.inx ?? 0;
-
-      return aInx - bInx;
-    });
-
-    // 如果数据库中没有排序信息，则使用本地存储的顺序
-    if (
-      tunnelOrder &&
-      tunnelOrder.length > 0 &&
-      sortedByDb.every((t) => t.inx === undefined || t.inx === 0)
-    ) {
-      const tunnelMap = new Map(filteredTunnels.map((t) => [t.id, t] as const));
-      const localSorted: Tunnel[] = [];
-
-      tunnelOrder.forEach((id) => {
-        const tunnel = tunnelMap.get(id);
-
-        if (tunnel) localSorted.push(tunnel);
-      });
-
-      filteredTunnels.forEach((tunnel) => {
-        if (!tunnelOrder.includes(tunnel.id)) {
-          localSorted.push(tunnel);
-        }
-      });
-
-      return localSorted;
-    }
-
-    return sortedByDb;
-  }, [tunnels, tunnelOrder, searchKeyword]);
+  const sortedTunnels = useMemo(
+    (): Tunnel[] => sortTunnels(tunnels, searchKeyword, nodes, tunnelOrder),
+    [tunnels, tunnelOrder, searchKeyword, nodes],
+  );
 
   const sortableTunnelIds = useMemo(
     () => sortedTunnels.map((t) => t.id),
@@ -1691,7 +1455,6 @@ export default function TunnelPage({
         form={form}
         getChainGroups={getChainGroups}
         getCommonIpOptions={getCommonIpOptions}
-        getSelectedChainNodeIds={getSelectedChainNodeIds}
         handleSubmit={handleSubmit}
         handleTypeChange={handleTypeChange}
         isEdit={isEdit}
@@ -1731,15 +1494,15 @@ export default function TunnelPage({
 
       {/* 诊断结果模态框 */}
       <TunnelDiagnosisModal
-        currentDiagnosisTunnel={currentDiagnosisTunnel}
-        diagnosisAbortRef={diagnosisAbortRef}
-        diagnosisLoading={diagnosisLoading}
-        diagnosisModalOpen={diagnosisModalOpen}
-        diagnosisProgress={diagnosisProgress}
-        diagnosisResult={diagnosisResult}
+        currentDiagnosisTunnel={diagnosis.subject}
+        diagnosisAbortRef={diagnosis.abortRef}
+        diagnosisLoading={diagnosis.loading}
+        diagnosisModalOpen={diagnosis.open}
+        diagnosisProgress={diagnosis.progress}
+        diagnosisResult={diagnosis.result}
         handleDiagnose={handleDiagnose}
-        setDiagnosisLoading={setDiagnosisLoading}
-        setDiagnosisModalOpen={setDiagnosisModalOpen}
+        setDiagnosisLoading={diagnosis.setLoading}
+        setDiagnosisModalOpen={diagnosis.setOpen}
       />
 
       <BatchDeleteTunnelsModal

@@ -9,7 +9,7 @@ Authenticate and obtain JWT token.
 {
   "username": "admin",
   "password": "secret",
-  "captchaId": "optional-captcha-id"
+  "captchaId": "only-when-captcha-is-on"
 }
 ```
 
@@ -17,10 +17,10 @@ Authenticate and obtain JWT token.
 ```json
 {
   "code": 0,
-  "msg": "success",
+  "msg": "操作成功",
   "data": {
-    "token": "eyJhbGciOiJIUzI1NiIs...",
-    "name": "Administrator",
+    "token": "eyJhbGciOiJIbWFj...",
+    "name": "admin",
     "role_id": 0,
     "requirePasswordChange": false
   },
@@ -33,53 +33,33 @@ Authenticate and obtain JWT token.
 | Field | Type | Description |
 |-------|------|-------------|
 | token | string | JWT token for subsequent requests |
-| name | string | User's display name |
-| role_id | number | Always 0: the panel has only the admin |
-| requirePasswordChange | boolean | Whether password change is required |
+| name | string | User name of the account |
+| role_id | number | 0 = administrator, 2 = member |
+| requirePasswordChange | boolean | The account still has the default password |
+
+User names are case-sensitive here. After ten wrong passwords for one account from the same address the answer is `code` 429 for up to ten minutes.
+
+A panel with captcha or without password sign-in for administrators cannot be used this way. `POST /api/v1/user/login/methods` with `{}` tells:
+
+```json
+{"code": 0, "data": {"captcha": false, "github": false, "passkey": false, "password": true}}
+```
 
 ## JWT Token Details
 
-**Algorithm:** HMAC-SHA256
-**Lifetime:** 90 days
+**Lifetime:** 7 days. Signing out ends the token it is called with. Changing the name or password of an account, switching it off, and restoring accounts from a backup end all its tokens at once.
 
 **Token Claims:**
 ```json
 {
+  "jti": "Q7M2K9XW4T6HZB3NRVYCJD5FPA",
   "sub": "1",
   "user": "admin",
-  "name": "Administrator",
+  "name": "admin",
   "role_id": 0,
   "iat": 1706659200,
-  "exp": 1738195200
-}
-```
-
-## POST /api/v1/captcha/check
-
-Check if captcha verification is required.
-
-**Request:** `{}`
-
-**Response:**
-```json
-{
-  "code": 0,
-  "data": {
-    "enabled": true,
-    "type": "turnstile"
-  }
-}
-```
-
-## POST /api/v1/captcha/verify
-
-Verify captcha response (Cloudflare Turnstile or local captcha).
-
-**Request:**
-```json
-{
-  "captchaId": "captcha-session-id",
-  "captchaValue": "user-captcha-response"
+  "iat_ms": 1706659200000,
+  "exp": 1707264000
 }
 ```
 
@@ -89,7 +69,7 @@ Include the token in all authenticated requests:
 
 ```bash
 curl -X POST "${QINGZHOU_BASE_URL}/api/v1/node/list" \
-  -H "Authorization: eyJhbGciOiJIUzI1NiIs..." \
+  -H "Authorization: ${TOKEN}" \
   -H "Content-Type: application/json" \
   -d '{}'
 ```
@@ -97,23 +77,38 @@ curl -X POST "${QINGZHOU_BASE_URL}/api/v1/node/list" \
 ⚠️ **CRITICAL: Do NOT add "Bearer " prefix!**
 
 ```
-✅ Correct:   Authorization: eyJhbGciOiJIUzI1NiIs...
-❌ Incorrect: Authorization: Bearer eyJhbGciOiJIUzI1NiIs...
+✅ Correct:   Authorization: eyJhbGciOiJIbWFj...
+❌ Incorrect: Authorization: Bearer eyJhbGciOiJIbWFj...
 ```
 
 ## POST /api/v1/user/updatePassword
 
-Change current user's password.
+Change the name and password of the account that is signed in. All four fields are needed: send the present name to keep it. For other accounts see [members](members.md).
 
 **Request:**
 ```json
 {
-  "oldPassword": "current-password",
-  "newPassword": "new-password"
+  "newUsername": "admin",
+  "currentPassword": "current-password",
+  "newPassword": "new-password",
+  "confirmPassword": "new-password"
 }
 ```
 
-**Response:**
-```json
-{"code": 0, "msg": "success"}
-```
+Names have 3–20 characters, passwords 6–20. The token stops working: sign in again.
+
+## POST /api/v1/user/logout
+
+End the session the token belongs to; send `{}`. Other tokens of the account keep working.
+
+## What Members Can Call
+
+A token with `role_id` 2 gets `code` 403 everywhere but here:
+
+| Endpoint | Request | Answer |
+|----------|---------|--------|
+| `/api/v1/user/subscription/list` | `{}` | Array of the own subscriptions: `id`, `name`, `path`, `status` (`ok`, `disabled`, `expired`, `over_quota`), `expireTime`, `trafficLimit`, `uploadBytes`, `downloadBytes`, `nextResetTime` |
+| `/api/v1/user/subscription/traffic` | `{"id": 2, "range": "day", "tzOffset": 480}` | See [traffic statistics](subscriptions.md#traffic-statistics) |
+| `/api/v1/user/subscription/reset` | `{"id": 2}` | New link and credentials, the old ones stop working |
+| `/api/v1/user/updatePassword` | see above | |
+| `/api/v1/user/logout` | `{}` | |

@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"encoding/json"
 	"fmt"
 	"log"
 	"net/http"
@@ -68,7 +69,7 @@ func (h *Handler) latencyThresholds() (lossPct float64, latencyMs int64) {
 }
 
 func latencyPointBad(p latencyPoint, lossPct float64, latencyMs int64) bool {
-	if !p.OK || p.LossPct >= lossPct {
+	if !p.OK || p.LossPct-p.repeatedPct >= lossPct {
 		return true
 	}
 	return latencyMs > 0 && p.LatencyMs >= latencyMs
@@ -187,29 +188,51 @@ func latencyIncidentKeys(nodeID int64, points []latencyPoint) []string {
 	return keys
 }
 
-// routeChanges lists the points whose identified line changed between two
-// traces; unidentified or failed traces are not a change.
-func routeChanges(prev, next nodeRoute) []string {
-	known := func(p *routePoint) bool { return p != nil && p.Error == "" && p.Route != "" && p.Route != "未识别" }
-	before := make(map[string]string, len(prev.Points)*2)
-	for _, p := range prev.Points {
-		if known(&p) {
-			before[p.Name] = p.Route
-		}
-		if known(p.IPv6) {
-			before[p.Name+"/v6"] = p.IPv6.Route
+// routeKnownKey stores the last route recognised from each server to each
+// address. A change is noticed over a restart of the panel, and to a point that
+// was left out for a while.
+const routeKnownKey = "node_routes_known"
+
+// routeChanges compares new traces with the last routes recognised and stores
+// them. Traces that failed or cross no known backbone say nothing.
+func (h *Handler) routeChanges(nodeID int64, traced nodeRoute) []string {
+	h.nodeRoutes.knownMu.Lock()
+	defer h.nodeRoutes.knownMu.Unlock()
+	cfg, err := h.repo.GetConfigsByNames([]string{routeKnownKey})
+	if err != nil {
+		return nil
+	}
+	known, next := map[string]string{}, map[string]string{}
+	_ = json.Unmarshal([]byte(cfg[routeKnownKey]), &known)
+	for _, t := range h.latencyPool() { // deleted points are forgotten
+		for key, route := range known {
+			if host := strings.Fields(key); len(host) > 1 && host[1] == t.Host {
+				next[key] = route
+			}
 		}
 	}
-	var out []string
-	for _, p := range next.Points {
-		if was, ok := before[p.Name]; ok && known(&p) && p.Route != was {
-			out = append(out, fmt.Sprintf("%s：%s → %s", p.Name, was, p.Route))
+	var changes []string
+	see := func(key, label string, p *routePoint) {
+		if p == nil || p.Error != "" || p.Route == "" || p.Route == "未识别" {
+			return
 		}
-		if was, ok := before[p.Name+"/v6"]; ok && known(p.IPv6) && p.IPv6.Route != was {
-			out = append(out, fmt.Sprintf("%s（IPv6）：%s → %s", p.Name, was, p.IPv6.Route))
+		if was := known[key]; was != "" && was != p.Route {
+			changes = append(changes, fmt.Sprintf("%s：%s → %s", label, was, p.Route))
+		}
+		next[key] = p.Route
+	}
+	for i := range traced.Points {
+		p := &traced.Points[i]
+		key := fmt.Sprintf("%d %s", nodeID, p.host)
+		see(key, p.Name, p)
+		see(key+" v6", p.Name+"（IPv6）", p.IPv6)
+	}
+	if value, _ := json.Marshal(next); string(value) != cfg[routeKnownKey] {
+		if err := h.repo.UpsertConfig(routeKnownKey, string(value), time.Now().UnixMilli()); err != nil {
+			log.Printf("routes not stored: %v", err)
 		}
 	}
-	return out
+	return changes
 }
 
 type trendSample struct {

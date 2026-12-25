@@ -5,12 +5,10 @@ import (
 	"fmt"
 	"reflect"
 	"strings"
-	"time"
 
 	"github.com/go-gost/core/service"
 	"github.com/go-gost/x/config"
 	parser "github.com/go-gost/x/config/parsing/service"
-	kill "github.com/go-gost/x/internal/util/port"
 	"github.com/go-gost/x/registry"
 	xservice "github.com/go-gost/x/service"
 )
@@ -298,6 +296,7 @@ func deleteServices(req deleteServicesRequest) error {
 	}
 
 	// 第三阶段：更新配置
+	var rules []string
 	err := config.OnUpdate(func(c *config.Config) error {
 		services := c.Services
 		c.Services = nil
@@ -311,10 +310,16 @@ func deleteServices(req deleteServicesRequest) error {
 			}
 			if !shouldDelete {
 				c.Services = append(c.Services, s)
+			} else if s.Handler != nil && (s.Handler.Type == "tcp" || s.Handler.Type == "udp") {
+				rules = append(rules, s.Name)
 			}
 		}
 		return nil
 	})
+	// Tunnels are deleted and added again while they are in use.
+	for _, name := range rules {
+		xservice.CloseConnections(name)
+	}
 	xservice.GetGlobalTrafficManager().RemoveServices(namesToRemove...)
 	return err
 }
@@ -391,11 +396,7 @@ func pauseServices(req pauseServicesRequest) error {
 
 		// 暂停服务
 		stp.service.Close()
-
-		// 强制断开端口的所有连接
-		if serviceConfig.Addr != "" {
-			_ = kill.ForceClosePortConnections(serviceConfig.Addr)
-		}
+		xservice.CloseConnections(stp.name)
 
 		// 记录已暂停的服务
 		pausedServices = append(pausedServices, struct {
@@ -502,14 +503,6 @@ func resumeServices(req resumeServicesRequest) error {
 		// 先关闭现有服务
 		str.service.Close()
 		registry.ServiceRegistry().Unregister(str.name)
-
-		// 强制断开端口的所有连接
-		if str.serviceConfig.Addr != "" {
-			_ = kill.ForceClosePortConnections(str.serviceConfig.Addr)
-		}
-
-		// 等待端口释放
-		time.Sleep(500 * time.Millisecond)
 
 		// 重新解析并启动服务
 		svc, err := parser.ParseService(str.serviceConfig)

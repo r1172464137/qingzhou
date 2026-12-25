@@ -13,9 +13,6 @@ import (
 // summed into the last 24 hours, 30 days or 12 months, in the viewer's
 // time zone.
 
-// subTrafficRetention keeps a little over a year, for the monthly view.
-const subTrafficRetention = 400 * 24 * time.Hour
-
 type subTrafficRequest struct {
 	ID    int64  `json:"id"`
 	Range string `json:"range"`
@@ -201,7 +198,7 @@ func (h *Handler) userSubscriptionTraffic(w http.ResponseWriter, r *http.Request
 		response.WriteJSON(w, response.ErrDefault("订阅不存在"))
 		return
 	}
-	h.respondSubTraffic(w, s, req, s.MemberSince)
+	h.respondSubTraffic(w, s, req, handedOver(s))
 }
 
 type trafficCoverage struct {
@@ -271,8 +268,8 @@ func (m trafficMeters) coverage(id int64, entries []int64, start, memberSince in
 	switch {
 	case capable == 0:
 		return trafficCoverage{HasData: recorded, Coverage: "当前入口未提供计量"}
-	case !recorded && visible > now.UnixMilli():
-		return trafficCoverage{HasData: recorded, Coverage: "等待交接后首个完整的 15 分钟时段"}
+	case !recorded && measured == 0 && now.UnixMilli() < since+quarter:
+		return trafficCoverage{HasData: recorded, Coverage: "刚开始计量，用量会在约 15 分钟内显示"}
 	case !recorded && measured == 0:
 		return trafficCoverage{HasData: recorded, Coverage: "所选时段没有计量上报"}
 	case measured == 0 && capable == len(entries):

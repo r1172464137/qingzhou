@@ -76,7 +76,7 @@
       "type": "shadowsocks"
     },
     {
-      "security": "auto",
+      "security": "aes-128-gcm",
       "server": "cdn.example.com",
       "server_port": 8443,
       "tag": "CDN",

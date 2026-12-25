@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Only used with a fresh local CI instance.
+# Only used with a fresh local CI instance started with QINGZHOU_PLAIN_API=1.
 set -euo pipefail
 url=${1:?Panel URL required}
 test "$(curl -sS -o /dev/null -w '%{http_code}' "$url/status/")" = 404

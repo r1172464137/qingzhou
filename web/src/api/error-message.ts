@@ -24,6 +24,9 @@ const MAX_BATCH_FAILURES_IN_TOAST = 3;
 /** The request got no answer: the connection dropped or never came up. */
 export const NETWORK_LOST = "网络连接中断";
 
+/** The answer took too long; the panel may well finish the work. */
+export const REQUEST_TIMEOUT = "请求超时，服务器可能还在处理，请稍后刷新查看";
+
 export const isUnauthorizedError = (error: unknown): boolean => {
   return axios.isAxiosError(error) && error.response?.status === 401;
 };
@@ -36,9 +39,17 @@ export const extractApiErrorMessage = (
     if (!error.response && error.code === "ERR_NETWORK") {
       return NETWORK_LOST;
     }
+    if (error.code === "ETIMEDOUT" || error.code === "ECONNABORTED") {
+      return REQUEST_TIMEOUT;
+    }
     const payload = error.response?.data as ErrorPayload | undefined;
+    // From a proxy in between, while the panel restarts for example.
+    const status =
+      error.response && `请求失败（HTTP ${error.response.status}），请稍后重试`;
 
-    return payload?.msg || payload?.message || error.message || fallback;
+    return (
+      payload?.msg || payload?.message || status || error.message || fallback
+    );
   }
 
   if (error instanceof Error && error.message) {

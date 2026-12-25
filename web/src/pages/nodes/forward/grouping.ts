@@ -2,8 +2,10 @@ import type { ForwardApiItem } from "@/api/types";
 
 import {
   Forward,
-  ForwardGroupOrderMap,
   ForwardGroupCollapsedMap,
+  ForwardGroupOrderMap,
+  ForwardTunnelGroup,
+  ForwardUserGroup,
 } from "@/pages/nodes/forward/types";
 
 /** Grouping, ordering and display helpers for the forward page (no React state). */
@@ -355,6 +357,7 @@ export const mapForwardApiItems = (items: ForwardApiItem[]): Forward[] => {
     tunnelTrafficRatio: normalizeTunnelTrafficRatio(forward.tunnelTrafficRatio),
     inIp: forward.inIp || "",
     inPort: forward.inPort ?? 0,
+    listenIp: forward.listenIp || "",
     remoteAddr: forward.remoteAddr || "",
     strategy: typeof forward.strategy === "string" ? forward.strategy : "fifo",
     status: typeof forward.status === "number" ? forward.status : 0,
@@ -383,3 +386,144 @@ export const mapForwardApiItems = (items: ForwardApiItem[]): Forward[] => {
     serviceRunning: forward.status === 1,
   }));
 };
+
+export function groupForwards(
+  orderedForwards: Forward[],
+  sanitizedGroupOrderMap: ForwardGroupOrderMap,
+  isAdmin: boolean,
+  tokenUserId: number | null,
+): ForwardUserGroup[] {
+  if (orderedForwards.length === 0) {
+    return [];
+  }
+
+  type MutableForwardUserGroup = {
+    userId: number;
+    userName: string;
+    tunnelMap: Map<string, ForwardTunnelGroup>;
+  };
+
+  const userGroupMap = new Map<number, MutableForwardUserGroup>();
+
+  orderedForwards.forEach((forward) => {
+    const userId = forward.userId ?? 0;
+    const userName = normalizeForwardUserName(forward.userName);
+    const tunnelName = normalizeForwardTunnelName(forward.tunnelName);
+    const tunnelKey = buildForwardTunnelGroupKey(forward.tunnelName);
+
+    let existingGroup = userGroupMap.get(userId);
+
+    if (!existingGroup) {
+      existingGroup = {
+        userId,
+        userName,
+        tunnelMap: new Map<string, ForwardTunnelGroup>(),
+      };
+      userGroupMap.set(userId, existingGroup);
+    } else if (
+      existingGroup.userName === UNKNOWN_FORWARD_USER_NAME &&
+      userName !== UNKNOWN_FORWARD_USER_NAME
+    ) {
+      existingGroup.userName = userName;
+    }
+
+    const existingTunnelGroup = existingGroup.tunnelMap.get(tunnelKey);
+
+    if (!existingTunnelGroup) {
+      existingGroup.tunnelMap.set(tunnelKey, {
+        tunnelKey,
+        tunnelName,
+        tunnelTrafficRatio: normalizeTunnelTrafficRatio(
+          forward.tunnelTrafficRatio,
+        ),
+        items: [forward],
+      });
+
+      return;
+    }
+
+    existingTunnelGroup.items.push(forward);
+
+    if (
+      existingTunnelGroup.tunnelName === UNCATEGORIZED_FORWARD_TUNNEL_NAME &&
+      tunnelName !== UNCATEGORIZED_FORWARD_TUNNEL_NAME
+    ) {
+      existingTunnelGroup.tunnelName = tunnelName;
+    }
+
+    if (
+      normalizeTunnelTrafficRatio(existingTunnelGroup.tunnelTrafficRatio) ===
+        1 &&
+      normalizeTunnelTrafficRatio(forward.tunnelTrafficRatio) !== 1
+    ) {
+      existingTunnelGroup.tunnelTrafficRatio = normalizeTunnelTrafficRatio(
+        forward.tunnelTrafficRatio,
+      );
+    }
+  });
+
+  const groups = Array.from(userGroupMap.values()).map((group) => {
+    const tunnels = Array.from(group.tunnelMap.values());
+    const tunnelOrder = sanitizedGroupOrderMap[group.userId.toString()] || [];
+    const tunnelOrderIndex = new Map<string, number>();
+
+    tunnelOrder.forEach((key, index) => {
+      tunnelOrderIndex.set(key, index);
+    });
+
+    tunnels.sort((a, b) => {
+      const aIndex = tunnelOrderIndex.get(a.tunnelKey);
+      const bIndex = tunnelOrderIndex.get(b.tunnelKey);
+
+      if (aIndex !== undefined || bIndex !== undefined) {
+        if (aIndex === undefined) {
+          return 1;
+        }
+
+        if (bIndex === undefined) {
+          return -1;
+        }
+
+        return aIndex - bIndex;
+      }
+
+      const nameCompare = compareForwardTunnelNameAsc(
+        a.tunnelName,
+        b.tunnelName,
+      );
+
+      if (nameCompare !== 0) {
+        return nameCompare;
+      }
+
+      return compareForwardTunnelNameAsc(a.tunnelKey, b.tunnelKey);
+    });
+
+    return {
+      userId: group.userId,
+      userName: group.userName,
+      tunnels,
+    };
+  });
+
+  groups.sort((a, b) => {
+    if (isAdmin && tokenUserId !== null) {
+      const aIsSelf = a.userId === tokenUserId;
+      const bIsSelf = b.userId === tokenUserId;
+
+      if (aIsSelf !== bIsSelf) {
+        return aIsSelf ? -1 : 1;
+      }
+    }
+
+    const nameCompare = compareForwardUserNameAsc(a.userName, b.userName);
+
+    if (nameCompare !== 0) {
+      return nameCompare;
+    }
+
+    return a.userId - b.userId;
+  });
+
+  return groups;
+}

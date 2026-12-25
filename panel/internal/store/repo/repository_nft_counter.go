@@ -31,62 +31,18 @@ type NftCounterStateInput struct {
 	CollectedTime int64
 }
 
-type NftablesCollectionNode struct {
-	NodeID int64
-	Config model.NodeSSHConfig
-}
-
-func (r *Repository) ListNftablesNodesForCollection() ([]NftablesCollectionNode, error) {
+// ListNftablesNodeIDs lists the servers in nftables mode, also those that could
+// not be reached last time or have no access data.
+func (r *Repository) ListNftablesNodeIDs() ([]int64, error) {
 	if r == nil || r.db == nil {
 		return nil, errors.New("repository not initialized")
 	}
-
-	type collectionRow struct {
-		NodeID      int64  `gorm:"column:node_id"`
-		ConfigID    int64  `gorm:"column:config_id"`
-		Host        string `gorm:"column:host"`
-		Port        int    `gorm:"column:port"`
-		Username    string `gorm:"column:username"`
-		AuthType    string `gorm:"column:auth_type"`
-		Password    string `gorm:"column:password"`
-		PrivateKey  string `gorm:"column:private_key"`
-		Passphrase  string `gorm:"column:passphrase"`
-		SudoMode    string `gorm:"column:sudo_mode"`
-		CreatedTime int64  `gorm:"column:created_time"`
-		UpdatedTime int64  `gorm:"column:updated_time"`
-	}
-
-	var rows []collectionRow
-	if err := r.db.Table("node").
-		Select("node.id AS node_id, node_ssh_config.id AS config_id, node_ssh_config.host, node_ssh_config.port, node_ssh_config.username, node_ssh_config.auth_type, node_ssh_config.password, node_ssh_config.private_key, node_ssh_config.passphrase, node_ssh_config.sudo_mode, node_ssh_config.created_time, node_ssh_config.updated_time").
-		Joins("JOIN node_ssh_config ON node_ssh_config.node_id = node.id").
-		Where("node.status = ? AND LOWER(TRIM(node.forward_mode)) = ?", 1, "nftables").
-		Order("node.id ASC").
-		Scan(&rows).Error; err != nil {
-		return nil, err
-	}
-
-	nodes := make([]NftablesCollectionNode, 0, len(rows))
-	for _, row := range rows {
-		nodes = append(nodes, NftablesCollectionNode{
-			NodeID: row.NodeID,
-			Config: model.NodeSSHConfig{
-				ID:          row.ConfigID,
-				NodeID:      row.NodeID,
-				Host:        row.Host,
-				Port:        row.Port,
-				Username:    row.Username,
-				AuthType:    row.AuthType,
-				Password:    nullStringFromInterface(row.Password),
-				PrivateKey:  nullStringFromInterface(row.PrivateKey),
-				Passphrase:  nullStringFromInterface(row.Passphrase),
-				SudoMode:    row.SudoMode,
-				CreatedTime: row.CreatedTime,
-				UpdatedTime: row.UpdatedTime,
-			},
-		})
-	}
-	return nodes, nil
+	var ids []int64
+	err := r.db.Model(&model.Node{}).
+		Where("LOWER(TRIM(forward_mode)) = ?", "nftables").
+		Order("id ASC").
+		Pluck("id", &ids).Error
+	return ids, err
 }
 
 func (r *Repository) GetNftCounterStatesByNode(nodeID int64) ([]model.NftCounterState, error) {
@@ -98,6 +54,30 @@ func (r *Repository) GetNftCounterStatesByNode(nodeID int64) ([]model.NftCounter
 		Order("forward_id ASC, protocol ASC, direction ASC").
 		Find(&rows).Error
 	return rows, err
+}
+
+// StartForwardCounters notes for the rules that are new on a server that their
+// counters begin at zero. Otherwise the first reading would be taken for the
+// beginning. The generation is one before all others, "nft:" or "realm:".
+func (r *Repository) StartForwardCounters(nodeID int64, forwardIDs []int64, generation string, now int64) error {
+	if r == nil || r.db == nil {
+		return errors.New("repository not initialized")
+	}
+	rows := make([]model.NftCounterState, 0, 4*len(forwardIDs))
+	for _, id := range forwardIDs {
+		for _, protocol := range []string{nftCounterProtocolTCP, nftCounterProtocolUDP} {
+			for _, direction := range []string{nftCounterDirectionToTarget, nftCounterDirectionFromTarget} {
+				rows = append(rows, model.NftCounterState{
+					NodeID: nodeID, ForwardID: id, Protocol: protocol, Direction: direction,
+					RuleHash: generation, CreatedTime: now, UpdatedTime: now,
+				})
+			}
+		}
+	}
+	if len(rows) == 0 {
+		return nil
+	}
+	return r.db.Clauses(clause.OnConflict{DoNothing: true}).CreateInBatches(rows, 100).Error
 }
 
 func (r *Repository) UpsertNftCounterStates(inputs []NftCounterStateInput, now int64) error {

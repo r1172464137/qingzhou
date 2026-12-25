@@ -18,6 +18,7 @@ import {
 } from "@/components/ui/dialog";
 import { VersionFooter } from "@/components/version-footer";
 import { siteConfig, useBrandValue } from "@/config/site";
+import { confirmLeave } from "@/hooks/use-leave-guard";
 import { useScrollTopOnPathChange } from "@/hooks/useScrollTopOnPathChange";
 import { useThemeContext } from "@/themes/context";
 import { safeLogout } from "@/utils/logout";
@@ -172,6 +173,7 @@ export default function H5Layout({
                                   : "border-divider bg-default-50 font-medium text-default-700 hover:bg-default-100"
                               }`}
                               to={item.path}
+                              onClick={() => setMoreOpen(false)}
                             >
                               <Icon size={16} strokeWidth={1.85} />
                               <span className="truncate">{item.label}</span>
@@ -195,7 +197,10 @@ export default function H5Layout({
               <button
                 className="inline-flex items-center gap-1.5 rounded-lg bg-danger/10 px-3 py-1.5 text-xs font-medium text-danger"
                 type="button"
-                onClick={() => safeLogout()}
+                onClick={() => {
+                  setMoreOpen(false);
+                  confirmLeave(safeLogout);
+                }}
               >
                 <LogOut size={14} />
                 退出登录

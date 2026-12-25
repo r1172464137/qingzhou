@@ -45,13 +45,13 @@ func yamlToMap(n yamlNode) map[string]interface{} {
 // a node subscription. Groups are not imported, so a chained landing node
 // names its relay directly: one landing node per relay node.
 func shadowrocketProfile(endpoints []Endpoint) string {
-	proxies, _ := shadowrocketProxies(endpoints)
+	proxies, _ := shadowrocketProxies(endpoints, SubOptions{})
 	return marshalYAML(yamlNode{{"proxies", proxies}})
 }
 
-// shadowrocketProxies returns the Clash proxies Shadowrocket imports and
-// their names.
-func shadowrocketProxies(endpoints []Endpoint) ([]interface{}, []string) {
+// shadowrocketProxies returns the Clash proxies Shadowrocket imports and the
+// nodes they are, named after them.
+func shadowrocketProxies(endpoints []Endpoint, opts SubOptions) ([]interface{}, []Endpoint) {
 	var rendered []Endpoint
 	var nodes []yamlNode
 	for _, e := range endpoints {
@@ -62,31 +62,36 @@ func shadowrocketProxies(endpoints []Endpoint) ([]interface{}, []string) {
 	}
 	_, relays, chain := chainGroups(rendered)
 	proxies := []interface{}{}
-	names := []string{}
+	var out []Endpoint
 	for i, e := range rendered {
-		if !chain || e.ChainRole != ChainRoleLanding {
+		landing := chain && e.ChainRole == ChainRoleLanding
+		e.Unlisted = !listed(e, chain, opts)
+		e.ChainRole = "" // the proxies name their relay themselves
+		if !landing {
 			proxies = append(proxies, nodes[i])
-			names = append(names, e.Name)
+			out = append(out, e)
 			continue
 		}
 		for _, relay := range relays {
 			p := append(yamlNode{}, nodes[i]...)
-			name := e.Name
+			node := e
 			if len(relays) > 1 {
-				name = chainedName(e.Name, relay)
-				p[0] = yamlField{"name", name}
+				node.Name = chainedName(e.Name, relay)
+				p[0] = yamlField{"name", node.Name}
 			}
 			proxies = append(proxies, append(p, yamlField{"dialer-proxy", relay}))
-			names = append(names, name)
+			out = append(out, node)
 		}
 	}
-	return proxies, names
+	return proxies, out
 }
 
 // chainedName names the copy of a landing node dialed through one relay.
 func chainedName(landing, relay string) string {
-	return landing + "（经 " + relay + "）"
+	return landing + chainedMark + relay + "）"
 }
+
+const chainedMark = "（经 "
 
 // ---- Loon ----
 
@@ -104,8 +109,10 @@ func loonList(endpoints []Endpoint) string {
 	return strings.Join(lines, "\n") + "\n"
 }
 
-func loonName(p Proxy) string {
-	return strings.NewReplacer(",", " ", "=", " ", "\n", " ").Replace(p.str("name"))
+// lineName is a node name in Surge and Loon, which keep a node per line: no
+// separators, and no beginning that makes the line a comment.
+func lineName(name string) string {
+	return strings.TrimLeft(strings.NewReplacer(",", " ", "=", " ").Replace(nameLine(name)), "#;/ ")
 }
 
 var loonSSCiphers = toSet([]string{"aes-128-gcm", "aes-192-gcm", "aes-256-gcm", "chacha20-ietf-poly1305",
@@ -260,7 +267,7 @@ func loonLine(p Proxy) (string, bool) {
 	default:
 		return "", false
 	}
-	return loonName(p) + "=" + strings.Join(parts, ","), true
+	return lineName(p.str("name")) + "=" + strings.Join(parts, ","), true
 }
 
 // ---- Quantumult X ----
@@ -420,9 +427,18 @@ func qxLine(p Proxy) (string, bool) {
 	default:
 		return "", false
 	}
-	return kind + "=" + strings.Join(append(parts, "tag="+qxName(p)), ", "), true
+	return kind + "=" + strings.Join(append(parts, "tag="+qxName(p.str("name"))), ", "), true
 }
 
-func qxName(p Proxy) string {
-	return strings.NewReplacer(",", " ", "\n", " ").Replace(p.str("name"))
+func qxName(name string) string {
+	return strings.ReplaceAll(nameLine(name), ",", " ")
+}
+
+func nameLine(name string) string {
+	return strings.Map(func(r rune) rune {
+		if breaksLine(r) {
+			return ' '
+		}
+		return r
+	}, name)
 }

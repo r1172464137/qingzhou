@@ -2,6 +2,7 @@ package repo
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 
 	"gorm.io/gorm"
@@ -32,6 +33,14 @@ func (r *Repository) UpdatePeerShare(share *model.PeerShare) error {
 	}).Error
 }
 
+// MarkPeerShareStopped notes that the lines of a share are taken off its server.
+func (r *Repository) MarkPeerShareStopped(id, at int64) error {
+	if r == nil || r.db == nil {
+		return errors.New("repository not initialized")
+	}
+	return r.db.Model(&model.PeerShare{}).Where("id = ?", id).Update("stopped_time", at).Error
+}
+
 func (r *Repository) DeletePeerShare(id int64) error {
 	if r == nil || r.db == nil {
 		return errors.New("repository not initialized")
@@ -41,6 +50,9 @@ func (r *Repository) DeletePeerShare(id int64) error {
 			return err
 		}
 		if err := tx.Where("share_id = ?", id).Delete(&model.PeerShareResource{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Where("share_id = ?", id).Delete(&model.PeerShareTraffic{}).Error; err != nil {
 			return err
 		}
 		return tx.Where("id = ?", id).Delete(&model.PeerShare{}).Error
@@ -124,7 +136,44 @@ func (r *Repository) CreatePeerShareRuntime(item *model.PeerShareRuntime) error 
 	if item == nil {
 		return errors.New("runtime item is nil")
 	}
+	key, err := freeResourceKey(r.db, item.ShareID, item.ResourceKey)
+	if err != nil {
+		return err
+	}
+	item.ResourceKey = key
 	return r.db.Create(item).Error
+}
+
+// The panels that use a share make its keys of their own numbers, so those of
+// two panels can be the same, but the column is unique. The second one is kept
+// with the number of its share.
+func sharedResourceKey(shareID int64, key string) string {
+	return fmt.Sprintf("share:%d:%s", shareID, key)
+}
+
+func freeResourceKey(db *gorm.DB, shareID int64, key string) (string, error) {
+	var taken int64
+	if err := db.Model(&model.PeerShareRuntime{}).Where("resource_key = ? AND share_id <> ?", key, shareID).Count(&taken).Error; err != nil {
+		return "", err
+	}
+	if taken > 0 {
+		return sharedResourceKey(shareID, key), nil
+	}
+	return key, nil
+}
+
+// ListPeerShareServices names the services that lines of other panels have or
+// had on a server.
+func (r *Repository) ListPeerShareServices(nodeID int64) (map[string]bool, error) {
+	var lines []model.PeerShareRuntime
+	if err := r.db.Select("id", "service_name").Where("node_id = ?", nodeID).Find(&lines).Error; err != nil {
+		return nil, err
+	}
+	names := make(map[string]bool, 2*len(lines))
+	for _, line := range lines {
+		names[line.ServiceName], names[fmt.Sprintf("fed_svc_%d", line.ID)] = true, true
+	}
+	return names, nil
 }
 
 func (r *Repository) UpdatePeerShareRuntime(item *model.PeerShareRuntime) error {
@@ -159,7 +208,7 @@ func (r *Repository) GetPeerShareRuntimeByResourceKey(shareID int64, resourceKey
 		return nil, errors.New("repository not initialized")
 	}
 	var item model.PeerShareRuntime
-	err := r.db.Where("share_id = ? AND resource_key = ?", shareID, resourceKey).First(&item).Error
+	err := r.db.Where("share_id = ? AND resource_key IN ?", shareID, []string{resourceKey, sharedResourceKey(shareID, resourceKey)}).First(&item).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, nil
 	}
@@ -227,40 +276,6 @@ func (r *Repository) ListActivePeerShareRuntimesByShareID(shareID int64) ([]mode
 		out = make([]model.PeerShareRuntime, 0)
 	}
 	return out, nil
-}
-
-func (r *Repository) ListActivePeerShareRuntimePorts(shareID int64, nodeID int64) ([]int, error) {
-	if r == nil || r.db == nil {
-		return nil, errors.New("repository not initialized")
-	}
-	var ports []int
-	err := r.db.Model(&model.PeerShareRuntime{}).
-		Where("share_id = ? AND node_id = ? AND status = 1 AND port > 0", shareID, nodeID).
-		Pluck("port", &ports).Error
-	if err != nil {
-		return nil, err
-	}
-	if ports == nil {
-		ports = make([]int, 0)
-	}
-	return ports, nil
-}
-
-func (r *Repository) ListActiveForwardPeerShareRuntimesByServiceName(serviceName string) ([]model.PeerShareRuntime, error) {
-	if r == nil || r.db == nil {
-		return nil, errors.New("repository not initialized")
-	}
-	var items []model.PeerShareRuntime
-	err := r.db.Where("service_name = ? AND status = 1 AND role = ?", serviceName, "forward").
-		Order("id ASC").
-		Find(&items).Error
-	if err != nil {
-		return nil, err
-	}
-	if items == nil {
-		items = make([]model.PeerShareRuntime, 0)
-	}
-	return items, nil
 }
 
 func (r *Repository) ListActiveForwardPeerShareRuntimesByNodeAndServiceName(nodeID int64, serviceName string) ([]model.PeerShareRuntime, error) {
@@ -349,17 +364,6 @@ func (r *Repository) ExistsActivePeerShareRuntimeOnNodePort(nodeID int64, port i
 	return count > 0, nil
 }
 
-func (r *Repository) UpdatePeerShareRuntimeServiceName(id int64, serviceName string, updatedTime int64) error {
-	if r == nil || r.db == nil {
-		return errors.New("repository not initialized")
-	}
-	return r.db.Model(&model.PeerShareRuntime{}).Where("id = ?", id).Updates(map[string]interface{}{
-		"service_name": serviceName,
-		"applied":      1,
-		"updated_time": updatedTime,
-	}).Error
-}
-
 func (r *Repository) MarkPeerShareRuntimeReleasedByPort(shareID int64, port int, updatedTime int64) error {
 	if r == nil || r.db == nil {
 		return errors.New("repository not initialized")
@@ -376,27 +380,6 @@ func (r *Repository) MarkPeerShareRuntimeReleasedByPort(shareID int64, port int,
 		"service_name": "",
 		"updated_time": updatedTime,
 	}).Error
-}
-
-func (r *Repository) MarkForwardPeerShareRuntimeReleasedByServiceName(shareID int64, serviceName string, updatedTime int64) error {
-	if r == nil || r.db == nil {
-		return errors.New("repository not initialized")
-	}
-	serviceName = strings.TrimSpace(serviceName)
-	if shareID <= 0 || serviceName == "" {
-		return nil
-	}
-	if updatedTime <= 0 {
-		updatedTime = unixMilliNow()
-	}
-	return r.db.Model(&model.PeerShareRuntime{}).
-		Where("share_id = ? AND status = 1 AND role = ? AND service_name = ?", shareID, "forward", serviceName).
-		Updates(map[string]interface{}{
-			"status":       0,
-			"applied":      0,
-			"service_name": "",
-			"updated_time": updatedTime,
-		}).Error
 }
 
 // ─── FederationTunnelBinding ─────────────────────────────────────────
@@ -433,11 +416,4 @@ func (r *Repository) ListActiveFederationTunnelBindingsByTunnel(tunnelID int64) 
 		out = make([]model.FederationTunnelBinding, 0)
 	}
 	return out, nil
-}
-
-func (r *Repository) DeleteFederationTunnelBindingsByTunnel(tunnelID int64) error {
-	if r == nil || r.db == nil {
-		return errors.New("repository not initialized")
-	}
-	return r.db.Where("tunnel_id = ?", tunnelID).Delete(&model.FederationTunnelBinding{}).Error
 }

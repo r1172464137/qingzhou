@@ -21,7 +21,6 @@ export interface TunnelFormModalProps {
   form: TunnelForm;
   getChainGroups: () => ChainTunnel[][];
   getCommonIpOptions: (nodeIds: number[]) => string[];
-  getSelectedChainNodeIds: () => number[];
   handleSubmit: () => Promise<void>;
   handleTypeChange: (type: number) => void;
   isEdit: boolean;
@@ -49,7 +48,6 @@ export function TunnelFormModal({
   form,
   getChainGroups,
   getCommonIpOptions,
-  getSelectedChainNodeIds,
   handleSubmit,
   handleTypeChange,
   isEdit,
@@ -66,11 +64,66 @@ export function TunnelFormModal({
   updateChainProtocol,
   updateChainStrategy,
 }: TunnelFormModalProps) {
+  /** What a server is in this tunnel, "" when it is not in it. */
+  const placeOf = (nodeId: number): string => {
+    const has = (group?: ChainTunnel[]) =>
+      group?.some((item) => item.nodeId === nodeId);
+    const hop = getChainGroups().findIndex(has);
+
+    if (has(form.inNodeId)) return "入口";
+    if (has(form.outNodeId)) return "出口";
+
+    return hop < 0 ? "" : `第${hop + 1}跳`;
+  };
+
+  /** Why a server cannot be chosen for a place; "" for one that is there. */
+  const whyNot = (node: Node, place: string): string => {
+    const current = placeOf(node.id);
+
+    if (current === place) return "";
+    if (current) return `已选为${current}`;
+    if (form.type === 2 && node.forwardMode === "nftables") {
+      return "nftables 服务器只能用于端口转发";
+    }
+
+    return node.status === 1
+      ? ""
+      : node.syncError || "服务器离线，恢复后才能选";
+  };
+
+  /** The list of servers for a place, and which of them are disabled. */
+  const serverChoice = (place: string) => ({
+    children: nodes.map((node) => {
+      const reason = whyNot(node, place);
+
+      return (
+        <SelectItem key={node.id} textValue={node.name}>
+          <div className="flex items-center justify-between gap-2">
+            <span className="min-w-0 break-words">{node.name}</span>
+            <Chip
+              className="shrink-0"
+              color={node.status === 1 ? "success" : "default"}
+              size="sm"
+              variant="flat"
+            >
+              {node.status === 1 ? "在线" : "离线"}
+            </Chip>
+          </div>
+          {reason && <p className="text-xs text-default-500">{reason}</p>}
+        </SelectItem>
+      );
+    }),
+    disabledKeys: nodes
+      .filter((node) => whyNot(node, place))
+      .map((node) => node.id),
+  });
+
   return (
     <Modal
       classNames={{
         base: "!w-[calc(100%-32px)] !mx-auto sm:!w-full overflow-hidden",
       }}
+      isDismissable={false}
       isOpen={modalOpen}
       placement="center"
       scrollBehavior="inside"
@@ -135,8 +188,8 @@ export function TunnelFormModal({
                     <Select
                       description={
                         form.engine === "realm"
-                          ? "入口服务器自动安装 realm 运行转发。此模式不支持限速和连接数限制。"
-                          : "服务器 agent 直接转发，支持限速和连接数限制"
+                          ? "入口服务器自动安装 realm 来转发"
+                          : "由服务器上的 Agent 直接转发"
                       }
                       label="转发引擎"
                       selectedKeys={[
@@ -154,12 +207,8 @@ export function TunnelFormModal({
                         }
                       }}
                     >
-                      <SelectItem key="agent">
-                        面板转发（默认，功能最全）
-                      </SelectItem>
-                      <SelectItem key="realm">
-                        realm（占用低，不支持限速）
-                      </SelectItem>
+                      <SelectItem key="agent">面板转发（默认）</SelectItem>
+                      <SelectItem key="realm">realm（占用低）</SelectItem>
                     </Select>
                   ))}
 
@@ -168,22 +217,7 @@ export function TunnelFormModal({
 
                 <div className="space-y-2">
                   <Select
-                    disabledKeys={[
-                      ...nodes
-                        .filter(
-                          (node) =>
-                            node.status !== 1 &&
-                            !(
-                              isEdit &&
-                              form.inNodeId.some((ct) => ct.nodeId === node.id)
-                            ),
-                        )
-                        .map((node) => node.id.toString()),
-                      ...(form.outNodeId || []).map((ct) =>
-                        ct.nodeId.toString(),
-                      ),
-                      ...getSelectedChainNodeIds().map((id) => id.toString()),
-                    ]}
+                    {...serverChoice("入口")}
                     errorMessage={errors.inNodeId}
                     isInvalid={!!errors.inNodeId}
                     label="入口服务器"
@@ -205,37 +239,7 @@ export function TunnelFormModal({
                         ),
                       }));
                     }}
-                  >
-                    {nodes.map((node) => (
-                      <SelectItem key={node.id} textValue={`${node.name}`}>
-                        <div className="flex items-center justify-between">
-                          <span>{node.name}</span>
-                          <div className="flex items-center gap-2">
-                            <Chip
-                              color={node.status === 1 ? "success" : "default"}
-                              size="sm"
-                              variant="flat"
-                            >
-                              {node.status === 1 ? "在线" : "离线"}
-                            </Chip>
-                            {form.outNodeId &&
-                              form.outNodeId.some(
-                                (ct) => ct.nodeId === node.id,
-                              ) && (
-                                <Chip color="danger" size="sm" variant="flat">
-                                  已选为出口
-                                </Chip>
-                              )}
-                            {getSelectedChainNodeIds().includes(node.id) && (
-                              <Chip color="primary" size="sm" variant="flat">
-                                已选为转发链
-                              </Chip>
-                            )}
-                          </div>
-                        </div>
-                      </SelectItem>
-                    ))}
-                  </Select>
+                  />
                 </div>
 
                 {/* 隧道转发时显示转发链配置 */}
@@ -332,42 +336,11 @@ export function TunnelFormModal({
                                 {/* 节点选择 - 移动端100%，桌面端50% */}
                                 <div className="col-span-1 md:col-span-2">
                                   <Select
+                                    {...serverChoice(`第${groupIndex + 1}跳`)}
                                     classNames={{
                                       label: "text-xs",
                                       value: "text-sm",
                                     }}
-                                    disabledKeys={[
-                                      ...nodes
-                                        .filter(
-                                          (node) =>
-                                            node.status !== 1 &&
-                                            !(
-                                              isEdit &&
-                                              groupNodes.some(
-                                                (ct) =>
-                                                  ct.nodeId === node.id &&
-                                                  ct.nodeId !== -1,
-                                              )
-                                            ),
-                                        )
-                                        .map((node) => node.id.toString()),
-                                      ...form.inNodeId.map((ct) =>
-                                        ct.nodeId.toString(),
-                                      ),
-                                      ...(form.outNodeId || []).map((ct) =>
-                                        ct.nodeId.toString(),
-                                      ),
-                                      // 排除其他跳数已选的节点
-                                      ...(form.chainNodes || [])
-                                        .flatMap((group, idx) =>
-                                          idx !== groupIndex
-                                            ? group.map((ct) => ct.nodeId)
-                                            : [],
-                                        )
-                                        .filter((id) => id !== -1)
-                                        .map((id) => id.toString()),
-                                    ]}
-                                    dropdownPlacement="top"
                                     label="服务器"
                                     placeholder="选择服务器（可多选）"
                                     selectedKeys={groupNodes
@@ -382,76 +355,7 @@ export function TunnelFormModal({
                                         toSelectedNodeIds(keys),
                                       );
                                     }}
-                                  >
-                                    {nodes.map((node) => (
-                                      <SelectItem
-                                        key={node.id}
-                                        textValue={`${node.name}`}
-                                      >
-                                        <div className="flex items-center justify-between">
-                                          <span className="text-sm">
-                                            {node.name}
-                                          </span>
-                                          <div className="flex items-center gap-2">
-                                            <Chip
-                                              color={
-                                                node.status === 1
-                                                  ? "success"
-                                                  : "default"
-                                              }
-                                              size="sm"
-                                              variant="flat"
-                                            >
-                                              {node.status === 1
-                                                ? "在线"
-                                                : "离线"}
-                                            </Chip>
-                                            {form.inNodeId.some(
-                                              (ct) => ct.nodeId === node.id,
-                                            ) && (
-                                              <Chip
-                                                color="warning"
-                                                size="sm"
-                                                variant="flat"
-                                              >
-                                                已选为入口
-                                              </Chip>
-                                            )}
-                                            {form.outNodeId &&
-                                              form.outNodeId.some(
-                                                (ct) => ct.nodeId === node.id,
-                                              ) && (
-                                                <Chip
-                                                  color="danger"
-                                                  size="sm"
-                                                  variant="flat"
-                                                >
-                                                  已选为出口
-                                                </Chip>
-                                              )}
-                                            {/* 显示是否在其他跳数中被选择 */}
-                                            {(form.chainNodes || []).some(
-                                              (group, idx) =>
-                                                idx !== groupIndex &&
-                                                group.some(
-                                                  (ct) =>
-                                                    ct.nodeId === node.id &&
-                                                    ct.nodeId !== -1,
-                                                ),
-                                            ) && (
-                                              <Chip
-                                                color="primary"
-                                                size="sm"
-                                                variant="flat"
-                                              >
-                                                已选为其他跳
-                                              </Chip>
-                                            )}
-                                          </div>
-                                        </div>
-                                      </SelectItem>
-                                    ))}
-                                  </Select>
+                                  />
                                 </div>
 
                                 {/* 协议选择 - 25% */}
@@ -604,33 +508,11 @@ export function TunnelFormModal({
                             {/* 节点选择 - 移动端100%，桌面端50% */}
                             <div className="col-span-1 md:col-span-2">
                               <Select
+                                {...serverChoice("出口")}
                                 classNames={{
                                   label: "text-xs",
                                   value: "text-sm",
                                 }}
-                                disabledKeys={[
-                                  ...nodes
-                                    .filter(
-                                      (node) =>
-                                        node.status !== 1 &&
-                                        !(
-                                          isEdit &&
-                                          (form.outNodeId || []).some(
-                                            (ct) =>
-                                              ct.nodeId === node.id &&
-                                              ct.nodeId !== -1,
-                                          )
-                                        ),
-                                    )
-                                    .map((node) => node.id.toString()),
-                                  ...form.inNodeId.map((ct) =>
-                                    ct.nodeId.toString(),
-                                  ),
-                                  ...getSelectedChainNodeIds().map((id) =>
-                                    id.toString(),
-                                  ),
-                                ]}
-                                dropdownPlacement="top"
                                 errorMessage={errors.outNodeId}
                                 isInvalid={!!errors.outNodeId}
                                 label="服务器"
@@ -673,53 +555,7 @@ export function TunnelFormModal({
                                     };
                                   });
                                 }}
-                              >
-                                {nodes.map((node) => (
-                                  <SelectItem
-                                    key={node.id}
-                                    textValue={`${node.name}`}
-                                  >
-                                    <div className="flex items-center justify-between">
-                                      <span>{node.name}</span>
-                                      <div className="flex items-center gap-2">
-                                        <Chip
-                                          color={
-                                            node.status === 1
-                                              ? "success"
-                                              : "default"
-                                          }
-                                          size="sm"
-                                          variant="flat"
-                                        >
-                                          {node.status === 1 ? "在线" : "离线"}
-                                        </Chip>
-                                        {form.inNodeId.some(
-                                          (ct) => ct.nodeId === node.id,
-                                        ) && (
-                                          <Chip
-                                            color="warning"
-                                            size="sm"
-                                            variant="flat"
-                                          >
-                                            已选为入口
-                                          </Chip>
-                                        )}
-                                        {getSelectedChainNodeIds().includes(
-                                          node.id,
-                                        ) && (
-                                          <Chip
-                                            color="primary"
-                                            size="sm"
-                                            variant="flat"
-                                          >
-                                            已选为转发链
-                                          </Chip>
-                                        )}
-                                      </div>
-                                    </div>
-                                  </SelectItem>
-                                ))}
-                              </Select>
+                              />
                             </div>
 
                             {/* 协议选择 - 25% */}
@@ -954,7 +790,7 @@ export function TunnelFormModal({
                   >
                     <div className="space-y-4 pb-2">
                       <Textarea
-                        description="入口IP由系统自动从入口服务器采集，无需手动填写。支持多个IP，每行一个地址，留空则使用入口服务器IP"
+                        description="客户端连接的地址，规则、中转线路和分享链接都用它，每行一个 IP 或域名。有多台入口服务器时按顺序每台一个，或只填一个共用的。留空则用入口服务器自己的地址"
                         errorMessage={errors.inIp}
                         isInvalid={!!errors.inIp}
                         label="入口IP"

@@ -53,3 +53,20 @@ func (r *Repository) WithPeerShareResourceTransaction(fn func(*Repository) error
 func (r *Repository) ClearPeerShareResourceLegacyFamily(shareID int64, base string) error {
 	return r.db.Model(&model.PeerShareResource{}).Where("share_id = ? AND legacy_service_base = ?", shareID, base).Update("legacy_service_base", "").Error
 }
+
+// AddPeerShareTraffic counts what a service of another panel has carried.
+func (r *Repository) AddPeerShareTraffic(shareID int64, service string, in, out int64) error {
+	return r.db.Clauses(clause.OnConflict{
+		Columns: []clause.Column{{Name: "share_id"}, {Name: "service"}},
+		DoUpdates: clause.Assignments(map[string]interface{}{
+			"in_flow":  gorm.Expr("peer_share_traffic.in_flow + ?", in),
+			"out_flow": gorm.Expr("peer_share_traffic.out_flow + ?", out),
+		}),
+	}).Create(&model.PeerShareTraffic{ShareID: shareID, Service: service, InFlow: in, OutFlow: out, CreatedTime: unixMilliNow()}).Error
+}
+
+func (r *Repository) ListPeerShareTraffic(shareID int64) ([]model.PeerShareTraffic, error) {
+	var rows []model.PeerShareTraffic
+	err := r.db.Where("share_id = ?", shareID).Order("id").Find(&rows).Error
+	return rows, err
+}

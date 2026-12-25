@@ -111,26 +111,11 @@ func TestCaptchaVerifyLoginContract(t *testing.T) {
 		})
 	}
 
-	t.Run("captcha token is one-time and consumed by login", func(t *testing.T) {
-		if strings.TrimSpace(verifiedToken) == "" {
-			t.Fatalf("expected verified token from compatibility captcha verify")
-		}
-
-		loginBody := bytes.NewBufferString(`{"username":"admin_user","password":"admin_user","captchaId":"` + verifiedToken + `"}`)
-		loginReq := httptest.NewRequest(http.MethodPost, "/api/v1/user/login", loginBody)
-		loginReq.Header.Set("Content-Type", "application/json")
-		loginReq.Header.Set("X-QINGZHOU-API-Client", "whmcs")
-		loginResp := httptest.NewRecorder()
-		router.ServeHTTP(loginResp, loginReq)
-		assertCode(t, loginResp, 0)
-
-		replayBody := bytes.NewBufferString(`{"username":"admin_user","password":"admin_user","captchaId":"` + verifiedToken + `"}`)
-		replayReq := httptest.NewRequest(http.MethodPost, "/api/v1/user/login", replayBody)
-		replayReq.Header.Set("Content-Type", "application/json")
-		replayReq.Header.Set("X-QINGZHOU-API-Client", "whmcs")
-		replayResp := httptest.NewRecorder()
-		router.ServeHTTP(replayResp, replayReq)
-		assertCodeMsg(t, replayResp, -1, "验证码校验失败")
+	t.Run("what was accepted without a secret is no captcha", func(t *testing.T) {
+		body := bytes.NewBufferString(`{"username":"admin_user","password":"admin_user","captchaId":"` + verifiedToken + `"}`)
+		resp := httptest.NewRecorder()
+		router.ServeHTTP(resp, httptest.NewRequest(http.MethodPost, "/api/v1/user/login", body))
+		assertCodeMsg(t, resp, -1, "验证码校验失败")
 	})
 }
 
@@ -865,7 +850,9 @@ func setupContractRouter(t *testing.T, jwtSecret string) (http.Handler, *repo.Re
 	})
 
 	h := handler.New(r, jwtSecret)
-	return httpserver.NewRouter(h, jwtSecret), r
+	// These tests are about the API itself; gateway_contract_test.go covers
+	// how the panel's pages reach it.
+	return httpserver.NewRouter(h, jwtSecret, httpserver.Options{PlainAPI: true}), r
 }
 
 func assertConfigValue(t *testing.T, r *repo.Repository, name, want string) {

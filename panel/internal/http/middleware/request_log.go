@@ -60,13 +60,18 @@ func RequestLog(next http.Handler) http.Handler {
 		sw := &statusWriter{ResponseWriter: w, status: http.StatusOK}
 		start := time.Now()
 		next.ServeHTTP(sw, r)
-		route := path.Clean(r.URL.Path)
-		switch {
-		case strings.HasPrefix(route, "/s/"):
-			route = "/s/{token}"
-		case strings.HasPrefix(route, "/api/v1/open_api/sub/"):
-			route = "/api/v1/open_api/sub/{token}"
-		}
-		log.Printf("%s %s -> %d (%s)", r.Method, route, sw.status, time.Since(start).String())
+		log.Printf("%s %s -> %d (%s)", r.Method, logRoute(r), sw.status, time.Since(start).String())
 	})
+}
+
+// logRoute is the path of a request without the token of a subscription.
+func logRoute(r *http.Request) string {
+	route := path.Clean(r.URL.Path)
+	switch {
+	case strings.HasPrefix(route, "/s/"):
+		return "/s/{token}"
+	case strings.HasPrefix(route, "/api/v1/open_api/sub/"):
+		return "/api/v1/open_api/sub/{token}"
+	}
+	return route
 }

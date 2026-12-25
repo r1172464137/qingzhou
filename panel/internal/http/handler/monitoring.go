@@ -1,7 +1,9 @@
 package handler
 
 import (
+	"errors"
 	"log"
+	"net"
 	"net/http"
 	"strconv"
 	"strings"
@@ -446,6 +448,10 @@ func (h *Handler) monitorServiceCreate(w http.ResponseWriter, r *http.Request) {
 		response.WriteJSON(w, response.ErrDefault("目标地址不能为空"))
 		return
 	}
+	if err := checkMonitorTarget(monitorType, target); err != nil {
+		response.WriteJSON(w, response.ErrDefault(err.Error()))
+		return
+	}
 
 	limits := h.resolveServiceMonitorLimits()
 
@@ -512,6 +518,18 @@ func (h *Handler) monitorServiceCreate(w http.ResponseWriter, r *http.Request) {
 	response.WriteJSON(w, response.OK(m))
 }
 
+// checkMonitorTarget refuses a TCP target that no check can reach.
+func checkMonitorTarget(kind, target string) error {
+	if kind != "tcp" {
+		return nil
+	}
+	host, port, err := net.SplitHostPort(target)
+	if n, _ := strconv.Atoi(port); err != nil || host == "" || n < 1 || n > 65535 {
+		return errors.New("TCP 监控的目标要写成「地址:端口」，例如 1.2.3.4:443；IPv6 地址放在方括号里")
+	}
+	return nil
+}
+
 type updateServiceMonitorRequest struct {
 	ID          int64  `json:"id"`
 	Name        string `json:"name"`
@@ -566,6 +584,10 @@ func (h *Handler) monitorServiceUpdate(w http.ResponseWriter, r *http.Request) {
 	target := strings.TrimSpace(req.Target)
 	if target != "" {
 		existing.Target = target
+	}
+	if err := checkMonitorTarget(existing.Type, existing.Target); err != nil {
+		response.WriteJSON(w, response.ErrDefault(err.Error()))
+		return
 	}
 
 	limits := h.resolveServiceMonitorLimits()

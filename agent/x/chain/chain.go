@@ -107,7 +107,7 @@ func (c *Chain) Route(ctx context.Context, network, address string, opts ...chai
 			hop.HostSelectOption(options.Host),
 		)
 		if node == nil {
-			return rt
+			return NoRoute
 		}
 		if node.Options().Transport.Multiplex() {
 			tr := node.Options().Transport.Copy()

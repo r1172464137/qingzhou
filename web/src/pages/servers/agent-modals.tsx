@@ -200,6 +200,8 @@ export function InstallCommandModal({
 
 export interface UpgradeNodeModalProps {
   handleConfirmUpgrade: () => Promise<void>;
+  /** The chosen servers whose agent is not an official release. */
+  ownBuilds: { name: string; version?: string }[];
   releases: {
     version: string;
     name: string;
@@ -219,6 +221,7 @@ export interface UpgradeNodeModalProps {
 /** Pick a version and upgrade the agent on one or more nodes. */
 export function UpgradeNodeModal({
   handleConfirmUpgrade,
+  ownBuilds,
   releases,
   releasesLoading,
   selectedIds,
@@ -294,6 +297,14 @@ export function UpgradeNodeModal({
                       ? `Agent 将升级到 ${selectedVersion}，系统和代理内核保持不变。`
                       : "默认升级到最新正式版，仅更新 Agent。"}
                   </p>
+                  {ownBuilds.length > 0 && (
+                    <p className="rounded-lg bg-warning-50 p-3 text-sm text-warning-700 dark:bg-warning-500/10 dark:text-warning-400">
+                      {ownBuilds.map((n) => n.name).join("、")}{" "}
+                      运行的是自行编译的 Agent（
+                      {ownBuilds[0].version?.split(" ")[0]}
+                      ）。升级会换成官方发布的版本，其中自己的修改和修复会丢失。
+                    </p>
+                  )}
                 </div>
               )}
             </ModalBody>

@@ -1,6 +1,9 @@
 package kernel
 
-import "strings"
+import (
+	"slices"
+	"strings"
+)
 
 // Full configurations for the iOS clients, served instead of their node
 // lists when the subscription has rules (SubOptions.Rules). Their node
@@ -22,24 +25,53 @@ type clientGroup struct {
 	members []string
 }
 
-// clientGroups are the node selection, auto, rule and region groups for
-// the nodes (by their names in the configuration).
-func clientGroups(names []string, opts SubOptions) []clientGroup {
+// groupNames are the nodes a profile's groups list, and the notices, which
+// connect nowhere: no group may start with one.
+func groupNames(nodes []Endpoint, opts SubOptions) (names, notices []string) {
+	_, _, chain := chainGroups(nodes)
+	for _, e := range nodes {
+		if e.Notice {
+			notices = append(notices, e.Name)
+		} else if listed(e, chain, opts) {
+			names = append(names, e.Name)
+		}
+	}
+	return names, notices
+}
+
+// clientGroups are a profile's groups for the nodes in it: the node selection,
+// the automatic selection and, as the options ask, the rule, chain and region
+// groups.
+func clientGroups(nodes []Endpoint, opts SubOptions) []clientGroup {
+	landing, relay, chain := chainGroups(nodes)
+	names, notices := groupNames(nodes, opts)
 	var regionNames []string
 	var regionGroupsOut []clientGroup
-	for _, g := range regionGroups(names) {
-		regionNames = append(regionNames, g.name)
-		regionGroupsOut = append(regionGroupsOut, clientGroup{g.name, true, g.members})
+	if opts.RegionGroups || opts.Rules {
+		for _, g := range regionGroups(names) {
+			regionNames = append(regionNames, g.name)
+			regionGroupsOut = append(regionGroupsOut, clientGroup{g.name, true, g.members})
+		}
 	}
-	sel := append(append([]string{"自动选择"}, regionNames...), names...)
+	// Notices come after the automatic groups, or after DIRECT when there is
+	// no node.
+	sel := slices.Concat([]string{"自动选择"}, regionNames, notices, names)
 	auto := clientGroup{"自动选择", true, names}
 	if len(names) == 0 {
-		sel = []string{"DIRECT"}
+		sel = append([]string{"DIRECT"}, notices...)
 		auto = clientGroup{"自动选择", false, []string{"DIRECT"}}
 	}
+	if chain {
+		sel = append([]string{ChainLandingGroup}, sel...)
+	}
 	out := []clientGroup{{"节点选择", false, sel}, auto}
-	for _, g := range rulePolicyGroups(opts, regionNames) {
-		out = append(out, clientGroup{g.name, false, g.members})
+	if opts.Rules {
+		for _, g := range rulePolicyGroups(opts, regionNames) {
+			out = append(out, clientGroup{g.name, false, g.members})
+		}
+	}
+	if chain {
+		out = append(out, clientGroup{ChainLandingGroup, false, landing}, clientGroup{ChainRelayGroup, false, relay})
 	}
 	return append(out, regionGroupsOut...)
 }
@@ -47,12 +79,14 @@ func clientGroups(names []string, opts SubOptions) []clientGroup {
 // ---- Loon ----
 
 func loonConfig(endpoints []Endpoint, opts SubOptions) string {
-	var proxies, names []string
+	var proxies []string
+	var nodes []Endpoint
 	for _, e := range endpoints {
 		if p, ok := endpointProxy(e); ok {
 			if line, ok := loonLine(p); ok {
 				proxies = append(proxies, line)
-				names = append(names, loonName(p))
+				e.ChainRole = "" // no front proxies in Loon
+				nodes = append(nodes, e)
 			}
 		}
 	}
@@ -70,7 +104,7 @@ func loonConfig(endpoints []Endpoint, opts SubOptions) string {
 	}
 	lines = append(lines, proxies...)
 	lines = append(lines, "", "[Proxy Group]")
-	for _, g := range clientGroups(names, opts) {
+	for _, g := range clientGroups(nodes, opts) {
 		if g.auto {
 			lines = append(lines, g.name+" = url-test,"+strings.Join(g.members, ",")+",url = "+testURL+",interval = 600")
 		} else {
@@ -102,12 +136,14 @@ func qxPolicy(name string) string {
 }
 
 func qxConfig(endpoints []Endpoint, opts SubOptions) string {
-	var servers, names []string
+	var servers []string
+	var nodes []Endpoint
 	for _, e := range endpoints {
 		if p, ok := endpointProxy(e); ok {
 			if line, ok := qxLine(p); ok {
 				servers = append(servers, line)
-				names = append(names, qxName(p))
+				e.ChainRole = "" // no front proxies in Quantumult X
+				nodes = append(nodes, e)
 			}
 		}
 	}
@@ -121,7 +157,7 @@ func qxConfig(endpoints []Endpoint, opts SubOptions) string {
 		"",
 		"[policy]",
 	}
-	for _, g := range clientGroups(names, opts) {
+	for _, g := range clientGroups(nodes, opts) {
 		members := make([]string, len(g.members))
 		for i, m := range g.members {
 			members[i] = qxPolicy(m)
@@ -154,15 +190,8 @@ func qxConfig(endpoints []Endpoint, opts SubOptions) string {
 // directly in chained copies (see shadowrocketProxies), so there are no
 // chain groups.
 func shadowrocketConfig(endpoints []Endpoint, opts SubOptions) string {
-	proxies, names := shadowrocketProxies(endpoints)
-	var groups []interface{}
-	for _, g := range clientGroups(names, opts) {
-		node := yamlNode{{"name", g.name}, {"type", "select"}}
-		if g.auto {
-			node = yamlNode{{"name", g.name}, {"type", "url-test"}, {"url", testURL}, {"interval", 600}}
-		}
-		groups = append(groups, append(node, yamlField{"proxies", g.members}))
-	}
+	proxies, nodes := shadowrocketProxies(endpoints, opts)
+	groups := yamlGroups(clientGroups(nodes, opts), testURL, 600)
 	providers := yamlNode{}
 	var rules []interface{}
 	for _, s := range ruleSteps(opts) {

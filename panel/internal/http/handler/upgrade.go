@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -226,24 +227,8 @@ func latestStableFromRedirect() (string, error) {
 	return tag, nil
 }
 
-func resolveLatestReleaseByChannel(channel string) (string, error) {
-	normalizedChannel := normalizeReleaseChannel(channel)
-	releases, err := fetchGitHubReleases()
-	if err != nil {
-		if normalizedChannel == releaseChannelStable {
-			if tag, redirectErr := latestStableFromRedirect(); redirectErr == nil {
-				return tag, nil
-			}
-		}
-		return "", err
-	}
-
-	if tag, ok := latestReleaseTag(releases, normalizedChannel); ok {
-		return tag, nil
-	}
-
-	return "", fmt.Errorf("未找到%s版本号", releaseChannelLabel(normalizedChannel))
-}
+// agentSameVersion is what an agent answers that runs the wanted version already.
+const agentSameVersion = "已经是这个版本"
 
 func (h *Handler) nodeUpgrade(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
@@ -269,7 +254,7 @@ func (h *Handler) nodeUpgrade(w http.ResponseWriter, r *http.Request) {
 	version := strings.TrimSpace(req.Version)
 	if version == "" {
 		var err error
-		version, err = resolveLatestReleaseByChannel(channel)
+		version, err = h.latestRelease(channel)
 		if err != nil {
 			response.WriteJSON(w, response.Err(-2, fmt.Sprintf("获取最新%s失败: %v", releaseChannelLabel(channel), err)))
 			return
@@ -283,6 +268,10 @@ func (h *Handler) nodeUpgrade(w http.ResponseWriter, r *http.Request) {
 		"downloadUrl": downloadURL,
 		"checksumUrl": checksumURL,
 	}, upgradeTimeout)
+	if err != nil && strings.Contains(err.Error(), agentSameVersion) {
+		response.WriteJSON(w, response.ErrDefault(err.Error()))
+		return
+	}
 	if err != nil {
 		response.WriteJSON(w, response.Err(-2, fmt.Sprintf("升级失败: %v", err)))
 		return
@@ -293,14 +282,6 @@ func (h *Handler) nodeUpgrade(w http.ResponseWriter, r *http.Request) {
 		"version": version,
 		"message": result.Message,
 	}))
-}
-
-func resolveLatestRelease() (string, error) {
-	return resolveLatestReleaseByChannel(releaseChannelStable)
-}
-
-func resolveLatestReleaseAPI() (string, error) {
-	return resolveLatestReleaseByChannel(releaseChannelStable)
 }
 
 func (h *Handler) nodeBatchUpgrade(w http.ResponseWriter, r *http.Request) {
@@ -327,7 +308,7 @@ func (h *Handler) nodeBatchUpgrade(w http.ResponseWriter, r *http.Request) {
 	version := strings.TrimSpace(req.Version)
 	if version == "" {
 		var err error
-		version, err = resolveLatestReleaseByChannel(channel)
+		version, err = h.latestRelease(channel)
 		if err != nil {
 			response.WriteJSON(w, response.Err(-2, fmt.Sprintf("获取最新%s失败: %v", releaseChannelLabel(channel), err)))
 			return
@@ -359,7 +340,7 @@ func (h *Handler) nodeBatchUpgrade(w http.ResponseWriter, r *http.Request) {
 				"checksumUrl": checksumURL,
 			}, upgradeTimeout)
 			if err != nil {
-				results[index] = upgradeResult{ID: nodeID, Success: false, Message: err.Error()}
+				results[index] = upgradeResult{ID: nodeID, Success: strings.Contains(err.Error(), agentSameVersion), Message: err.Error()}
 				return
 			}
 			h.markNodePendingUpgradeRedeploy(nodeID)
@@ -390,43 +371,13 @@ func (h *Handler) listReleases(w http.ResponseWriter, r *http.Request) {
 
 	channel := normalizeReleaseChannel(req.Channel)
 
-	releases, err := fetchGitHubReleases()
+	releases, err := h.githubReleases()
 	if err != nil {
 		response.WriteJSON(w, response.Err(-2, fmt.Sprintf("获取版本列表失败: %v", err)))
 		return
 	}
 
-	type releaseItem struct {
-		Version     string `json:"version"`
-		Name        string `json:"name"`
-		PublishedAt string `json:"publishedAt"`
-		Prerelease  bool   `json:"prerelease"`
-		Channel     string `json:"channel"`
-	}
-
-	items := make([]releaseItem, 0, len(releases))
-	for _, r := range releases {
-		if r.Draft {
-			continue
-		}
-		tag := strings.TrimSpace(r.TagName)
-		if tag == "" {
-			continue
-		}
-		itemChannel := r.channel()
-		if itemChannel != channel {
-			continue
-		}
-		items = append(items, releaseItem{
-			Version:     tag,
-			Name:        r.Name,
-			PublishedAt: r.PublishedAt,
-			Prerelease:  itemChannel == releaseChannelDev,
-			Channel:     itemChannel,
-		})
-	}
-
-	response.WriteJSON(w, response.OK(items))
+	response.WriteJSON(w, response.OK(releasesForChannel(releases, channel)))
 }
 
 func (h *Handler) nodeRollback(w http.ResponseWriter, r *http.Request) {
@@ -467,19 +418,6 @@ func (h *Handler) markNodePendingUpgradeRedeploy(nodeID int64) {
 	h.upgradeMu.Unlock()
 }
 
-func (h *Handler) consumeNodePendingUpgradeRedeploy(nodeID int64) bool {
-	if h == nil || nodeID <= 0 {
-		return false
-	}
-	h.upgradeMu.Lock()
-	_, ok := h.pendingUpgradeRedeploy[nodeID]
-	if ok {
-		delete(h.pendingUpgradeRedeploy, nodeID)
-	}
-	h.upgradeMu.Unlock()
-	return ok
-}
-
 func (h *Handler) onNodeOnline(nodeID int64) {
 	if h == nil || h.repo == nil || h.wsServer == nil {
 		return
@@ -502,34 +440,52 @@ func (h *Handler) onNodeOnline(nodeID int64) {
 	// A fresh agent needs a full restore. Shared failures remain persisted and
 	// are retried by maintenance without restarting acknowledged services.
 	h.reconcileSharedNodeRuntime(nodeID)
-	if !h.redeployLocalNodeRuntime(nodeID) {
-		h.scheduleNodeLocalRuntimeRetry(nodeID)
-	} else {
+	h.retryLocalFailures(nodeID, h.redeployLocalNodeRuntime(nodeID))
+}
+
+// localFailures are the tunnels and forward rules of a server that could not
+// be set up. Only they are tried again: a tunnel is taken down to be set up,
+// and one broken rule must not do that to all the others every half minute.
+type localFailures struct {
+	all      bool // it is not known which
+	tunnels  []int64
+	forwards []int64
+}
+
+func (f localFailures) none() bool {
+	return !f.all && len(f.tunnels) == 0 && len(f.forwards) == 0
+}
+
+func (h *Handler) retryLocalFailures(nodeID int64, failed localFailures) {
+	if failed.none() {
 		h.clearNodeLocalRuntimeRetry(nodeID)
+	} else {
+		h.scheduleNodeLocalRuntimeRetry(nodeID, failed)
 	}
 }
 
 // Local retries are separate from reconnect reconciliation: a failed local
 // forward must not cause every shared listener to be replayed every 30 seconds.
-func (h *Handler) scheduleNodeLocalRuntimeRetry(nodeID int64) {
+func (h *Handler) scheduleNodeLocalRuntimeRetry(nodeID int64, failed localFailures) {
 	h.upgradeMu.Lock()
 	defer h.upgradeMu.Unlock()
 	if h.nodeLocalRuntimeRetryQueued == nil {
-		h.nodeLocalRuntimeRetryQueued = make(map[int64]struct{})
+		h.nodeLocalRuntimeRetryQueued = make(map[int64]localFailures)
 	}
-	if _, queued := h.nodeLocalRuntimeRetryQueued[nodeID]; queued {
+	_, queued := h.nodeLocalRuntimeRetryQueued[nodeID]
+	h.nodeLocalRuntimeRetryQueued[nodeID] = failed
+	if queued {
 		return
 	}
-	h.nodeLocalRuntimeRetryQueued[nodeID] = struct{}{}
 	time.AfterFunc(nodeOnlineRedeployCooldown, func() {
 		h.upgradeMu.Lock()
-		_, queued := h.nodeLocalRuntimeRetryQueued[nodeID]
+		failed, queued := h.nodeLocalRuntimeRetryQueued[nodeID]
 		delete(h.nodeLocalRuntimeRetryQueued, nodeID)
 		h.upgradeMu.Unlock()
 		if !queued {
 			return
 		}
-		h.retryNodeLocalRuntime(nodeID)
+		h.retryNodeLocalRuntime(nodeID, failed)
 	})
 }
 
@@ -539,17 +495,18 @@ func (h *Handler) clearNodeLocalRuntimeRetry(nodeID int64) {
 	h.upgradeMu.Unlock()
 }
 
-func (h *Handler) retryNodeLocalRuntime(nodeID int64) {
+func (h *Handler) retryNodeLocalRuntime(nodeID int64, failed localFailures) {
 	if h == nil || h.repo == nil || h.wsServer == nil {
 		return
 	}
-	if node, err := h.getNodeRecord(nodeID); err == nil && (node == nil || node.Status != 1) {
+	// Nobody keeps the status of a shared server up to date.
+	if node, err := h.getNodeRecord(nodeID); err == nil && (node == nil || node.IsRemote != 1 && node.Status != 1) {
 		return
 	}
 	h.upgradeMu.Lock()
 	if _, inFlight := h.nodeOnlineRedeploying[nodeID]; inFlight {
 		h.upgradeMu.Unlock()
-		h.scheduleNodeLocalRuntimeRetry(nodeID)
+		h.scheduleNodeLocalRuntimeRetry(nodeID, failed)
 		return
 	}
 	if h.nodeOnlineRedeploying == nil {
@@ -558,11 +515,12 @@ func (h *Handler) retryNodeLocalRuntime(nodeID int64) {
 	h.nodeOnlineRedeploying[nodeID] = struct{}{}
 	h.upgradeMu.Unlock()
 	defer h.finishNodeOnlineRedeploy(nodeID)
-	if !h.redeployLocalNodeRuntime(nodeID) {
-		h.scheduleNodeLocalRuntimeRetry(nodeID)
+	if failed.all {
+		failed = h.redeployLocalNodeRuntime(nodeID)
 	} else {
-		h.clearNodeLocalRuntimeRetry(nodeID)
+		failed = h.setUpLocalRuntime(nodeID, failed.tunnels, failed.forwards)
 	}
+	h.retryLocalFailures(nodeID, failed)
 }
 
 func (h *Handler) startNodeOnlineRedeploy(nodeID int64, now time.Time) bool {
@@ -657,12 +615,6 @@ func (h *Handler) finishNodeOnlineRedeploy(nodeID int64) {
 	h.upgradeMu.Unlock()
 }
 
-func (h *Handler) redeployNodeRuntimeAfterUpgrade(nodeID int64) bool {
-	sharedOK := h.reconcileSharedNodeRuntime(nodeID)
-	localOK := h.redeployLocalNodeRuntime(nodeID)
-	return sharedOK && localOK
-}
-
 func (h *Handler) reconcileSharedNodeRuntime(nodeID int64) bool {
 	succeeded := true
 	if err := h.reconcilePeerShareResourcesOnNode(nodeID); err != nil {
@@ -676,22 +628,25 @@ func (h *Handler) reconcileSharedNodeRuntime(nodeID int64) bool {
 	return succeeded
 }
 
-func (h *Handler) redeployLocalNodeRuntime(nodeID int64) bool {
+func (h *Handler) redeployLocalNodeRuntime(nodeID int64) localFailures {
 	tunnelIDs, err := h.repo.ListActiveTunnelIDsByNode(nodeID)
 	if err != nil {
 		fmt.Printf("post-upgrade redeploy: list tunnels for node %d failed: %v\n", nodeID, err)
-		return false
+		return localFailures{all: true}
 	}
 	forwardIDs, err := h.repo.ListForwardIDsByNode(nodeID)
 	if err != nil {
 		fmt.Printf("post-upgrade redeploy: list forwards for node %d failed: %v\n", nodeID, err)
-		return false
+		return localFailures{all: true}
 	}
+	return h.setUpLocalRuntime(nodeID, tunnelIDs, forwardIDs)
+}
 
+func (h *Handler) setUpLocalRuntime(nodeID int64, tunnelIDs, forwardIDs []int64) localFailures {
 	// First pass: deploy everything
 	tunnelFailed := make(map[int64]struct{})
 	for _, tunnelID := range tunnelIDs {
-		if err := h.redeployTunnelAndForwards(tunnelID); err != nil {
+		if err := h.refreshTunnelAndForwards(tunnelID); err != nil {
 			tunnelFailed[tunnelID] = struct{}{}
 			fmt.Printf("post-upgrade redeploy: tunnel %d failed on node %d: %v\n", tunnelID, nodeID, err)
 		}
@@ -736,12 +691,13 @@ func isRetryableError(err error) bool {
 }
 
 // retryFailedRedeploys retries failed tunnels and forwards with exponential backoff.
-func (h *Handler) retryFailedRedeploys(nodeID int64, tunnelFailed map[int64]struct{}, failedForwards []failedForward) bool {
+// It returns what is still not set up.
+func (h *Handler) retryFailedRedeploys(nodeID int64, tunnelFailed map[int64]struct{}, failedForwards []failedForward) localFailures {
+	var left localFailures
 	if len(tunnelFailed) == 0 && len(failedForwards) == 0 {
-		return true
+		return left
 	}
 
-	permanentFailure := false
 	const maxRetries = 3
 	baseDelay := time.Second
 
@@ -751,12 +707,12 @@ func (h *Handler) retryFailedRedeploys(nodeID int64, tunnelFailed map[int64]stru
 
 		// Retry failed tunnels
 		for tunnelID := range tunnelFailed {
-			if err := h.redeployTunnelAndForwards(tunnelID); err == nil {
+			if err := h.refreshTunnelAndForwards(tunnelID); err == nil {
 				delete(tunnelFailed, tunnelID)
 				fmt.Printf("post-upgrade redeploy retry: tunnel %d succeeded on node %d (attempt %d)\n", tunnelID, nodeID, attempt)
 			} else if !isRetryableError(err) {
-				permanentFailure = true
-				delete(tunnelFailed, tunnelID) // Preserve failure while avoiding immediate retries.
+				left.tunnels = append(left.tunnels, tunnelID) // Preserve failure while avoiding immediate retries.
+				delete(tunnelFailed, tunnelID)
 			} else {
 				fmt.Printf("post-upgrade redeploy retry: tunnel %d still failing on node %d (attempt %d): %v\n", tunnelID, nodeID, attempt, err)
 			}
@@ -765,14 +721,14 @@ func (h *Handler) retryFailedRedeploys(nodeID int64, tunnelFailed map[int64]stru
 		// Retry failed forwards
 		var stillFailed []failedForward
 		for _, ff := range failedForwards {
-			if _, skipped := tunnelFailed[ff.forward.TunnelID]; skipped {
+			if _, skipped := tunnelFailed[ff.forward.TunnelID]; skipped || slices.Contains(left.tunnels, ff.forward.TunnelID) {
 				stillFailed = append(stillFailed, ff) // Tunnel still failed, skip forward
 				continue
 			}
 			if err := h.syncForwardServices(ff.forward, "UpdateService", true); err == nil {
 				fmt.Printf("post-upgrade redeploy retry: forward %d succeeded on node %d (attempt %d)\n", ff.id, nodeID, attempt)
 			} else if !isRetryableError(err) {
-				permanentFailure = true // Keep reconciliation pending for a later reconnect.
+				left.forwards = append(left.forwards, ff.id) // Keep reconciliation pending for a later reconnect.
 			} else {
 				stillFailed = append(stillFailed, ff)
 				fmt.Printf("post-upgrade redeploy retry: forward %d still failing on node %d (attempt %d): %v\n", ff.id, nodeID, attempt, err)
@@ -781,17 +737,21 @@ func (h *Handler) retryFailedRedeploys(nodeID int64, tunnelFailed map[int64]stru
 		failedForwards = stillFailed
 
 		if len(tunnelFailed) == 0 && len(failedForwards) == 0 {
-			fmt.Printf("post-upgrade redeploy retry: all items recovered on node %d\n", nodeID)
-			return !permanentFailure
+			if left.none() {
+				fmt.Printf("post-upgrade redeploy retry: all items recovered on node %d\n", nodeID)
+			}
+			return left
 		}
 	}
 
 	// Final summary
 	for tunnelID := range tunnelFailed {
 		fmt.Printf("post-upgrade redeploy: tunnel %d permanently failed on node %d after retries\n", tunnelID, nodeID)
+		left.tunnels = append(left.tunnels, tunnelID)
 	}
 	for _, ff := range failedForwards {
 		fmt.Printf("post-upgrade redeploy: forward %d permanently failed on node %d after retries\n", ff.id, nodeID)
+		left.forwards = append(left.forwards, ff.id)
 	}
-	return false
+	return left
 }

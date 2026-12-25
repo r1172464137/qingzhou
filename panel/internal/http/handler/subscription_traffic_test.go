@@ -1,6 +1,8 @@
 package handler
 
 import (
+	"encoding/json"
+	"net/http"
 	"testing"
 	"time"
 
@@ -131,12 +133,56 @@ func TestMemberTrafficCoverageStartsAfterHandover(t *testing.T) {
 		t.Fatalf("mixed entries with a carried balance: %+v", got)
 	}
 	check([]int64{3}, now, false, "当前入口未提供计量")
-	check([]int64{2}, now, false, "等待交接后首个完整的 15 分钟时段")
-	later := now.Add(20 * time.Minute)
+	check([]int64{2}, now, false, "刚开始计量，用量会在约 15 分钟内显示")
+	later := now.Add(30 * time.Minute)
 	check([]int64{2}, later, false, "所选时段没有计量上报")
 	m.reported[meterKey{1, 9}] = since + 1
 	check([]int64{2}, later, false, "所选时段没有计量上报")
 	m.reported[meterKey{1, 9}] = later.UnixMilli()
 	check([]int64{2}, later, true, "")
 	check([]int64{2, 3}, later, true, "仅部分入口可计量")
+
+	// Nobody used it before: the first report counts, within the quarter too.
+	made := &model.Subscription{CreatedTime: since, MemberSince: since}
+	soon := now.Add(time.Minute)
+	m.reported[meterKey{1, 9}] = since - 1
+	if got := m.coverage(1, []int64{2}, since, handedOver(made), soon, false); got.HasData || got.Coverage != "刚开始计量，用量会在约 15 分钟内显示" {
+		t.Fatalf("new subscription before the first report: %+v", got)
+	}
+	m.reported[meterKey{1, 9}] = soon.UnixMilli()
+	if got := m.coverage(1, []int64{2}, since, handedOver(made), soon, false); !got.HasData || got.Coverage != "" {
+		t.Fatalf("new subscription after the first report: %+v", got)
+	}
+}
+
+// A member reads 0 B as soon as a server has reported a subscription made for
+// him. One that was there before has to wait for the next quarter of an hour.
+func TestNewSubscriptionIsMeasuredAtOnce(t *testing.T) {
+	c := newCompany(t)
+	made := idOf(c.must("subscription", c.call(c.h.subscriptionSave, `{"name":"laptop","groupIds":[%d],"assignTo":%d}`, c.group, c.member)))
+	check := func(id int64, measured bool, reason string) {
+		t.Helper()
+		out := c.must("own subscriptions", c.call(func(w http.ResponseWriter, r *http.Request) {
+			c.h.userSubscriptionList(w, withClaims(r, c.member))
+		}, `{}`))
+		raw, _ := json.Marshal(out.Data)
+		var views []userSubscriptionView
+		if err := json.Unmarshal(raw, &views); err != nil {
+			t.Fatal(err)
+		}
+		for _, v := range views {
+			if v.ID == id && (v.HasData != measured || v.Coverage != reason) {
+				t.Fatalf("subscription %d: %+v", id, v.trafficCoverage)
+			}
+		}
+	}
+	const waiting = "刚开始计量，用量会在约 15 分钟内显示"
+	check(made, false, waiting)
+	check(c.sub, false, waiting)
+	samples := []repo.SubscriptionCounterSample{{SubscriptionID: made, Direction: "up"}, {SubscriptionID: c.sub, Direction: "up"}}
+	if err := c.r.ApplySubscriptionCounterSamples(c.us, "e1", samples, time.Now().UnixMilli()); err != nil {
+		t.Fatal(err)
+	}
+	check(made, true, "")
+	check(c.sub, false, waiting)
 }

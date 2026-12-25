@@ -15,6 +15,7 @@ import (
 	"github.com/gorilla/websocket"
 
 	"go-backend/internal/auth"
+	"go-backend/internal/http/gateway"
 	"go-backend/internal/security"
 	"go-backend/internal/store/repo"
 )
@@ -34,6 +35,19 @@ type broadcastMessage struct {
 type connWrap struct {
 	conn *websocket.Conn
 	mu   sync.Mutex
+	// sealer encrypts what a browser is sent; nil on plain connections.
+	sealer *gateway.SocketSealer
+}
+
+// send writes one message. The caller holds mu.
+func (cw *connWrap) send(messageType int, payload []byte) error {
+	if cw.sealer != nil && messageType == websocket.TextMessage {
+		messageType, payload = websocket.BinaryMessage, cw.sealer.Seal(payload)
+	}
+	_ = cw.conn.SetWriteDeadline(time.Now().Add(wsWriteWait))
+	err := cw.conn.WriteMessage(messageType, payload)
+	_ = cw.conn.SetWriteDeadline(time.Time{})
+	return err
 }
 
 type nodeSession struct {
@@ -167,6 +181,31 @@ func (s *Server) IsNodeOnline(nodeID int64) bool {
 	return ok
 }
 
+// SyncStatus records whether the server's agent is connected, and returns it.
+// The lock keeps an agent that connects right now from being overwritten.
+func (s *Server) SyncStatus(nodeID int64) (bool, error) {
+	s.mu.Lock()
+	session, online := s.nodes[nodeID]
+	secret, err := s.repo.GetNodeSecret(nodeID)
+	if err == nil && online && session.secret != secret {
+		// A restore gave this number to another server.
+		_ = session.conn.conn.Close()
+		online = false
+	}
+	status := 0
+	if online {
+		status = 1
+	}
+	if err == nil {
+		err = s.repo.UpdateNodeStatus(nodeID, status)
+	}
+	s.mu.Unlock()
+	if err == nil {
+		s.broadcastStatus(nodeID, status)
+	}
+	return online, err
+}
+
 func (s *Server) SetNodeMetricHook(fn func(nodeID int64, info SystemInfo)) {
 	if s == nil {
 		return
@@ -261,13 +300,24 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleAdmin(w http.ResponseWriter, r *http.Request, userID int64, claims auth.Claims) {
+	sealer := gateway.SealerFrom(r.Context())
 	upgrader := s.upgrader
-	upgrader.Subprotocols = []string{"realtime"}
+	if sealer == nil {
+		// Through the gateway the ticket came sealed: a browser refuses a
+		// subprotocol it did not ask for.
+		upgrader.Subprotocols = []string{"realtime"}
+	}
 	conn, err := upgrader.Upgrade(w, r, nil)
 	if err != nil {
 		return
 	}
-	cw := &connWrap{conn: conn}
+	cw := &connWrap{conn: conn, sealer: sealer}
+	if sealer != nil {
+		if err := writeWSMessage(cw, websocket.BinaryMessage, sealer.Salt()); err != nil {
+			_ = conn.Close()
+			return
+		}
+	}
 	_ = conn.SetReadDeadline(time.Now().Add(wsPongWait))
 	conn.SetPongHandler(func(string) error {
 		return conn.SetReadDeadline(time.Now().Add(wsPongWait))
@@ -353,7 +403,7 @@ func (s *Server) handleNode(w http.ResponseWriter, r *http.Request, nodeID int64
 		}
 		s.mu.Unlock()
 		if needOfflineBroadcast {
-			s.failPendingForNode(nodeID, "服务器连接已断开")
+			s.failPendingForNode(nodeID)
 			_ = s.repo.UpdateNodeStatus(nodeID, 0)
 			s.broadcastStatus(nodeID, 0)
 			s.mu.RLock()
@@ -401,6 +451,22 @@ func (s *Server) handleNode(w http.ResponseWriter, r *http.Request, nodeID int64
 				}
 				continue
 			case "UpgradeProgress":
+				// From this step on the server keeps a copy of the program it
+				// runs now, which a rollback brings back. Whoever changes the
+				// program by hand leaves that copy alone.
+				var step struct {
+					Data struct {
+						Stage   string `json:"stage"`
+						Percent int    `json:"percent"`
+					} `json:"data"`
+				}
+				if json.Unmarshal([]byte(msg), &step) == nil && step.Data.Stage == "installing" && step.Data.Percent >= 80 {
+					go func() {
+						if err := s.repo.SetNodePreviousVersion(nodeID, version); err != nil {
+							log.Printf("replaced agent not noted node_id=%d err=%v", nodeID, err)
+						}
+					}()
+				}
 				s.broadcastTyped(nodeID, "upgrade_progress", msg)
 				continue
 			default:
@@ -545,7 +611,8 @@ func (s *Server) SendCommand(nodeID int64, cmdType string, data interface{}, tim
 	select {
 	case result, ok := <-ch:
 		if !ok {
-			return CommandResult{}, errors.New("命令通道已关闭")
+			// Not an answer: nobody knows what the server does with it.
+			return CommandResult{}, errors.New("服务器连接已断开")
 		}
 		if !result.Success {
 			if strings.TrimSpace(result.Message) == "" {
@@ -615,33 +682,18 @@ func (s *Server) tryResolvePending(nodeID int64, message string) {
 	close(p.ch)
 }
 
-func (s *Server) failPendingForNode(nodeID int64, message string) {
+// failPendingForNode ends the commands that wait for a server which is gone.
+func (s *Server) failPendingForNode(nodeID int64) {
 	if s == nil {
 		return
 	}
-
-	type pair struct {
-		id string
-		pr pendingRequest
-	}
-	items := make([]pair, 0)
-
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	for id, pr := range s.pending {
-		if pr.nodeID != nodeID {
-			continue
+		if pr.nodeID == nodeID {
+			delete(s.pending, id)
+			close(pr.ch)
 		}
-		items = append(items, pair{id: id, pr: pr})
-		delete(s.pending, id)
-	}
-	s.mu.Unlock()
-
-	for _, item := range items {
-		select {
-		case item.pr.ch <- CommandResult{Success: false, Message: message}:
-		default:
-		}
-		close(item.pr.ch)
 	}
 }
 
@@ -674,6 +726,19 @@ func (s *Server) broadcastTyped(nodeID int64, msgType string, data string) {
 	s.broadcastToRealtime(string(raw))
 }
 
+// LastMetric returns what a connected server reported last, as the socket
+// passes it on; nil before its first report.
+func (s *Server) LastMetric(nodeID int64) json.RawMessage {
+	s.mu.RLock()
+	raw := s.lastMetric[nodeID]
+	s.mu.RUnlock()
+	var message broadcastMessage
+	if json.Unmarshal([]byte(raw), &message) != nil {
+		return nil
+	}
+	return json.RawMessage(message.Data)
+}
+
 // registerRealtime adds a realtime (admin or monitor) session and sends it the
 // latest metric of every online node. The connection's write lock is held
 // across both steps, so a broadcast racing with the registration is written
@@ -691,10 +756,7 @@ func (s *Server) registerRealtime(cw *connWrap, add func()) {
 	s.mu.Unlock()
 
 	for _, msg := range replay {
-		_ = cw.conn.SetWriteDeadline(time.Now().Add(wsWriteWait))
-		err := cw.conn.WriteMessage(websocket.TextMessage, []byte(msg))
-		_ = cw.conn.SetWriteDeadline(time.Time{})
-		if err != nil {
+		if err := cw.send(websocket.TextMessage, []byte(msg)); err != nil {
 			return
 		}
 	}
@@ -760,10 +822,7 @@ func (s *Server) validateAdminSession(userID int64, claims auth.Claims) bool {
 		return true
 	}
 	state, err := s.getUserAuthState(userID)
-	if err != nil || state == nil || state.Status != 1 || state.RoleID != claims.RoleID || claims.IatMs <= state.PasswordChangedAt {
-		return false
-	}
-	return true
+	return err == nil && state.Accepts(claims)
 }
 
 func writeWSMessage(cw *connWrap, messageType int, payload []byte) error {
@@ -772,11 +831,7 @@ func writeWSMessage(cw *connWrap, messageType int, payload []byte) error {
 	}
 	cw.mu.Lock()
 	defer cw.mu.Unlock()
-
-	_ = cw.conn.SetWriteDeadline(time.Now().Add(wsWriteWait))
-	err := cw.conn.WriteMessage(messageType, payload)
-	_ = cw.conn.SetWriteDeadline(time.Time{})
-	return err
+	return cw.send(messageType, payload)
 }
 
 func startKeepalive(cw *connWrap, done <-chan struct{}, validate func() bool) {
@@ -791,9 +846,17 @@ func startKeepalive(cw *connWrap, done <-chan struct{}, validate func() bool) {
 		case <-done:
 			return
 		case <-ticker.C:
-			if validate != nil && !validate() {
-				_ = cw.conn.Close()
-				return
+			if validate != nil {
+				if !validate() {
+					_ = cw.conn.Close()
+					return
+				}
+				// A page does not get to see the ping below, so it could not
+				// tell a dead connection from servers with nothing to say.
+				if err := writeWSMessage(cw, websocket.TextMessage, []byte(`{"type":"ping"}`)); err != nil {
+					_ = cw.conn.Close()
+					return
+				}
 			}
 			err := writeWSMessage(cw, websocket.PingMessage, nil)
 			if err != nil {

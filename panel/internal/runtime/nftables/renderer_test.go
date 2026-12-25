@@ -157,20 +157,7 @@ func TestRuleHashIsStable(t *testing.T) {
 	if RuleHash(rule) == RuleHash(Rule{ForwardID: 42, InPort: 24001, TargetHost: "198.51.100.20", TargetPort: 443, Protocols: []string{"tcp", "udp"}}) {
 		t.Fatalf("expected hash to change when port changes")
 	}
-}
-
-func TestRuleHashIgnoresBindIPWhenRenderingDoesNotUseIt(t *testing.T) {
-	base := Rule{
-		ForwardID:  42,
-		InPort:     24000,
-		TargetHost: "198.51.100.20",
-		TargetPort: 443,
-		Protocols:  []string{"tcp", "udp"},
-	}
-	withBind := base
-	withBind.BindIP = "192.0.2.10"
-
-	if RuleHash(base) != RuleHash(withBind) {
-		t.Fatalf("expected bind IP to be ignored by hash when it is not rendered")
+	if RuleHash(rule) == RuleHash(Rule{ForwardID: 42, InPort: 24000, BindIP: "192.0.2.10", TargetHost: "198.51.100.20", TargetPort: 443, Protocols: []string{"tcp", "udp"}}) {
+		t.Fatalf("expected hash to change when the listen address changes")
 	}
 }

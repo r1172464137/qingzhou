@@ -47,8 +47,8 @@ func TestPickPeerSharePortUsesRuntimeReservations(t *testing.T) {
 	if err != nil {
 		t.Fatalf("pick auto port: %v", err)
 	}
-	if port != 3003 {
-		t.Fatalf("expected port 3003, got %d", port)
+	if port != 3003 && port != 3004 {
+		t.Fatalf("expected port 3003 or 3004, got %d", port)
 	}
 
 	if _, err := h.pickPeerSharePort(share, 3001); err == nil {

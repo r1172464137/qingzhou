@@ -34,6 +34,8 @@ type tunnelDeletePreviewData struct {
 	TunnelName     string                           `json:"tunnelName"`
 	ForwardCount   int                              `json:"forwardCount"`
 	SampleForwards []tunnelDeleteForwardPreviewItem `json:"sampleForwards"`
+	// RelayNodes are the nodes whose relay lines go with the rules.
+	RelayNodes []string `json:"relayNodes,omitempty"`
 }
 
 type tunnelBatchDeletePreviewData struct {
@@ -295,11 +297,26 @@ func (h *Handler) buildTunnelDeletePreview(tunnelID int64) (*tunnelDeletePreview
 		})
 	}
 
+	relays, err := h.repo.ListInboundRelays(0)
+	if err != nil {
+		return nil, err
+	}
+	var relayNodes []string
+	for _, rel := range relays {
+		if rel.TunnelID != tunnelID {
+			continue
+		}
+		if row, err := h.repo.GetNodeInbound(rel.InboundID); err == nil && row != nil {
+			relayNodes = append(relayNodes, row.Name)
+		}
+	}
+
 	return &tunnelDeletePreviewData{
 		TunnelID:       tunnelID,
 		TunnelName:     tunnelName,
 		ForwardCount:   len(forwards),
 		SampleForwards: samples,
+		RelayNodes:     once(relayNodes),
 	}, nil
 }
 
@@ -378,7 +395,7 @@ func (h *Handler) processTunnelDeleteWithForwards(tunnelID int64, action string,
 
 	result := tunnelDeleteWithForwardsResult{ForwardCount: preview.ForwardCount}
 	if preview.ForwardCount == 0 {
-		if err := h.deleteTunnelAndCleanup(tunnelID); err != nil {
+		if result.Warnings, err = h.deleteTunnelAndCleanup(tunnelID); err != nil {
 			return tunnelDeleteWithForwardsResult{}, nil, err
 		}
 		return result, nil, nil
@@ -386,7 +403,7 @@ func (h *Handler) processTunnelDeleteWithForwards(tunnelID int64, action string,
 
 	if action == tunnelDeleteActionDeleteForwards {
 		result.DeletedForwardCount = preview.ForwardCount
-		if err := h.deleteTunnelAndCleanup(tunnelID); err != nil {
+		if result.Warnings, err = h.deleteTunnelAndCleanup(tunnelID); err != nil {
 			return tunnelDeleteWithForwardsResult{}, nil, err
 		}
 		return result, nil, nil
@@ -430,17 +447,16 @@ func (h *Handler) processTunnelDeleteReplaceAction(tunnelID, targetTunnelID int6
 		return tunnelDeleteWithForwardsResult{}, failures, nil
 	}
 
-	if err := h.deleteTunnelAndCleanup(tunnelID); err != nil {
+	left, err := h.deleteTunnelAndCleanup(tunnelID)
+	if err != nil {
 		h.rollbackTunnelForwardMigrationPlans(plans)
-		_ = h.redeployTunnelAndForwards(tunnelID)
+		_, _ = h.redeployTunnelAndForwards(tunnelID)
 		return tunnelDeleteWithForwardsResult{}, nil, err
 	}
 
 	result.MigratedCount = len(plans)
 	result.PortAdjustedCount = portAdjustedCount
-	if len(warnings) > 0 {
-		result.Warnings = warnings
-	}
+	result.Warnings = append(warnings, left...)
 	return result, nil, nil
 }
 
@@ -496,7 +512,7 @@ func (h *Handler) planSingleTunnelDeleteForwardMigration(forward *forwardRecord,
 		targetPort = h.pickTunnelPort(targetTunnelID)
 	}
 	if targetPort <= 0 {
-		targetPort = 10000
+		return tunnelForwardMigrationPlan{}, errNoFreePort
 	}
 
 	hasCustomInIP := false
@@ -638,13 +654,16 @@ func (h *Handler) rollbackTunnelForwardMigrationPlans(plans []tunnelForwardMigra
 	}
 }
 
-func (h *Handler) deleteTunnelAndCleanup(tunnelID int64) error {
-	h.cleanupTunnelRuntime(tunnelID)
-	h.cleanupFederationRuntime(tunnelID)
-	if err := h.deleteTunnelByID(tunnelID); err != nil {
-		return err
+// deleteTunnelAndCleanup also deletes a tunnel whose shared servers do not
+// answer; what is left on them goes later.
+func (h *Handler) deleteTunnelAndCleanup(tunnelID int64) ([]string, error) {
+	var warnings []string
+	if err := h.cleanupFederationRuntime(tunnelID); err != nil {
+		if warnings, err = h.releaseLater(tunnelID, func(int64) bool { return false }); err != nil {
+			return nil, err
+		}
 	}
-	return nil
+	return warnings, h.removeTunnel(tunnelID)
 }
 
 func minInt(a, b int) int {

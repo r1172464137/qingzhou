@@ -4,69 +4,29 @@ import type {
   SystemUpgradeVersionApiData,
 } from "@/api/types";
 
-import { useState, useEffect, useRef } from "react";
-import { useNavigate } from "react-router-dom";
+import { useEffect, useRef, useState } from "react";
 import toast from "react-hot-toast";
+import { useNavigate } from "react-router-dom";
 
-import { Button } from "@/shadcn-bridge/heroui/button";
-import { Input } from "@/shadcn-bridge/heroui/input";
-import { Spinner } from "@/shadcn-bridge/heroui/spinner";
-import { Switch } from "@/shadcn-bridge/heroui/switch";
-import { Select, SelectItem } from "@/shadcn-bridge/heroui/select";
-import { Checkbox } from "@/shadcn-bridge/heroui/checkbox";
 import {
-  Modal,
-  ModalBody,
-  ModalContent,
-  ModalFooter,
-  ModalHeader,
-} from "@/shadcn-bridge/heroui/modal";
-import {
-  updateConfigs,
+  checkSystemUpgrade,
   exportBackup,
-  importBackup,
+  getConfigs,
   getStorageSummary,
   getSystemUpgradeVersion,
-  checkSystemUpgrade,
+  importBackup,
   runSystemUpgrade,
+  updateConfigs,
 } from "@/api";
 import { AnimatedPage } from "@/components/animated-page";
 import { Logo } from "@/components/icons";
-import { PageHeader, PageTabs } from "@/components/page-kit";
+import { EmptyHint, PageHeader, PageTabs } from "@/components/page-kit";
 import { ThemeSettings } from "@/components/theme-settings";
-import { useH5Mode } from "@/hooks/useH5Mode";
-import { NotifySettings, notifySummary } from "@/pages/config/notify-card";
-import {
-  StatusPageSettings,
-  statusPageSummary,
-} from "@/pages/config/status-page-card";
-import {
-  LATENCY_TARGETS_KEY,
-  LatencySettings,
-  latencySummary,
-} from "@/pages/config/latency-card";
-import {
-  ConfigLayoutContext,
-  ConfigSection,
-  Field,
-  SubHeading,
-} from "@/pages/config/section";
-import {
-  BeforeRestore,
-  GistBackup,
-  RestoreSummary,
-} from "@/pages/config/gist-backup";
-import { GithubToken } from "@/pages/config/github-token";
-import { isAdmin } from "@/utils/auth";
 import {
   DEFAULT_APP_NAME,
   DEFAULT_FAVICON,
-  getCachedConfigs,
-  configCache,
-  siteConfig,
   updateSiteConfig,
 } from "@/config/site";
-import { githubCallbackUrl } from "@/utils/github-login";
 import {
   DEFAULT_TUNNEL_QUALITY_INTERVAL_SEC,
   MAX_TUNNEL_QUALITY_INTERVAL_SEC,
@@ -76,359 +36,76 @@ import {
   validateTunnelQualityInterval,
 } from "@/config/tunnel-quality";
 import {
-  type UpdateReleaseChannel,
-  formatVersion,
-  getUpdateReleaseChannel,
-} from "@/utils/version-update";
+  markPageCached,
+  pageCached,
+  useCachedState,
+} from "@/hooks/use-cached-state";
+import { useLeaveGuard } from "@/hooks/use-leave-guard";
+import { useH5Mode } from "@/hooks/useH5Mode";
+import { BackupSection } from "@/pages/config/backup-section";
+import {
+  BeforeRestore,
+  RestoreSummary,
+  type GistDraft,
+} from "@/pages/config/gist-backup";
+import { GithubToken } from "@/pages/config/github-token";
+import {
+  BACKUP_TYPE_OPTIONS,
+  BACKUP_TYPE_VALUES,
+  BgImageKey,
+  BRAND_FILE_ACCEPT,
+  BrandPreviewKey,
+  CONFIG_ITEMS,
+  ConfigItem,
+  DEFAULT_GITHUB_PROXY,
+  describeBackground,
+  isBrandPreviewKey,
+  panelMirrorURL,
+  SECTION_CONFIG_KEYS,
+  SectionKey,
+  SECTIONS,
+  toBrandAssetKind,
+} from "@/pages/config/items";
+import { LatencySettings, latencySummary } from "@/pages/config/latency-card";
+import { NotifySettings, notifySummary } from "@/pages/config/notify-card";
+import {
+  ConfigLayoutContext,
+  ConfigSection,
+  Field,
+  SubHeading,
+} from "@/pages/config/section";
+import {
+  StatusPageSettings,
+  statusPageSummary,
+} from "@/pages/config/status-page-card";
+import { SystemSection } from "@/pages/config/system-section";
+import { UpgradeModal } from "@/pages/config/upgrade-modal";
+import { Button } from "@/shadcn-bridge/heroui/button";
+import { Checkbox } from "@/shadcn-bridge/heroui/checkbox";
+import { Input } from "@/shadcn-bridge/heroui/input";
+import {
+  Modal,
+  ModalBody,
+  ModalContent,
+  ModalFooter,
+  ModalHeader,
+} from "@/shadcn-bridge/heroui/modal";
+import { Select, SelectItem } from "@/shadcn-bridge/heroui/select";
+import { Spinner } from "@/shadcn-bridge/heroui/spinner";
+import { Switch } from "@/shadcn-bridge/heroui/switch";
+import { isAdmin } from "@/utils/auth";
 import {
   convertBrandAssetToPngDataURL,
   isPngDataURL,
-  type BrandAssetKind,
 } from "@/utils/brand-asset";
+import { logoutIn } from "@/utils/logout";
+import {
+  formatVersion,
+  getUpdateReleaseChannel,
+  type UpdateReleaseChannel,
+} from "@/utils/version-update";
 
-interface ConfigItem {
-  key: string;
-  label: string;
-  placeholder?: string;
-  description?: string;
-  type: "input" | "switch" | "select" | "bg_image";
-  options?: { label: string; value: string; description?: string }[];
-  dependsOn?: string; // 依赖的配置项key
-  dependsValue?: string; // 依赖的配置项值
-}
-
-type BgImageKey = "app_bg_image" | "app_bg_image_light" | "app_bg_image_dark";
-
-const BRAND_PREVIEW_KEYS = ["app_logo", "app_favicon"] as const;
-
-type BrandPreviewKey = (typeof BRAND_PREVIEW_KEYS)[number];
-
-const isBrandPreviewKey = (key: string): key is BrandPreviewKey =>
-  BRAND_PREVIEW_KEYS.includes(key as BrandPreviewKey);
-
-const BRAND_FILE_ACCEPT = "image/png,image/jpeg,image/webp,image/svg+xml";
-
-const toBrandAssetKind = (key: BrandPreviewKey): BrandAssetKind => {
-  return key === "app_logo" ? "logo" : "favicon";
-};
-
-// 网站配置项定义
-const CONFIG_ITEMS: ConfigItem[] = [
-  {
-    key: "app_bg_image",
-    label: "背景壁纸",
-    description: "亮色、暗色可各设一张，没设的用默认背景；保存后随外观模式切换",
-    type: "bg_image",
-  },
-  {
-    key: "ip",
-    label: "面板后端地址",
-    placeholder: "https://panel.example.com",
-    description:
-      "Agent 连接面板的地址。填写 https:// 可禁止降级到明文连接。只填域名或 IP 和端口时会自动尝试两种协议。",
-    type: "input",
-  },
-  {
-    key: "panel_domain",
-    label: "面板域名",
-    placeholder: "请输入面板域名",
-    description: "与其他面板联邦共享时用来验证身份",
-    type: "input",
-  },
-  {
-    key: "app_name",
-    label: "应用名称",
-    placeholder: "请输入应用名称",
-    description: "显示在浏览器标签页和导航栏",
-    type: "input",
-  },
-  {
-    key: "app_logo",
-    label: "导航栏图标",
-    description: "页面左上角的图标，建议方形图片，自动转为 96×96 PNG",
-    type: "input",
-  },
-  {
-    key: "app_favicon",
-    label: "浏览器标签图标",
-    description: "浏览器标签页上的小图标，建议方形图片，自动转为 64×64 PNG",
-    type: "input",
-  },
-  {
-    key: "hide_footer_brand",
-    label: "隐藏页脚品牌",
-    description: "隐藏登录页和个人页的「由青舟提供支持」",
-    type: "switch",
-  },
-  {
-    key: "forward_compact_mode",
-    label: "规则页面精简模式",
-    description: "规则列表使用 2.1.6-alpha8 的样式，对所有用户生效",
-    type: "switch",
-  },
-  {
-    key: "monitor_tunnel_quality_enabled",
-    label: "实时隧道质量检测",
-    description: "关闭后前端停止自动刷新，后端停止探测，对所有用户生效",
-    type: "switch",
-  },
-  {
-    key: TUNNEL_QUALITY_INTERVAL_CONFIG_KEY,
-    label: "隧道质量探测间隔",
-    placeholder: String(DEFAULT_TUNNEL_QUALITY_INTERVAL_SEC),
-    description: "多久探测一次，1–3600 秒，默认 1 秒",
-    type: "input",
-    dependsOn: "monitor_tunnel_quality_enabled",
-    dependsValue: "true",
-  },
-  {
-    key: "monitor_retention_days",
-    label: "监控数据保留天数",
-    placeholder: "7",
-    description: "服务器指标、隧道流量、服务监控和隧道质量历史，默认 7 天",
-    type: "input",
-  },
-  {
-    key: "captcha_enabled",
-    label: "启用验证码",
-    description: "登录时需要通过 Cloudflare Turnstile 验证",
-    type: "switch",
-  },
-  {
-    key: "cloudflare_site_key",
-    label: "Turnstile 站点密钥（Site Key）",
-    placeholder: "请输入站点密钥",
-    description: "在 Cloudflare Turnstile 后台获取",
-    type: "input",
-    dependsOn: "captcha_enabled",
-    dependsValue: "true",
-  },
-  {
-    key: "cloudflare_secret_key",
-    label: "Turnstile 私钥（Secret Key）",
-    placeholder: "请输入私钥",
-    description: "与站点密钥成对使用",
-    type: "input",
-    dependsOn: "captcha_enabled",
-    dependsValue: "true",
-  },
-  {
-    key: "github_login_enabled",
-    label: "启用 GitHub 登录",
-    description:
-      "管理员在「账号与登录」绑定 GitHub 账号后，可用该账号登录面板。",
-    type: "switch",
-  },
-  {
-    key: "github_oauth_client_id",
-    label: "GitHub OAuth App Client ID",
-    placeholder: "Ov23li...",
-    description: `在 GitHub → Settings → Developer settings → OAuth Apps 新建，Authorization callback URL 只填这一个：${githubCallbackUrl()}`,
-    type: "input",
-    dependsOn: "github_login_enabled",
-    dependsValue: "true",
-  },
-  {
-    key: "github_oauth_secret",
-    label: "GitHub OAuth App Client Secret",
-    placeholder: "请输入 Client Secret",
-    description: "与 Client ID 成对使用，只有管理员可见",
-    type: "input",
-    dependsOn: "github_login_enabled",
-    dependsValue: "true",
-  },
-  {
-    key: "admin_password_login_disabled",
-    label: "禁止管理员使用密码登录",
-    description:
-      "所有管理员须先绑定 GitHub。开启后管理员只能用 GitHub 或通行证密钥登录，成员仍可使用密码。恢复密码登录时，单容器执行 docker exec qingzhou /app/qingzhou enable-password-login，双容器执行 docker compose exec backend /app/paneld enable-password-login，单文件执行 ./qingzhou enable-password-login。",
-    type: "switch",
-    dependsOn: "github_login_enabled",
-    dependsValue: "true",
-  },
-  {
-    key: "github_proxy_enabled",
-    label: "开启 GitHub 加速",
-    description:
-      "默认直连 GitHub。开启后，服务器安装、升级和内核下载会经过指定的代理。",
-    type: "switch",
-  },
-  {
-    key: "github_proxy_url",
-    label: "加速地址",
-    placeholder: "https://gcode.hostcentral.cc",
-    description:
-      "选择「面板中转」可经面板缓存公开文件。留空会使用第三方加速站 gcode.hostcentral.cc。",
-    type: "input",
-    dependsOn: "github_proxy_enabled",
-    dependsValue: "true",
-  },
-  {
-    key: "fetch_allow_local",
-    label: "拉取订阅可访问内网地址",
-    description:
-      "订阅源、网址模板和图标库可从 127.0.0.1、10.x、192.168.x 等内网地址下载，例如同机或局域网里的 Sub-Store；默认关闭，避免面板被用来读取内网服务",
-    type: "switch",
-  },
-];
-
-const BACKUP_TYPE_OPTIONS = [
-  { value: "users", label: "管理员与成员账号" },
-  { value: "nodes", label: "服务器" },
-  { value: "inbounds", label: "节点、订阅与策略" },
-  { value: "configs", label: "系统设置" },
-  { value: "tunnels", label: "隧道" },
-  { value: "forwards", label: "转发规则" },
-  { value: "userTunnels", label: "用户隧道授权" },
-  { value: "speedLimits", label: "限速设置" },
-  { value: "tunnelGroups", label: "隧道组" },
-  { value: "userGroups", label: "用户组" },
-  { value: "permissions", label: "权限分配" },
-] as const;
-
-const BACKUP_TYPE_VALUES = BACKUP_TYPE_OPTIONS.map((option) => option.value);
-
-// 初始化时从缓存读取配置，避免闪烁
-const getInitialConfigs = (): Record<string, string> => {
-  if (typeof window === "undefined") return {};
-
-  const configKeys = [
-    "app_name",
-    "captcha_enabled",
-    "cloudflare_site_key",
-    "cloudflare_secret_key",
-    "github_login_enabled",
-    "github_oauth_client_id",
-    "forward_compact_mode",
-    "monitor_tunnel_quality_enabled",
-    TUNNEL_QUALITY_INTERVAL_CONFIG_KEY,
-    "monitor_retention_days",
-    "ip",
-    "panel_domain",
-    "app_logo",
-    "app_favicon",
-    "app_bg_image",
-    "app_bg_image_light",
-    "app_bg_image_dark",
-    "github_proxy_enabled",
-    "github_proxy_url",
-    "fetch_allow_local",
-    "hide_footer_brand",
-  ];
-  const initialConfigs: Record<string, string> = {};
-
-  try {
-    configKeys.forEach((key) => {
-      const cachedValue = localStorage.getItem("vite_config_" + key);
-
-      if (cachedValue) {
-        initialConfigs[key] = cachedValue;
-      }
-    });
-  } catch {}
-
-  return initialConfigs;
-};
-
-type SectionKey =
-  | "basic"
-  | "appearance"
-  | "security"
-  | "network"
-  | "latency"
-  | "notify"
-  | "statuspage"
-  | "backup"
-  | "system";
-
-// The groups in page order, for the desktop nav.
-const SECTIONS: Array<[SectionKey, string]> = [
-  ["basic", "基本"],
-  ["appearance", "外观"],
-  ["security", "安全与登录"],
-  ["network", "服务器与监控"],
-  ["latency", "延迟测试点"],
-  ["notify", "通知"],
-  ["statuspage", "状态页"],
-  ["backup", "备份与恢复"],
-  ["system", "系统与升级"],
-];
-
-// 每个分组包含的配置项，用于判断分组是否有未保存的修改
-const SECTION_CONFIG_KEYS: Partial<Record<SectionKey, string[]>> = {
-  latency: [LATENCY_TARGETS_KEY],
-  basic: [
-    "app_name",
-    "ip",
-    "panel_domain",
-    "app_logo",
-    "app_favicon",
-    "hide_footer_brand",
-  ],
-  appearance: [
-    "app_bg_image",
-    "app_bg_image_light",
-    "app_bg_image_dark",
-    "forward_compact_mode",
-  ],
-  security: [
-    "captcha_enabled",
-    "cloudflare_site_key",
-    "cloudflare_secret_key",
-    "github_login_enabled",
-    "github_oauth_client_id",
-    "github_oauth_secret",
-    "admin_password_login_disabled",
-    "fetch_allow_local",
-  ],
-  network: [
-    "monitor_tunnel_quality_enabled",
-    TUNNEL_QUALITY_INTERVAL_CONFIG_KEY,
-    "monitor_retention_days",
-    "github_proxy_enabled",
-    "github_proxy_url",
-  ],
-};
-
-const describeBackground = (value?: string) => {
-  if (!value) return "默认纯色背景";
-  if (value === "wallpaper") return "内置壁纸";
-  if (value === "theme") return "自适应纯色";
-  if (/^(https?:|data:|\/|blob:)/.test(value)) return "自定义图片";
-
-  return `纯色 ${value}`;
-};
-
-const DEFAULT_GITHUB_PROXY = "https://gcode.hostcentral.cc";
-
-/**
- * The panel's GitHub mirror as nodes reach it: 面板后端地址 (what nodes connect
- * to) plus /api/v1/open_api/gh. Without a scheme, port 443 or a page opened
- * over HTTPS on the same address means https.
- */
-function panelMirrorURL(ip: string): string {
-  const address = ip.trim();
-
-  if (address.includes("://")) {
-    const match = address.match(/^(https?|wss?):\/\/([^/?#\s]+)/i);
-
-    if (!match) return "";
-    const protocol = match[1].toLowerCase().replace(/^ws/, "http");
-
-    return `${protocol}://${match[2]}/api/v1/open_api/gh`;
-  }
-  const raw = address.replace(/\/+$/, "");
-
-  if (!raw) return "";
-  const port = raw.match(/:(\d+)$/)?.[1];
-  const pageHTTPS = window.location.protocol === "https:";
-  const https =
-    port === "443" ||
-    (port !== "80" && pageHTTPS && raw === window.location.host) ||
-    (!port && pageHTTPS);
-
-  return `${https ? "https" : "http"}://${raw}/api/v1/open_api/gh`;
-}
+const PAGE = "config";
 
 export default function ConfigPage() {
   const navigate = useNavigate();
@@ -448,16 +125,36 @@ export default function ConfigPage() {
     active: shown,
     select: (id: string | null) => selectSection(id as SectionKey | null),
   };
-  const initialConfigs = getInitialConfigs();
-  const [configs, setConfigs] =
-    useState<Record<string, string>>(initialConfigs);
-  const [loading, setLoading] = useState(
-    Object.keys(initialConfigs).length === 0,
-  );
+  // A revisit shows the last settings at once and reads them again behind.
+  const [originalConfigs, setOriginalConfigs] = useCachedState<
+    Record<string, string>
+  >(PAGE, "saved", {});
+  // The edits too: the page starts anew when a narrow window changes to the
+  // layout for phones.
+  const [configs, setConfigs] = useCachedState(PAGE, "edited", originalConfigs);
+  const [loading, setLoading] = useState(() => !pageCached(PAGE));
+  const [loadError, setLoadError] = useState("");
   const [saving, setSaving] = useState(false);
-  const [hasChanges, setHasChanges] = useState(false);
-  const [originalConfigs, setOriginalConfigs] =
-    useState<Record<string, string>>(initialConfigs);
+  // Typed into the two forms with a save button of their own. Kept here, so
+  // that opening another group in between does not empty them.
+  const [githubToken, setGithubToken] = useCachedState(PAGE, "token", "");
+  const [gistDraft, setGistDraft] = useCachedState<GistDraft>(PAGE, "gist", {});
+  // A setting that was never saved is the same as an empty one.
+  const isEdited = (key: string) =>
+    (configs[key] ?? "") !== (originalConfigs[key] ?? "");
+  const hasChanges = Object.keys({ ...originalConfigs, ...configs }).some(
+    isEdited,
+  );
+  const tokenTyped = githubToken.trim() !== "";
+  const gistEdited = Object.keys(gistDraft).length > 0;
+  const guard = useLeaveGuard(hasChanges || tokenTyped || gistEdited);
+
+  // Then nothing is unsaved, and the guard lets the user go.
+  const discardEdits = () => {
+    setConfigs(originalConfigs);
+    setGithubToken("");
+    setGistDraft({});
+  };
 
   const [exportTypes, setExportTypes] = useState<string[]>([]);
   const [importTypes, setImportTypes] = useState<string[]>([]);
@@ -529,37 +226,30 @@ export default function ConfigPage() {
     }
   }, [navigate]);
 
-  // 加载配置数据（优先从缓存）
-  const loadConfigs = async (currentConfigs?: Record<string, string>) => {
-    const configsToCompare = currentConfigs || configs;
-    const hasInitialData = Object.keys(configsToCompare).length > 0;
+  const loadConfigs = async () => {
+    const response = await getConfigs();
 
-    // 如果已有缓存数据，不显示loading，静默更新
-    if (!hasInitialData) {
-      setLoading(true);
+    setLoading(false);
+    if (response.code !== 0) {
+      if (!pageCached(PAGE)) setLoadError(response.msg || "加载配置出错");
+
+      return;
     }
+    setLoadError("");
+    markPageCached(PAGE);
+    // Probing runs unless it was switched off, which a new panel has not saved.
+    const loaded = { monitor_tunnel_quality_enabled: "true", ...response.data };
 
-    try {
-      const configData = await getCachedConfigs();
-
-      // 只有在数据有变化时才更新
-      const hasDataChanged =
-        JSON.stringify(configData) !== JSON.stringify(configsToCompare);
-
-      if (hasDataChanged) {
-        setConfigs(configData);
-        setOriginalConfigs({ ...configData });
-        setHasChanges(false);
-      } else {
-      }
-    } catch {
-      // 只有在没有缓存数据时才显示错误
-      if (!hasInitialData) {
-        toast.error("加载配置出错，请重试");
-      }
-    } finally {
-      setLoading(false);
-    }
+    // What is being edited stays; the rest follows the server.
+    setConfigs((current) => ({
+      ...loaded,
+      ...Object.fromEntries(
+        Object.entries(current).filter(
+          ([key, value]) => value !== (originalConfigs[key] ?? ""),
+        ),
+      ),
+    }));
+    setOriginalConfigs(loaded);
   };
 
   const loadStorageSummary = async () => {
@@ -605,7 +295,7 @@ export default function ConfigPage() {
 
   useEffect(() => {
     const timer = setTimeout(() => {
-      loadConfigs(initialConfigs);
+      void loadConfigs();
       loadStorageSummary();
       void loadSystemUpgradeInfo();
     }, 100);
@@ -691,31 +381,17 @@ export default function ConfigPage() {
   };
 
   const handleConfigChange = (key: string, value: string) => {
-    const newConfigs = { ...configs, [key]: value };
-
-    setConfigs(newConfigs);
+    setConfigs((current) => ({ ...current, [key]: value }));
 
     if (isBrandPreviewKey(key)) {
       setPreviewLoadFailed((prev) => ({ ...prev, [key]: false }));
     }
-
-    const hasChangesNow =
-      Object.keys(newConfigs).some(
-        (k) => newConfigs[k] !== originalConfigs[k],
-      ) ||
-      Object.keys(originalConfigs).some(
-        (k) => originalConfigs[k] !== newConfigs[k],
-      );
-
-    setHasChanges(hasChangesNow);
   };
 
   // 保存配置
   const handleSave = async () => {
     const intervalValue = configs[TUNNEL_QUALITY_INTERVAL_CONFIG_KEY];
-    const intervalChanged =
-      intervalValue !== originalConfigs[TUNNEL_QUALITY_INTERVAL_CONFIG_KEY];
-    const intervalError = intervalChanged
+    const intervalError = isEdited(TUNNEL_QUALITY_INTERVAL_CONFIG_KEY)
       ? validateTunnelQualityInterval(intervalValue || "")
       : null;
 
@@ -728,15 +404,9 @@ export default function ConfigPage() {
 
     setSaving(true);
     try {
-      const changedKeys = Object.keys(configs).filter(
-        (key) => configs[key] !== originalConfigs[key],
-      );
+      const changedKeys = Object.keys(configs).filter(isEdited);
 
-      if (changedKeys.length === 0) {
-        setHasChanges(false);
-
-        return;
-      }
+      if (changedKeys.length === 0) return;
 
       const changedPayload: Record<string, string> = {};
 
@@ -749,12 +419,7 @@ export default function ConfigPage() {
       if (response.code === 0) {
         toast.success("配置保存成功");
 
-        Object.entries(configs).forEach(([key, value]) => {
-          configCache.set(key, value);
-        });
-
         setOriginalConfigs({ ...configs });
-        setHasChanges(false);
 
         if (
           changedKeys.some((key) =>
@@ -954,7 +619,7 @@ export default function ConfigPage() {
     const isTheme = bgImage === "theme";
     const isWallpaper = bgImage === "wallpaper";
     const isSolidColor = bgImage && !isImage && !isTheme && !isWallpaper;
-    const isChanged = configs[key] !== originalConfigs[key];
+    const isChanged = isEdited(key);
 
     return (
       <div
@@ -1159,8 +824,7 @@ export default function ConfigPage() {
 
   // 渲染不同类型的配置项
   const renderConfigItem = (item: ConfigItem) => {
-    const isChanged =
-      hasChanges && configs[item.key] !== originalConfigs[item.key];
+    const isChanged = isEdited(item.key);
 
     switch (item.type) {
       case "bg_image":
@@ -1389,6 +1053,8 @@ export default function ConfigPage() {
       toast.success(<RestoreSummary result={response.data} />, {
         duration: 6000,
       });
+      // Restored accounts end every session, this one too.
+      if (response.data.usersImported > 0) logoutIn(3000);
       setImportTypes([]);
       setImportFileName("");
     } catch {
@@ -1425,9 +1091,7 @@ export default function ConfigPage() {
     return (
       <div className="space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <span className="text-sm font-medium text-default-700 dark:text-default-300">
-            {label}
-          </span>
+          <span className="text-sm font-medium text-default-700">{label}</span>
           <div className="flex items-center gap-2">
             <Button
               size="sm"
@@ -1477,14 +1141,31 @@ export default function ConfigPage() {
       </div>
     );
   }
+  if (loadError) {
+    return (
+      <EmptyHint
+        action={{
+          key: "reload",
+          label: "重新加载",
+          onPress: () => {
+            setLoading(true);
+            void loadConfigs();
+          },
+        }}
+        text={loadError}
+      />
+    );
+  }
 
   const sectionChanged = (key: SectionKey) =>
+    (key === "network" && tokenTyped) ||
+    (key === "backup" && gistEdited) ||
     (key === "notify" || key === "statuspage"
       ? Object.keys({ ...configs, ...originalConfigs }).filter((k) =>
           k.startsWith(key === "notify" ? "notify_" : "status_page_"),
         )
       : (SECTION_CONFIG_KEYS[key] ?? [])
-    ).some((k) => configs[k] !== originalConfigs[k]);
+    ).some(isEdited);
 
   const sectionProps = (key: SectionKey) => ({
     id: key,
@@ -1518,7 +1199,7 @@ export default function ConfigPage() {
     .join(" · ");
 
   return (
-    <AnimatedPage className="mx-auto max-w-4xl px-4 py-6 lg:px-10 lg:py-8">
+    <AnimatedPage className="max-w-4xl px-4 py-5 lg:px-7 lg:py-6">
       <PageHeader
         description="面板名称、登录安全、通知、备份与升级"
         title="系统设置"
@@ -1604,7 +1285,7 @@ export default function ConfigPage() {
             {renderItem("monitor_retention_days")}
             {renderItem("github_proxy_enabled")}
             {renderItem("github_proxy_url")}
-            <GithubToken />
+            <GithubToken token={githubToken} onChange={setGithubToken} />
           </ConfigSection>
 
           <ConfigSection
@@ -1639,218 +1320,38 @@ export default function ConfigPage() {
             />
           </ConfigSection>
 
-          <ConfigSection
-            {...sectionProps("backup")}
-            summary={
-              importing
-                ? "正在导入..."
-                : exporting
-                  ? "正在导出..."
-                  : "导出或导入 JSON 备份"
+          <BackupSection
+            backupFileInputRef={backupFileInputRef}
+            exporting={exporting}
+            gistDraft={gistDraft}
+            handleFileChange={handleFileChange}
+            importFileName={importFileName}
+            importing={importing}
+            sectionProps={sectionProps}
+            setExportSelectorOpen={setExportSelectorOpen}
+            setGistDraft={setGistDraft}
+            setImportSelectorOpen={setImportSelectorOpen}
+          />
+
+          <SystemSection
+            canTriggerSystemUpgrade={canTriggerSystemUpgrade}
+            handleCheckSystemUpgrade={handleCheckSystemUpgrade}
+            handleOpenSystemUpgradeModal={handleOpenSystemUpgradeModal}
+            sectionProps={sectionProps}
+            setSystemUpgradeSelectedVersion={setSystemUpgradeSelectedVersion}
+            standalone={standalone}
+            storageSummary={storageSummary}
+            systemSummary={systemSummary}
+            systemUpgradeChecking={systemUpgradeChecking}
+            systemUpgradeExecuting={systemUpgradeExecuting}
+            systemUpgradeInfo={systemUpgradeInfo}
+            systemUpgradeLoading={systemUpgradeLoading}
+            systemUpgradeReleases={systemUpgradeReleases}
+            systemUpgradeReleasesMatchChannel={
+              systemUpgradeReleasesMatchChannel
             }
-            title="备份与恢复"
-          >
-            <Field
-              inline
-              help="全选可导出完整配置，包括订阅用量和转发计量记录。"
-              label="导出数据"
-            >
-              <Button
-                isLoading={exporting}
-                size="sm"
-                variant="flat"
-                onPress={() => setExportSelectorOpen(true)}
-              >
-                {exporting ? "导出中..." : "选择并导出"}
-              </Button>
-            </Field>
-
-            <input
-              ref={backupFileInputRef}
-              accept=".json"
-              className="hidden"
-              type="file"
-              onChange={handleFileChange}
-            />
-            <Field
-              inline
-              help={
-                importFileName
-                  ? `已选择：${importFileName}`
-                  : "将文件中选定的数据合并到当前面板。"
-              }
-              label="导入数据"
-            >
-              <Button
-                isLoading={importing}
-                size="sm"
-                variant="flat"
-                onPress={() => setImportSelectorOpen(true)}
-              >
-                {importing ? "导入中..." : "选择并导入"}
-              </Button>
-            </Field>
-
-            <GistBackup />
-          </ConfigSection>
-
-          <ConfigSection
-            {...sectionProps("system")}
-            summary={systemSummary}
-            title="系统与升级"
-          >
-            <Field
-              inline
-              help="后端数据库占用空间，仅供参考"
-              label="数据库占用"
-            >
-              <span className="text-sm font-medium">{storageSummary}</span>
-            </Field>
-
-            <SubHeading>{standalone ? "版本与更新" : "面板自升级"}</SubHeading>
-            {systemUpgradeLoading ? (
-              <div className="flex items-center gap-2 text-sm text-default-500">
-                <Spinner size="sm" />
-                正在加载升级状态...
-              </div>
-            ) : (
-              <>
-                <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1.5 text-sm">
-                  <dt className="text-default-500">当前版本</dt>
-                  <dd>
-                    {systemUpgradeInfo?.currentVersion
-                      ? formatVersion(systemUpgradeInfo.currentVersion)
-                      : "未获取到版本信息"}
-                  </dd>
-                  <dt className="text-default-500">最新正式版</dt>
-                  <dd>
-                    {systemUpgradeInfo?.latestVersion || "未获取到可用版本"}
-                    {!systemUpgradeInfo?.latestVersion &&
-                      systemUpgradeInfo?.reason && (
-                        <p className="break-all text-xs text-default-500">
-                          {systemUpgradeInfo.reason}
-                        </p>
-                      )}
-                  </dd>
-                  {!standalone && (
-                    <>
-                      <dt className="text-default-500">升级能力</dt>
-                      <dd>
-                        {systemUpgradeInfo?.capability.capable
-                          ? "可升级"
-                          : "当前不可升级"}
-                      </dd>
-                      <dt className="text-default-500">部署目录</dt>
-                      <dd className="break-all">
-                        {systemUpgradeInfo?.capability.deployDir ||
-                          "未获取到部署目录"}
-                      </dd>
-                      <dt className="text-default-500">后端容器</dt>
-                      <dd className="break-all">
-                        {systemUpgradeInfo?.capability.backendContainer ||
-                          "未获取到容器信息"}
-                      </dd>
-                    </>
-                  )}
-                </dl>
-
-                {standalone && (
-                  <p className="text-sm text-default-500">
-                    {systemUpgradeInfo.capability.reasons[0]}
-                  </p>
-                )}
-                {!standalone && !systemUpgradeInfo?.capability.capable && (
-                  <div className="rounded-lg border border-warning-200 bg-warning-50 px-3 py-2 text-warning-800 dark:border-warning-900/40 dark:bg-warning-950/30 dark:text-warning-200">
-                    <p className="text-xs font-medium">当前无法升级</p>
-                    <ul className="mt-1 list-disc space-y-1 pl-4 text-xs">
-                      {(systemUpgradeInfo?.capability.reasons?.length
-                        ? systemUpgradeInfo.capability.reasons
-                        : ["暂未获取到不可升级原因"]
-                      ).map((reason) => (
-                        <li key={reason}>{reason}</li>
-                      ))}
-                    </ul>
-                  </div>
-                )}
-
-                {!standalone && (
-                  <Field help="留空则升级到当前通道的最新版本" label="目标版本">
-                    <Select
-                      aria-label="目标版本"
-                      isDisabled={
-                        !systemUpgradeReleasesMatchChannel ||
-                        systemUpgradeReleases.length === 0 ||
-                        systemUpgradeExecuting
-                      }
-                      placeholder={
-                        systemUpgradeReleasesMatchChannel &&
-                        systemUpgradeReleases.length > 0
-                          ? "留空时自动选择最新版本"
-                          : "请先检查当前通道更新"
-                      }
-                      selectedKeys={
-                        systemUpgradeSelectedVersion
-                          ? [systemUpgradeSelectedVersion]
-                          : []
-                      }
-                      size="sm"
-                      variant="bordered"
-                      onSelectionChange={(keys) => {
-                        const selected = Array.from(keys)[0] as
-                          | string
-                          | undefined;
-
-                        setSystemUpgradeSelectedVersion(selected || "");
-                      }}
-                    >
-                      {(systemUpgradeReleasesMatchChannel
-                        ? systemUpgradeReleases
-                        : []
-                      ).map((release) => (
-                        <SelectItem
-                          key={release.version}
-                          description={release.publishedAt || "暂无发布时间"}
-                        >
-                          {release.name || release.version}
-                        </SelectItem>
-                      ))}
-                    </Select>
-                  </Field>
-                )}
-              </>
-            )}
-
-            <div className="flex justify-end gap-2 border-t border-divider pt-3">
-              <Button
-                isLoading={systemUpgradeChecking}
-                size="sm"
-                variant="flat"
-                onPress={handleCheckSystemUpgrade}
-              >
-                检查更新
-              </Button>
-              {standalone ? (
-                <a
-                  className="px-2 py-1.5 text-sm font-medium text-primary"
-                  href={`${siteConfig.github_repo}/releases/latest`}
-                  rel="noreferrer"
-                  target="_blank"
-                >
-                  下载正式版
-                </a>
-              ) : (
-                <Button
-                  color="primary"
-                  isDisabled={!canTriggerSystemUpgrade}
-                  isLoading={systemUpgradeExecuting}
-                  size="sm"
-                  onPress={handleOpenSystemUpgradeModal}
-                >
-                  立即升级
-                </Button>
-              )}
-            </div>
-          </ConfigSection>
+            systemUpgradeSelectedVersion={systemUpgradeSelectedVersion}
+          />
         </div>
       </ConfigLayoutContext.Provider>
 
@@ -1947,60 +1448,45 @@ export default function ConfigPage() {
         </ModalContent>
       </Modal>
 
+      <UpgradeModal
+        handleConfirmSystemUpgrade={handleConfirmSystemUpgrade}
+        setSystemUpgradeModalOpen={setSystemUpgradeModalOpen}
+        systemUpgradeExecuting={systemUpgradeExecuting}
+        systemUpgradeModalOpen={systemUpgradeModalOpen}
+      />
+
       <Modal
         classNames={{
           base: "!w-[calc(100%-32px)] !mx-auto sm:!w-full overflow-hidden",
         }}
-        isOpen={systemUpgradeModalOpen}
-        onOpenChange={(open) => {
-          if (!systemUpgradeExecuting) {
-            setSystemUpgradeModalOpen(open);
-          }
-        }}
+        isOpen={guard.asking}
+        onOpenChange={(open) => !open && guard.stay()}
       >
         <ModalContent>
-          {(onClose) => (
-            <>
-              <ModalHeader>确认面板升级</ModalHeader>
-              <ModalBody>
-                <div className="space-y-3 text-sm text-default-700 dark:text-default-300">
-                  <p>
-                    升级过程需要访问 Docker
-                    Socket，并会在短时间内中断当前面板服务。
-                  </p>
-                  <p>
-                    请确认已经允许面板管理容器与宿主机 Docker
-                    交互，并且可以接受升级期间的临时不可用。
-                  </p>
-                  <div className="space-y-2 rounded-lg border border-warning-200 bg-warning-50 px-4 py-3 text-warning-800 dark:border-warning-900/40 dark:bg-warning-950/30 dark:text-warning-200">
-                    <p className="text-xs font-medium">升级前请确认</p>
-                    <ul className="list-disc space-y-1 pl-4 text-xs">
-                      <li>Docker Socket 可用且挂载权限正常。</li>
-                      <li>当前面板允许短暂停止和重启。</li>
-                      <li>已选择正确的更新通道与目标版本。</li>
-                    </ul>
-                  </div>
-                </div>
-              </ModalBody>
-              <ModalFooter>
-                <Button
-                  isDisabled={systemUpgradeExecuting}
-                  variant="light"
-                  onPress={onClose}
-                >
-                  取消
-                </Button>
-                <Button
-                  color="primary"
-                  isDisabled={systemUpgradeExecuting}
-                  isLoading={systemUpgradeExecuting}
-                  onPress={handleConfirmSystemUpgrade}
-                >
-                  升级
-                </Button>
-              </ModalFooter>
-            </>
-          )}
+          <ModalHeader>有修改尚未保存</ModalHeader>
+          <ModalBody>
+            <p className="text-sm text-default-700">
+              离开后，没有保存的修改会丢失。
+            </p>
+          </ModalBody>
+          <ModalFooter>
+            <Button variant="light" onPress={guard.stay}>
+              继续编辑
+            </Button>
+            <Button
+              color="danger"
+              isDisabled={saving}
+              variant="flat"
+              onPress={discardEdits}
+            >
+              放弃修改
+            </Button>
+            {hasChanges && (
+              <Button color="primary" isLoading={saving} onPress={handleSave}>
+                {saving ? "保存中..." : "保存"}
+              </Button>
+            )}
+          </ModalFooter>
         </ModalContent>
       </Modal>
     </AnimatedPage>

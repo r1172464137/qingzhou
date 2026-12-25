@@ -49,7 +49,7 @@ exec sleep 300
 EOF
 
 # Keep the installer bootstrap, service detection and all lifecycle operations.
-# Substitute only the network download and optional tcpkill dependency.
+# Substitute only the network download.
 sed '/^# 执行主函数$/,$d' "$INSTALL_SCRIPT" > "$TEST_DIR/install.sh"
 cat >> "$TEST_DIR/install.sh" <<'EOF'
 resolve_agent_installation() { INSTALL_DIR="$TEST_DIR/qingzhou-agent"; }
@@ -57,7 +57,6 @@ ensure_download_url_initialized() {
   ensure_alpine_runtime_dependencies || return 1
   DOWNLOAD_URL="file://$TEST_DIR/agent"
 }
-check_and_install_tcpkill() { :; }
 main
 EOF
 chmod +x "$TEST_DIR/install.sh"

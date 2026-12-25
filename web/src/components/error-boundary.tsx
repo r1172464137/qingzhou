@@ -19,9 +19,7 @@ function isChunkLoadError(error: unknown): boolean {
  */
 export function reloadOnce(): boolean {
   try {
-    const last = Number(
-      sessionStorage.getItem("qingzhou_chunk_reload") || 0,
-    );
+    const last = Number(sessionStorage.getItem("qingzhou_chunk_reload") || 0);
 
     if (Date.now() - last < 60000) return false;
     sessionStorage.setItem("qingzhou_chunk_reload", String(Date.now()));

@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -24,10 +25,11 @@ import (
 // not GitHub (mainland China) install, upgrade and fetch kernels through the
 // panel. Old agents need nothing new: they already prefix URLs with the proxy.
 //
-// Only the repositories the panel installs from are served. Release files
-// under a tag never change and are kept on disk; "latest" files, raw files
-// and API answers are refreshed after a while, and a stale copy is served
-// when GitHub can't be reached.
+// Only the repositories the panel installs from are served, and only while the
+// mirror is chosen as 加速地址: anybody can call it. Release files under a tag
+// never change and are kept on disk; "latest" files, raw files and API answers
+// are refreshed after a while, and a stale copy is served when GitHub can't be
+// reached.
 
 const (
 	ghMirrorPath     = "/api/v1/open_api/gh/"
@@ -83,6 +85,10 @@ var (
 
 	ghMirrorTagMu sync.Mutex
 	ghMirrorTags  = map[string]ghMirrorTag{}
+
+	// Only a few downloads run at once: unfinished ones do not count for
+	// ghMirrorMaxCache.
+	ghMirrorDownloads = make(chan struct{}, 4)
 )
 
 type ghMirrorFlight struct {
@@ -175,6 +181,10 @@ func parseGHMirrorPath(rest, rawQuery string) (*ghMirrorUpstream, error) {
 }
 
 func (h *Handler) githubMirror(w http.ResponseWriter, r *http.Request) {
+	if enabled, proxyURL := h.getGithubProxyConfig(); !enabled || !isPanelGithubMirror(proxyURL) {
+		http.NotFound(w, r)
+		return
+	}
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
@@ -210,7 +220,7 @@ func (h *Handler) githubMirror(w http.ResponseWriter, r *http.Request) {
 		up.url = ghMirrorBases.github + "/" + up.repo + "/releases/download/" + tag + "/" + up.file
 	}
 
-	path, err := ghMirrorFetch(up)
+	path, err := ghMirrorFetch(r.Context(), up)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadGateway)
 		return
@@ -289,7 +299,7 @@ func ghMirrorCacheDir() string {
 
 // ghMirrorFetch returns the cached file for up, downloading it when missing
 // or stale. Concurrent requests for the same file share one download.
-func ghMirrorFetch(up *ghMirrorUpstream) (string, error) {
+func ghMirrorFetch(ctx context.Context, up *ghMirrorUpstream) (string, error) {
 	sum := sha256.Sum256([]byte(up.url))
 	// Older cache entries may contain files fetched with administrator credentials.
 	path := filepath.Join(ghMirrorCacheDir(), "public-"+hex.EncodeToString(sum[:]))
@@ -310,7 +320,13 @@ func ghMirrorFetch(up *ghMirrorUpstream) (string, error) {
 	ghMirrorFlights[path] = f
 	ghMirrorFlightMu.Unlock()
 
-	f.err = ghMirrorDownload(up.url, path)
+	select {
+	case ghMirrorDownloads <- struct{}{}:
+		f.err = ghMirrorDownload(up.url, path)
+		<-ghMirrorDownloads
+	case <-ctx.Done(): // The client gave up while others were served.
+		f.err = ctx.Err()
+	}
 	if f.err != nil {
 		if _, err := os.Stat(path); err == nil {
 			// GitHub unreachable: serve the stale copy, and count it as

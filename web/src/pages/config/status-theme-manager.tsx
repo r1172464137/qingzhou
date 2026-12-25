@@ -76,7 +76,7 @@ export function StatusThemeManager() {
   const load = useCallback(async () => {
     const res = await listStatusThemes();
 
-    if (res.code === 0 && res.data) setThemes(res.data.themes);
+    if (res.code === 0 && res.data) setThemes(res.data.themes ?? []);
     else toast.error(res.msg || "读取主题失败");
   }, []);
 

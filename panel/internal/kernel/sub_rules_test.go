@@ -232,6 +232,39 @@ func TestSubscriptionRulesSingbox(t *testing.T) {
 	}
 }
 
+// sing-box 1.16 drops download_detour, 1.14 brought http_client in its place;
+// older clients refuse a field they do not know.
+func TestSingboxRuleSetDownload(t *testing.T) {
+	recipe := TemplateBuilder{Version: 1, Preset: "custom", Final: builderMain,
+		Rules: []TemplateBuilderRule{{Type: "category", Value: "cn", Target: "DIRECT"}}}
+	built, err := BuildSubscriptionTemplate(TemplateSingbox, recipe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, opts := range map[string]SubOptions{
+		"rules": {Rules: true}, "rule editor": {Templates: map[string]string{TemplateSingbox: built}},
+	} {
+		for _, v114 := range []bool{false, true} {
+			opts.Singbox114 = v114
+			body, _, err := Subscription(FormatSingbox, namedEndpoints("香港 01"), opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(body, `"http_client"`) != v114 || strings.Contains(body, `"download_detour"`) == v114 {
+				t.Errorf("%s, 1.14 %v:\n%s", name, v114, body)
+			}
+		}
+	}
+
+	// A template's own direct download stays: as http_client, sing-box refuses
+	// a detour to a plain direct outbound.
+	own := `{"outbounds":[{"type":"direct","tag":"direct"}],"route":{"rule_set":[{"type":"remote","tag":"x","download_detour":"direct"}]}}`
+	body, _, err := Subscription(FormatSingbox, namedEndpoints("香港 01"), SubOptions{Singbox114: true, Templates: map[string]string{TemplateSingbox: own}})
+	if err != nil || !strings.Contains(body, `"download_detour": "direct"`) {
+		t.Fatalf("%v\n%s", err, body)
+	}
+}
+
 func TestSubscriptionRulesSurge(t *testing.T) {
 	eps := namedEndpoints("香港 01", "美国 01")
 	body, _, _ := Subscription(FormatSurge, eps, SubOptions{Rules: true, RuleGroups: allRuleGroupKeys()})
@@ -264,6 +297,13 @@ func TestSubscriptionRulesSurge(t *testing.T) {
 		}
 		if parts[0] == "RULE-SET" && !strings.HasPrefix(parts[1], "https://raw.githubusercontent.com/blackmatrix7/ios_rule_script/master/rule/Surge/") {
 			t.Errorf("rule set url %q", parts[1])
+		}
+	}
+	for name, members := range groupsOf(t, FormatSurge, body) {
+		for _, m := range members {
+			if !groups[m] && !strings.HasSuffix(m, " 01") {
+				t.Errorf("group %s names unknown %q", name, m)
+			}
 		}
 	}
 	if !strings.Contains(body, "AI 服务 = select, 🇺🇸 美国, 节点选择") || !strings.Contains(body, "FINAL,漏网之鱼,dns-failed") {

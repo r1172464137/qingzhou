@@ -165,13 +165,20 @@ ${groupSnippet("clash", "♻️ 自动选择", "")}${groupSnippet("clash", "🇭
 `,
   singbox: `{
   "dns": { "servers": [{ "tag": "local", "type": "local" }] },
-  "inbounds": [{ "type": "mixed", "tag": "mixed-in", "listen": "127.0.0.1", "listen_port": 2080 }],
+  "inbounds": [
+    { "type": "tun", "tag": "tun-in", "address": ["172.19.0.1/30", "fdfe:dcba:9876::1/126"], "auto_route": true, "strict_route": true },
+    { "type": "mixed", "tag": "mixed-in", "listen": "127.0.0.1", "listen_port": 2080 }
+  ],
   "outbounds": [
     { "type": "selector", "tag": "🚀 节点选择", "outbounds": ["♻️ 自动选择", "🇭🇰 香港", "{all}"] },
 ${groupSnippet("singbox", "♻️ 自动选择", "")}${groupSnippet("singbox", "🇭🇰 香港", "港|HK|Hong Kong")}    { "type": "direct", "tag": "direct" }
   ],
   "route": {
-    "rules": [{ "action": "sniff" }, { "ip_is_private": true, "outbound": "direct" }],
+    "rules": [
+      { "action": "sniff" },
+      { "protocol": "dns", "action": "hijack-dns" },
+      { "ip_is_private": true, "outbound": "direct" }
+    ],
     "final": "🚀 节点选择",
     "auto_detect_interface": true,
     "default_domain_resolver": "local"
@@ -840,6 +847,7 @@ export function TemplatesModal({
       classNames={{
         base: "!w-[calc(100%-32px)] !mx-auto sm:!w-full overflow-hidden",
       }}
+      isDismissable={!editing}
       isOpen={isOpen}
       placement="center"
       scrollBehavior="inside"

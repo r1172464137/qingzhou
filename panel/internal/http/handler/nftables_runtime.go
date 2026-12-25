@@ -5,9 +5,12 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log"
 	"net"
 	"net/http"
+	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"go-backend/internal/http/response"
@@ -15,6 +18,7 @@ import (
 	"go-backend/internal/store/model"
 	"go-backend/internal/store/repo"
 
+	"github.com/google/uuid"
 	"gorm.io/gorm"
 )
 
@@ -24,6 +28,25 @@ type nftablesRuntimeManager interface {
 	Reconcile(ctx context.Context, cfg runtimenft.SSHConfig, plan runtimenft.NodePlan) (runtimenft.ApplyResult, error)
 	Clear(ctx context.Context, cfg runtimenft.SSHConfig) error
 	CollectCounters(ctx context.Context, cfg runtimenft.SSHConfig) ([]runtimenft.CounterSample, error)
+	Connect(ctx context.Context, cfg runtimenft.SSHConfig, host string, port int) (float64, error)
+}
+
+// nftablesNodeState is what this process knows about a server in nftables mode.
+type nftablesNodeState struct {
+	sync.Mutex // whatever is done to the server is done one after the other
+	// synced: the server has all its rules. Until then, and after something
+	// went wrong, the next check gives them to it.
+	synced     bool
+	generation string // of these rules, "" when there are none
+	lost       error  // why the last rule could not be taken off
+	lostAt     time.Time
+}
+
+func (h *Handler) lockNftablesNode(nodeID int64) *nftablesNodeState {
+	v, _ := h.nftablesNodeState.LoadOrStore(nodeID, &nftablesNodeState{})
+	state := v.(*nftablesNodeState)
+	state.Lock()
+	return state
 }
 
 func isNftablesForwardMode(mode string) bool {
@@ -110,27 +133,18 @@ func sshConfigFromModel(cfg *model.NodeSSHConfig) (runtimenft.SSHConfig, error) 
 }
 
 func (h *Handler) validateNftablesTunnelState(entryNodeIDs []int64) error {
-	return h.validateNftablesTunnelStateTx(nil, entryNodeIDs)
-}
-
-func (h *Handler) validateNftablesTunnelStateTx(tx *gorm.DB, entryNodeIDs []int64) error {
 	if h == nil || h.repo == nil {
 		return errors.New("handler not initialized")
 	}
 	for _, nodeID := range entryNodeIDs {
-		isNft, err := h.nodeUsesNftablesTx(tx, nodeID)
+		isNft, err := h.nodeUsesNftables(nodeID)
 		if err != nil {
 			return err
 		}
 		if !isNft {
 			continue
 		}
-		var cfg *model.NodeSSHConfig
-		if tx != nil {
-			cfg, err = h.repo.GetNodeSSHConfigTx(tx, nodeID)
-		} else {
-			cfg, err = h.repo.GetNodeSSHConfig(nodeID)
-		}
+		cfg, err := h.repo.GetNodeSSHConfig(nodeID)
 		if err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
 				return errors.New("nftables 服务器缺少 SSH 配置")
@@ -151,35 +165,41 @@ func (h *Handler) validateNftablesTunnelStateTx(tx *gorm.DB, entryNodeIDs []int6
 	return nil
 }
 
-func (h *Handler) buildNftablesNodePlan(nodeID int64) (runtimenft.NodePlan, *model.NodeSSHConfig, error) {
-	cfg, err := h.repo.GetNodeSSHConfig(nodeID)
-	if err != nil {
-		return runtimenft.NodePlan{}, nil, err
-	}
+// nftablesChange is the rule because of which a server gets its rules again.
+type nftablesChange struct {
+	saved   int64
+	deleted int64 // still in the database, until the server is without it
+}
+
+// buildNftablesNodePlan lists the rules that enter on a server.
+func (h *Handler) buildNftablesNodePlan(nodeID int64, change nftablesChange) (runtimenft.NodePlan, error) {
 	forwards, err := h.repo.ListNftablesForwardsByNode(nodeID)
 	if err != nil {
-		return runtimenft.NodePlan{}, nil, err
+		return runtimenft.NodePlan{}, err
 	}
-	plan := runtimenft.NodePlan{NodeID: nodeID, Rules: make([]runtimenft.Rule, 0, len(forwards))}
+	plan := runtimenft.NodePlan{NodeID: nodeID, Rules: make([]runtimenft.Rule, 0, len(forwards)), Saved: change.saved}
 	for i := range forwards {
 		forward := &forwards[i]
+		if forward.ID == change.deleted {
+			continue
+		}
 		tunnel, err := h.getTunnelRecord(forward.TunnelID)
 		if err != nil || tunnel == nil || tunnel.Status != 1 {
 			continue
 		}
 		entryNodeIDs, err := h.tunnelEntryNodeIDs(forward.TunnelID)
 		if err != nil {
-			return runtimenft.NodePlan{}, nil, err
+			return runtimenft.NodePlan{}, err
 		}
 		if len(entryNodeIDs) != 1 || entryNodeIDs[0] != nodeID {
 			continue
 		}
-		if err := h.validateNftablesForwardRequest(tunnel, forward.RemoteAddr, entryNodeIDs); err != nil {
-			return runtimenft.NodePlan{}, nil, err
+		if h.validateNftablesForwardRequest(tunnel, forward.RemoteAddr, entryNodeIDs) != nil {
+			continue // From before the server was in this mode. The others go on.
 		}
 		ports, err := h.listForwardPorts(forward.ID)
 		if err != nil {
-			return runtimenft.NodePlan{}, nil, err
+			return runtimenft.NodePlan{}, err
 		}
 		for _, fp := range ports {
 			if fp.NodeID != nodeID {
@@ -187,7 +207,7 @@ func (h *Handler) buildNftablesNodePlan(nodeID int64) (runtimenft.NodePlan, *mod
 			}
 			target, err := runtimenft.ParseSingleTarget(forward.RemoteAddr)
 			if err != nil {
-				return runtimenft.NodePlan{}, nil, err
+				return runtimenft.NodePlan{}, err
 			}
 			plan.Rules = append(plan.Rules, runtimenft.Rule{
 				ForwardID:  forward.ID,
@@ -200,65 +220,159 @@ func (h *Handler) buildNftablesNodePlan(nodeID int64) (runtimenft.NodePlan, *mod
 			})
 		}
 	}
-	return plan, cfg, nil
+	return plan, nil
 }
 
 func (h *Handler) syncNftablesNode(nodeID int64) error {
-	h.nftablesControlMu.Lock()
-	defer h.nftablesControlMu.Unlock()
-	return h.syncNftablesNodeLocked(nodeID)
+	state := h.lockNftablesNode(nodeID)
+	defer state.Unlock()
+	return h.syncNftablesNodeLocked(state, nodeID, nftablesChange{})
 }
 
-func (h *Handler) syncNftablesNodeLocked(nodeID int64) error {
-	if h == nil || h.repo == nil {
-		return errors.New("handler not initialized")
-	}
-	plan, cfgModel, err := h.buildNftablesNodePlan(nodeID)
+func (h *Handler) syncNftablesNodeLocked(state *nftablesNodeState, nodeID int64, change nftablesChange) error {
+	state.synced = false
+	sshCfg, err := h.loadNftablesSSHConfig(nodeID)
 	if err != nil {
 		return err
 	}
-	sshCfg, err := sshConfigFromModel(cfgModel)
+	plan, err := h.buildNftablesNodePlan(nodeID, change)
 	if err != nil {
 		return err
 	}
-	// Restore blocks before NAT rules, including after a node restart.
+	forwardIDs := make([]int64, 0, len(plan.Rules))
 	for _, rule := range plan.Rules {
-		if rule.Paused {
-			if err := h.nftablesManager.SetBlocked(context.Background(), sshCfg, rule.InPort, true); err != nil {
-				return err
-			}
-		}
+		forwardIDs = append(forwardIDs, rule.ForwardID)
+	}
+	if len(plan.Rules) > 0 {
+		plan.Generation = uuid.NewString()
+	}
+	// The counters begin again with the new table.
+	now := time.Now()
+	if _, err := h.collectNftablesNodeTraffic(nodeID, sshCfg, now); err != nil {
+		return err
+	}
+	if err := h.repo.StartForwardCounters(nodeID, forwardIDs, "nft:", now.UnixMilli()); err != nil {
+		return err
 	}
 	result, err := h.nftablesManager.Reconcile(context.Background(), sshCfg, plan)
-	now := time.Now().UnixMilli()
 	if err != nil {
-		bindings, _ := h.repo.ListNftRuleBindingsByNode(nodeID)
-		for _, binding := range bindings {
-			_ = h.repo.MarkNftRuleBindingError(binding.ForwardID, nodeID, err.Error(), now)
-		}
+		return err // The server goes on with the rules it had.
+	}
+	for _, rule := range plan.Rules {
+		hash := result.Hashes[rule.ForwardID]
+		_ = h.repo.UpsertNftRuleBinding(modelToRuleBindingInput(nodeID, rule, hash), now.UnixMilli())
+	}
+	_ = h.repo.KeepNftRuleBindings(nodeID, forwardIDs)
+	state.synced, state.generation = true, plan.Generation
+	return nil
+}
+
+// syncNftablesForward gives a server its rules after one of them was saved, if
+// it can carry that one.
+func (h *Handler) syncNftablesForward(tunnel *tunnelRecord, forward *forwardRecord, entryNodeIDs []int64) error {
+	if err := h.validateNftablesForwardRequest(tunnel, forward.RemoteAddr, entryNodeIDs); err != nil {
 		return err
 	}
-	for _, rule := range plan.Rules {
-		if !rule.Paused {
-			if err := h.nftablesManager.SetBlocked(context.Background(), sshCfg, rule.InPort, false); err != nil {
-				return err
-			}
-		}
+	receive, send := normalizeForwardProxyProtocol(forward.ProxyProtocol, forward.ProxyProtocolReceive, forward.ProxyProtocolSend)
+	if receive > 0 || send > 0 {
+		return errors.New("入口是 nftables 服务器，不能发送或接收 Proxy Protocol")
 	}
-	activeForwardIDs := make(map[int64]struct{}, len(plan.Rules))
-	for _, rule := range plan.Rules {
-		activeForwardIDs[rule.ForwardID] = struct{}{}
-		hash := result.Hashes[rule.ForwardID]
-		_ = h.repo.UpsertNftRuleBinding(modelToRuleBindingInput(nodeID, rule, hash), now)
+	state := h.lockNftablesNode(entryNodeIDs[0])
+	defer state.Unlock()
+	return h.syncNftablesNodeLocked(state, entryNodeIDs[0], nftablesChange{saved: forward.ID})
+}
+
+// leaveNftablesNode takes a rule that has moved away off a server in nftables
+// mode, by giving it the rules that still enter there. False: the server is in
+// another mode.
+func (h *Handler) leaveNftablesNode(forwardID, nodeID int64) (bool, error) {
+	nft, err := h.nodeUsesNftables(nodeID)
+	if err != nil || !nft {
+		return false, err
 	}
-	bindings, _ := h.repo.ListNftRuleBindingsByNode(nodeID)
+	state := h.lockNftablesNode(nodeID)
+	defer state.Unlock()
+	bindings, err := h.repo.ListNftRuleBindingsByNode(nodeID)
+	if err != nil {
+		return true, err
+	}
+	there := slices.ContainsFunc(bindings, func(b model.NftRuleBinding) bool { return b.ForwardID == forwardID })
+	if state.synced && !there {
+		return true, nil // It left together with another one.
+	}
+	// Each of many rules would wait for a server that does not answer. The
+	// check every 30 seconds takes them all off once it does.
+	if !state.synced && state.lost != nil && time.Since(state.lostAt) < 30*time.Second {
+		return true, state.lost
+	}
+	state.lost = h.syncNftablesNodeLocked(state, nodeID, nftablesChange{})
+	state.lostAt = time.Now()
+	return true, state.lost
+}
+
+// testNftablesNode tries whether the panel can manage a server, and shows the
+// result in the list.
+func (h *Handler) testNftablesNode(nodeID int64) error {
+	sshCfg, err := h.loadNftablesSSHConfig(nodeID)
+	if err == nil {
+		err = h.nftablesManager.Test(context.Background(), sshCfg)
+	}
+	h.recordNftablesState(nodeID, err)
+	return err
+}
+
+func (h *Handler) recordNftablesState(nodeID int64, problem error) {
+	reason := ""
+	if problem != nil {
+		reason = truncateRunes(problem.Error(), 500)
+	}
+	changed, err := h.repo.SetNftablesNodeState(nodeID, reason)
+	if err != nil {
+		log.Printf("nftables server state not saved node_id=%d err=%v", nodeID, err)
+	} else if changed && problem != nil {
+		log.Printf("nftables server cannot be managed node_id=%d err=%v", nodeID, problem)
+	}
+}
+
+// nftablesRuleProblem tells why a server in nftables mode does not have a rule,
+// "" when it has it or is in another mode.
+func (h *Handler) nftablesRuleProblem(tunnel *tunnelRecord, forward *forwardRecord, nodeID int64) (string, error) {
+	nft, entryNodeIDs, err := h.tunnelUsesNftables(forward.TunnelID)
+	if err != nil || !nft {
+		return "", err
+	}
+	if err := h.validateNftablesForwardRequest(tunnel, forward.RemoteAddr, entryNodeIDs); err != nil {
+		return "规则没有下发：" + err.Error(), nil
+	}
+	bindings, err := h.repo.ListNftRuleBindingsByNode(nodeID)
+	if err != nil {
+		return "", err
+	}
 	for _, binding := range bindings {
-		if _, ok := activeForwardIDs[binding.ForwardID]; ok {
+		if binding.ForwardID != forward.ID {
 			continue
 		}
-		_ = h.repo.DeleteNftRuleBindingsByForward(binding.ForwardID)
+		if binding.Status == runtimenft.StatusApplied {
+			return "", nil
+		}
+		return "规则没有下发：" + binding.LastError, nil
 	}
-	return nil
+	return "规则还没有下发到服务器", nil
+}
+
+// pingViaNftablesNode tests a target from a server without an agent, over SSH.
+func (h *Handler) pingViaNftablesNode(nodeID int64, host string, port int, options diagnosisExecOptions) (map[string]interface{}, error) {
+	sshCfg, err := h.loadNftablesSSHConfig(nodeID)
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), options.commandTimeout)
+	defer cancel()
+	ms, err := h.nftablesManager.Connect(ctx, sshCfg, host, port)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]interface{}{"success": true, "averageTime": ms, "packetLoss": 0.0}, nil
 }
 
 func modelToRuleBindingInput(nodeID int64, rule runtimenft.Rule, hash string) repo.NftRuleBindingInput {
@@ -294,11 +408,8 @@ func (h *Handler) loadNftablesSSHConfig(nodeID int64) (runtimenft.SSHConfig, err
 }
 
 func (h *Handler) clearNftablesNode(nodeID int64) error {
-	h.nftablesControlMu.Lock()
-	defer h.nftablesControlMu.Unlock()
-	if h == nil || h.repo == nil {
-		return errors.New("handler not initialized")
-	}
+	state := h.lockNftablesNode(nodeID)
+	defer state.Unlock()
 	sshCfg, err := h.loadNftablesSSHConfig(nodeID)
 	if err != nil {
 		return err
@@ -309,16 +420,9 @@ func (h *Handler) clearNftablesNode(nodeID int64) error {
 	if err := h.nftablesManager.Clear(context.Background(), sshCfg); err != nil {
 		return err
 	}
-	bindings, listErr := h.repo.ListNftRuleBindingsByNode(nodeID)
-	if listErr != nil {
-		return listErr
-	}
-	for _, binding := range bindings {
-		if err := h.repo.DeleteNftRuleBindingsByForward(binding.ForwardID); err != nil {
-			return err
-		}
-	}
-	return nil
+	// It stays empty until a rule changes.
+	state.synced, state.generation = true, ""
+	return h.repo.KeepNftRuleBindings(nodeID, nil)
 }
 
 func (h *Handler) reconcileNftablesNodeByRequest(nodeID int64) error {
@@ -346,16 +450,7 @@ func (h *Handler) nodeNftablesTest(w http.ResponseWriter, r *http.Request) {
 		response.WriteJSON(w, response.ErrDefault("服务器未启用 nftables 转发模式"))
 		return
 	}
-	sshCfg, err := h.loadNftablesSSHConfig(nodeID)
-	if err != nil {
-		response.WriteJSON(w, response.ErrDefault(err.Error()))
-		return
-	}
-	if h.nftablesManager == nil {
-		response.WriteJSON(w, response.Err(-2, "nftables manager not initialized"))
-		return
-	}
-	if err := h.nftablesManager.Test(context.Background(), sshCfg); err != nil {
+	if err := h.testNftablesNode(nodeID); err != nil {
 		response.WriteJSON(w, response.ErrDefault(err.Error()))
 		return
 	}
@@ -367,7 +462,9 @@ func (h *Handler) nodeNftablesReconcile(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return
 	}
-	if err := h.reconcileNftablesNodeByRequest(nodeID); err != nil {
+	err := h.reconcileNftablesNodeByRequest(nodeID)
+	h.recordNftablesState(nodeID, err)
+	if err != nil {
 		response.WriteJSON(w, response.ErrDefault(err.Error()))
 		return
 	}
@@ -396,12 +493,15 @@ func (h *Handler) nodeNftablesClear(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) controlNftablesForward(forward *forwardRecord, nodes []int64, command string) error {
-	h.nftablesControlMu.Lock()
-	defer h.nftablesControlMu.Unlock()
+	state := h.lockNftablesNode(nodes[0])
+	defer state.Unlock()
+	if command == "DeleteService" {
+		return h.syncNftablesNodeLocked(state, nodes[0], nftablesChange{deleted: forward.ID})
+	}
 	if h.nftablesManager == nil {
 		return errors.New("nftables manager not initialized")
 	}
-	blocked := command == "PauseService" || command == "DeleteService"
+	blocked := command == "PauseService"
 	if !blocked && command != "ResumeService" {
 		return fmt.Errorf("unsupported nftables command: %s", command)
 	}
@@ -428,7 +528,7 @@ func (h *Handler) controlNftablesForward(forward *forwardRecord, nodes []int64, 
 			}
 		}
 		if !found {
-			if err := h.syncNftablesNodeLocked(nodes[0]); err != nil {
+			if err := h.syncNftablesNodeLocked(state, nodes[0], nftablesChange{}); err != nil {
 				return err
 			}
 		}

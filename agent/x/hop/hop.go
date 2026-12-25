@@ -206,21 +206,14 @@ func (p *chainHop) Select(ctx context.Context, opts ...hop.SelectOption) *chain.
 		return nodes[0]
 	}
 
-	// Use selector with FailFilter for proper failover.
-	// FailFilter will exclude recently-failed nodes, allowing traffic to
-	// be routed to healthy alternatives.
-	// Note: FailFilter has a safety guard (len <= 1 returns as-is) to ensure
-	// the last remaining node is never permanently blocked.
+	// FailFilter leaves out nodes that have failed lately as long as there are
+	// others.
 	if s := p.options.selector; s != nil {
 		log.Debugf("[hop.Select] calling selector.Select with %d nodes", len(nodes))
 		if node := s.Select(ctx, nodes...); node != nil {
 			log.Debugf("[hop.Select] selected node=%s addr=%s", node.Name, node.Addr)
 			return node
 		}
-		// All nodes filtered out by FailFilter - all are marked as failed.
-		// Return nil to signal "no healthy nodes available" to the caller.
-		// The handler's retry loop will handle this appropriately.
-		log.Debugf("all %d nodes filtered out by FailFilter, no healthy nodes available", len(nodes))
 		return nil
 	}
 

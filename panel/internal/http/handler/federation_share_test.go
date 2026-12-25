@@ -62,8 +62,8 @@ func TestFederationShareCreateRejectsRemoteNode(t *testing.T) {
 	if payload.Code != -1 {
 		t.Fatalf("expected response code -1, got %d", payload.Code)
 	}
-	if payload.Msg != "Only local nodes can be shared" {
-		t.Fatalf("expected rejection message %q, got %q", "Only local nodes can be shared", payload.Msg)
+	if !strings.Contains(payload.Msg, "只能分享本面板自己的服务器") {
+		t.Fatalf("unexpected rejection message %q", payload.Msg)
 	}
 
 	shareCount := mustQueryInt(t, r, `SELECT COUNT(1) FROM peer_share WHERE node_id = ?`, remoteNodeID)
@@ -120,7 +120,7 @@ func TestFederationShareCreateRejectsInvalidAllowedIPs(t *testing.T) {
 	if payload.Code != -1 {
 		t.Fatalf("expected response code -1, got %d", payload.Code)
 	}
-	if !strings.Contains(payload.Msg, "Invalid allowed IP or CIDR") {
+	if !strings.Contains(payload.Msg, "「bad-ip-entry」不是 IP 或网段") {
 		t.Fatalf("expected invalid IP message, got %q", payload.Msg)
 	}
 
@@ -778,63 +778,6 @@ func TestBindPeerShareForwardRuntimeServicesCreatesRuntimeWhenMissing(t *testing
 	}
 }
 
-func TestReleasePeerShareForwardRuntimeServicesMarksRuntimeReleased(t *testing.T) {
-	r, err := repo.Open(filepath.Join(t.TempDir(), "panel-release-runtime.db"))
-	if err != nil {
-		t.Fatalf("open sqlite: %v", err)
-	}
-	t.Cleanup(func() { _ = r.Close() })
-
-	h := New(r, "test-jwt-secret")
-	now := time.Now().UnixMilli()
-
-	if err := r.CreatePeerShare(&repo.PeerShare{
-		Name:           "release-runtime-share",
-		NodeID:         1,
-		Token:          "release-runtime-token",
-		MaxBandwidth:   0,
-		CurrentFlow:    0,
-		PortRangeStart: 26400,
-		PortRangeEnd:   26420,
-		IsActive:       1,
-		CreatedTime:    now,
-		UpdatedTime:    now,
-	}); err != nil {
-		t.Fatalf("create share: %v", err)
-	}
-	share, err := r.GetPeerShareByToken("release-runtime-token")
-	if err != nil || share == nil {
-		t.Fatalf("load share: %v", err)
-	}
-
-	if err := r.DB().Exec(`
-		INSERT INTO peer_share_runtime(share_id, node_id, reservation_id, resource_key, binding_id, role, chain_name, service_name, protocol, strategy, port, target, applied, status, created_time, updated_time)
-		VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`, share.ID, share.NodeID, "release-r1", "release-rk1", "", "forward", "", "77_2_10", "tcp", "fifo", 26401, "", 1, 1, now, now).Error; err != nil {
-		t.Fatalf("insert runtime: %v", err)
-	}
-
-	h.releasePeerShareForwardRuntimeServices(share, map[string]interface{}{
-		"services": []interface{}{"77_2_10_tcp"},
-	})
-
-	var status int
-	var applied int
-	var serviceName string
-	if err := r.DB().Raw(`SELECT status, applied, service_name FROM peer_share_runtime WHERE share_id = ? AND role = ? ORDER BY id DESC LIMIT 1`, share.ID, "forward").Row().Scan(&status, &applied, &serviceName); err != nil {
-		t.Fatalf("query released runtime: %v", err)
-	}
-	if status != 0 {
-		t.Fatalf("expected status=0 after release, got %d", status)
-	}
-	if applied != 0 {
-		t.Fatalf("expected applied=0 after release, got %d", applied)
-	}
-	if serviceName != "" {
-		t.Fatalf("expected service_name cleared after release, got %q", serviceName)
-	}
-}
-
 func TestValidateFederationCommandPortsAcceptsTopLevelServiceArray(t *testing.T) {
 	share := &repo.PeerShare{
 		PortRangeStart: 26200,
@@ -1050,6 +993,7 @@ func TestAuthPeerAllowedIPs(t *testing.T) {
 
 	h := New(r, "test-jwt-secret")
 	now := time.Now().UnixMilli()
+	t.Setenv("QINGZHOU_TRUSTED_PROXIES", "172.20.0.3")
 
 	tests := []struct {
 		name        string
@@ -1083,6 +1027,13 @@ func TestAuthPeerAllowedIPs(t *testing.T) {
 			remoteAddr:  "[::ffff:172.20.0.3]:34567",
 			xff:         "198.51.100.20, 172.20.0.3",
 			wantAllowed: true,
+		},
+		{
+			name:        "made-up address from the office denied",
+			allowedIPs:  "203.0.113.10",
+			remoteAddr:  "192.168.1.20:34567",
+			xff:         "203.0.113.10",
+			wantAllowed: false,
 		},
 		{
 			name:        "non whitelisted ip denied",

@@ -86,8 +86,10 @@ func outboundTargets(row model.NodeInbound) []int64 {
 }
 
 // resolveTarget resolves an outbound target of an inbound for rendering. A
-// missing or disabled target drops traffic instead of falling back to direct.
-func (h *Handler) resolveTarget(row model.NodeInbound, targetID int64, what string) (*kernel.Endpoint, error) {
+// missing or disabled target, or one that has lost its address, drops traffic
+// instead of falling back to direct. It must not keep the rest of the
+// configuration from the server: a member may have to be taken off.
+func (h *Handler) resolveTarget(row model.NodeInbound, targetID int64) (*kernel.Endpoint, error) {
 	target, err := h.repo.GetNodeInbound(targetID)
 	if err != nil {
 		return nil, err
@@ -98,7 +100,8 @@ func (h *Handler) resolveTarget(row model.NodeInbound, targetID int64, what stri
 	}
 	e, err := h.chainEndpoint(target, row.NodeID)
 	if err != nil {
-		return nil, fmt.Errorf("入站「%s」的%s: %v", row.Name, what, err)
+		log.Printf("kernel: inbound %d cannot reach its exit %d, dropping the traffic: %v", row.ID, targetID, err)
+		return &kernel.Endpoint{}, nil
 	}
 	return &e, nil
 }
@@ -108,7 +111,7 @@ func (h *Handler) inboundVia(row model.NodeInbound) (*kernel.Endpoint, error) {
 	if row.OutboundID == 0 {
 		return nil, nil
 	}
-	return h.resolveTarget(row, row.OutboundID, "出站代理")
+	return h.resolveTarget(row, row.OutboundID)
 }
 
 // inboundSplit returns an inbound's 分流 rules with their targets resolved.
@@ -122,19 +125,13 @@ func (h *Handler) resolveSplit(row model.NodeInbound, rules []kernel.SplitRule) 
 		if rules[i].Action != kernel.SplitProxy {
 			continue
 		}
-		via, err := h.resolveTarget(row, rules[i].OutboundID, fmt.Sprintf("第 %d 条分流", i+1))
+		via, err := h.resolveTarget(row, rules[i].OutboundID)
 		if err != nil {
 			return nil, err
 		}
 		rules[i].Via = via
 	}
 	return rules, nil
-}
-
-// validateChain checks the outbound targets (chained outbound and 分流
-// targets) of an inbound about to be saved.
-func (h *Handler) validateChain(row model.NodeInbound, kernelType string) error {
-	return h.validateChainFor(row, kernelType, "")
 }
 
 // kernelCaps is what a kernel version can do, for config and chain checks.
@@ -153,7 +150,11 @@ func effectiveKernelVersion(k *model.NodeKernel) string {
 
 func kernelCaps(version string) kernel.RenderOptions {
 	modern := !versionBelow(version, 1, 14)
-	return kernel.RenderOptions{SingboxHTTPClient: modern, SingboxSnell: modern, SingboxPreferGoDNS: !versionBelow(version, 1, 13)}
+	return kernel.RenderOptions{
+		SingboxHTTPClient: modern, SingboxSnell: modern, SingboxPreferGoDNS: !versionBelow(version, 1, 13),
+		XrayNestedOutbounds: versionBelow(version, 25, 10, 15), XrayPlainExits: versionBelow(version, 26, 7, 11),
+		XrayResolvesFirst: !versionBelow(version, 26, 5, 3) && versionBelow(version, 26, 9, 9),
+	}
 }
 
 // validateChainFor is validateChain for an installed kernel version ("" is
@@ -264,6 +265,9 @@ func (h *Handler) chainReferrers(targetID int64) []model.NodeInbound {
 			break
 		}
 		for id, members := range policyEntries(c, subs, p) {
+			if id == targetID {
+				continue // its members are there already
+			}
 			if p.OutboundID == targetID {
 				refs[id] = true
 				continue
@@ -331,16 +335,18 @@ func outboundUseMessage(target model.NodeInbound, rows []model.NodeInbound, dele
 
 // applyChainReferrers re-applies the kernels of inbounds chained through the
 // target after it changed, returning a warning per failure.
-func (h *Handler) applyChainReferrers(targetID int64) []string {
+func (h *Handler) applyChainReferrers(targetIDs ...int64) []string {
 	var warnings []string
 	seen := map[int64]bool{}
-	for _, ref := range h.chainReferrers(targetID) {
-		if isExternalInbound(&ref) || seen[ref.KernelID] {
-			continue
-		}
-		seen[ref.KernelID] = true
-		if err := h.applyKernel(ref.KernelID, false); err != nil {
-			warnings = append(warnings, fmt.Sprintf("经它出站的「%s」下发失败: %v", ref.Name, err))
+	for _, id := range targetIDs {
+		for _, ref := range h.chainReferrers(id) {
+			if isExternalInbound(&ref) || seen[ref.KernelID] {
+				continue
+			}
+			seen[ref.KernelID] = true
+			if err := h.applyKernel(ref.KernelID, false); err != nil {
+				warnings = append(warnings, fmt.Sprintf("经它出站的「%s」下发失败: %v", ref.Name, err))
+			}
 		}
 	}
 	return warnings
@@ -476,11 +482,13 @@ func (h *Handler) inboundSplitSave(w http.ResponseWriter, r *http.Request) {
 		response.WriteJSON(w, response.ErrDefault("请求参数错误"))
 		return
 	}
-	row, err := h.repo.GetNodeInbound(req.ID)
-	if err != nil || row == nil || isExternalInbound(row) {
+	existing, err := h.repo.GetNodeInbound(req.ID)
+	if err != nil || existing == nil || isExternalInbound(existing) {
 		response.WriteJSON(w, response.ErrDefault("节点服务不存在"))
 		return
 	}
+	changed := *existing
+	row := &changed
 	k, err := h.repo.GetNodeKernel(row.KernelID)
 	if err != nil || k == nil {
 		response.WriteJSON(w, response.ErrDefault("内核不存在"))
@@ -506,7 +514,7 @@ func (h *Handler) inboundSplitSave(w http.ResponseWriter, r *http.Request) {
 		response.WriteJSON(w, response.ErrDefault(err.Error()))
 		return
 	}
-	prevTargets := outboundTargets(*row)
+	prevTargets, before := outboundTargets(*row), *existing
 	if err := h.setInboundRouting(row, k.KernelType, effectiveKernelVersion(k), req.OutboundID, req.SplitRules); err != nil {
 		response.WriteJSON(w, response.ErrDefault(err.Error()))
 		return
@@ -523,6 +531,10 @@ func (h *Handler) inboundSplitSave(w http.ResponseWriter, r *http.Request) {
 	finish()
 	var warnings []string
 	if err := h.applyKernel(k.ID, false); err != nil {
+		if reason := h.undoRefused(k.ID, err, nodeEdit{row.ID, row.UpdatedTime, &before}); reason != "" {
+			response.WriteJSON(w, response.ErrDefault("没有保存，服务器不接受这个设置："+reason))
+			return
+		}
 		warnings = append(warnings, "下发到服务器失败: "+err.Error())
 	}
 	warnings = append(warnings, h.applyChangedTargets(prevTargets, *row)...)

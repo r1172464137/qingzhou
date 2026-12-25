@@ -438,7 +438,7 @@ export function ManualNodeFields({
             placeholder: "留空用地址",
             description:
               n.security === "reality" && n.protocol === "vless"
-                ? "Reality 伪装的网站域名，比如 www.microsoft.com"
+                ? "Reality 伪装的网站域名，比如 addons.mozilla.org"
                 : undefined,
           })}
           {n.protocol === "vless" && n.security === "reality" && (

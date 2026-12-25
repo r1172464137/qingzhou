@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -44,10 +45,6 @@ func (h *Handler) nodeCreate(w http.ResponseWriter, r *http.Request) {
 	now := time.Now().UnixMilli()
 	inx := h.repo.NextIndex("node")
 	forwardMode := defaultNodeForwardMode(asString(req["forwardMode"]))
-	status := 0
-	if forwardMode == "nftables" {
-		status = 1
-	}
 	if err := h.repo.CreateNode(
 		name,
 		randomToken(16),
@@ -64,7 +61,7 @@ func (h *Handler) nodeCreate(w http.ResponseWriter, r *http.Request) {
 		asInt(req["tls"], 0),
 		asInt(req["socks"], 0),
 		now,
-		status,
+		0,
 		defaultString(asString(req["tcpListenAddr"]), "[::]"),
 		defaultString(asString(req["udpListenAddr"]), "[::]"),
 		inx,
@@ -88,7 +85,23 @@ func (h *Handler) nodeCreate(w http.ResponseWriter, r *http.Request) {
 		response.WriteJSON(w, response.Err(-2, err.Error()))
 		return
 	}
-	response.WriteJSON(w, response.OKEmpty())
+	h.advanceRenewals(now)
+	out := response.OKEmpty()
+	if forwardMode == "nftables" {
+		if err := h.testNftablesNode(nodeID); err != nil {
+			out.Msg = "已保存，但面板还不能管理这台服务器：" + err.Error()
+		}
+	}
+	response.WriteJSON(w, out)
+}
+
+// advanceRenewals turns the date of the last payment, which the form asks
+// for, into that of the next one. Until then the server would count as
+// overdue.
+func (h *Handler) advanceRenewals(now int64) {
+	if _, err := h.repo.AdvanceNodeRenewalCycles(now); err != nil {
+		log.Printf("node renewal dates not updated: %v", err)
+	}
 }
 
 func (h *Handler) nodeUpdate(w http.ResponseWriter, r *http.Request) {
@@ -125,20 +138,37 @@ func (h *Handler) nodeUpdate(w http.ResponseWriter, r *http.Request) {
 	newHTTP := asInt(req["http"], currentHTTP)
 	newTLS := asInt(req["tls"], currentTLS)
 	newSocks := asInt(req["socks"], currentSocks)
-	forwardMode := defaultNodeForwardMode(strings.TrimSpace(asString(req["forwardMode"])))
 	currentForwardMode, err := h.repo.GetNodeForwardMode(id)
 	if err != nil {
 		response.WriteJSON(w, response.Err(-2, err.Error()))
 		return
 	}
-	serverIP := asString(req["serverIp"])
-	if serverIP != "" {
-		if err := IsValidNodeAddress(serverIP); err != nil {
-			response.WriteJSON(w, response.ErrDefault(err.Error()))
-			return
-		}
+	forwardMode := currentForwardMode
+	if mode := asString(req["forwardMode"]); mode != "" {
+		forwardMode = defaultNodeForwardMode(mode)
 	}
-	usesNftablesRuntime := forwardMode == "nftables" || defaultNodeForwardMode(currentForwardMode) == "nftables"
+	serverIP := asString(req["serverIp"])
+	if asString(req["name"]) == "" || serverIP == "" {
+		response.WriteJSON(w, response.ErrDefault("服务器名称和地址不能为空"))
+		return
+	}
+	if err := IsValidNodeAddress(serverIP); err != nil {
+		response.WriteJSON(w, response.ErrDefault(err.Error()))
+		return
+	}
+	previous, err := h.repo.GetNodeByID(id)
+	if err != nil || previous == nil {
+		response.WriteJSON(w, response.ErrDefault("服务器不存在"))
+		return
+	}
+	next := *previous
+	next.ServerIP = serverIP
+	next.ServerIPV4.String, next.ServerIPV6.String = strings.TrimSpace(asString(req["serverIpV4"])), strings.TrimSpace(asString(req["serverIpV6"]))
+	if err := h.checkAddressChange(previous, &next); err != nil {
+		response.WriteJSON(w, response.ErrDefault(err.Error()))
+		return
+	}
+	usesNftablesRuntime := forwardMode == "nftables" || currentForwardMode == "nftables"
 	if currentStatus == 1 && !usesNftablesRuntime && (newHTTP != currentHTTP || newTLS != currentTLS || newSocks != currentSocks) {
 		if err := h.applyNodeProtocolChange(id, newHTTP, newTLS, newSocks); err != nil {
 			response.WriteJSON(w, response.ErrDefault(err.Error()))
@@ -170,17 +200,34 @@ func (h *Handler) nodeUpdate(w http.ResponseWriter, r *http.Request) {
 		response.WriteJSON(w, response.Err(-2, err.Error()))
 		return
 	}
+	var problems []string
+	if currentForwardMode == "nftables" && forwardMode != "nftables" {
+		// Its kernel would go on with the rules, in front of the agent.
+		if err := h.clearNftablesNode(id); err != nil {
+			problems = append(problems, "没能清除它上面的 nftables 规则，重启这台服务器后才会消失："+err.Error())
+		}
+		h.nftablesNodeState.Delete(id) // out of date when it comes back to this mode
+		_, _ = h.repo.SetNodeNftError(id, "")
+		_, _ = h.wsServer.SyncStatus(id)
+	}
 	if err := h.persistNodeSSHConfig(id, req, forwardMode, now, true); err != nil {
 		response.WriteJSON(w, response.Err(-2, err.Error()))
 		return
 	}
-	if forwardMode == "nftables" && currentStatus != 1 {
-		if err := h.repo.UpdateNodeStatus(id, 1); err != nil {
-			response.WriteJSON(w, response.Err(-2, err.Error()))
-			return
+	h.advanceRenewals(now)
+	if forwardMode == "nftables" {
+		if err := h.testNftablesNode(id); err != nil {
+			problems = append(problems, "面板还不能管理这台服务器："+err.Error())
 		}
 	}
-	response.WriteJSON(w, response.OKEmpty())
+	if warnings := h.refreshServerAddress(previous); len(warnings) > 0 {
+		problems = append(problems, "部分线路还在用旧地址："+strings.Join(warnings, "；"))
+	}
+	out := response.OKEmpty()
+	if len(problems) > 0 {
+		out.Msg = "已保存，但" + strings.Join(problems, "；")
+	}
+	response.WriteJSON(w, out)
 }
 
 func (h *Handler) findCreatedNodeID(name, serverIP string) (int64, error) {
@@ -215,6 +262,11 @@ func (h *Handler) persistNodeSSHConfig(nodeID int64, req map[string]interface{},
 	}
 	if forwardMode != "nftables" {
 		return h.repo.DeleteNodeSSHConfig(nodeID)
+	}
+	if req["sshConfig"] == nil && preserveSecrets {
+		if _, err := h.repo.GetNodeSSHConfig(nodeID); err == nil {
+			return nil
+		}
 	}
 	cfgMap := asMap(req["sshConfig"])
 	host := strings.TrimSpace(asString(cfgMap["host"]))
@@ -330,6 +382,24 @@ func (h *Handler) nodeDelete(w http.ResponseWriter, r *http.Request) {
 	response.WriteJSON(w, response.OK(result))
 }
 
+// panelAddress is the address agents connect to, as the install command takes it.
+func panelAddress(value string) (string, error) {
+	address := processServerAddress(value)
+	server, err := url.Parse("//" + address)
+	if err != nil || server.Hostname() == "" || server.User != nil {
+		return "", errors.New("面板后端地址格式不正确")
+	}
+	scheme, _, hasScheme := strings.Cut(strings.ToLower(strings.TrimSpace(value)), "://")
+	if !hasScheme {
+		return address, nil
+	}
+	switch scheme {
+	case "https", "wss", "http", "ws":
+		return scheme + "://" + address, nil
+	}
+	return "", errors.New("面板后端地址的协议不受支持")
+}
+
 func (h *Handler) nodeInstall(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		response.WriteJSON(w, response.ErrDefault("请求失败"))
@@ -365,24 +435,13 @@ func (h *Handler) nodeInstall(w http.ResponseWriter, r *http.Request) {
 		response.WriteJSON(w, response.Err(-2, err.Error()))
 		return
 	}
-	address := processServerAddress(panelAddr)
-	server, parseErr := url.Parse("//" + address)
-	if parseErr != nil || server.Hostname() == "" || server.User != nil {
-		response.WriteJSON(w, response.ErrDefault("面板后端地址格式不正确"))
+	address, err := panelAddress(panelAddr)
+	if err != nil {
+		response.WriteJSON(w, response.ErrDefault(err.Error()))
 		return
 	}
-	scheme, _, hasScheme := strings.Cut(strings.ToLower(strings.TrimSpace(panelAddr)), "://")
-	if hasScheme {
-		switch scheme {
-		case "https", "wss", "http", "ws":
-			address = scheme + "://" + address
-		default:
-			response.WriteJSON(w, response.ErrDefault("面板后端地址的协议不受支持"))
-			return
-		}
-	}
 	channel := normalizeReleaseChannel(req.Channel)
-	version, err := resolveLatestReleaseByChannel(channel)
+	version, err := h.latestRelease(channel)
 	if err != nil {
 		response.WriteJSON(w, response.Err(-2, fmt.Sprintf("获取最新%s失败: %v", releaseChannelLabel(channel), err)))
 		return
@@ -653,6 +712,14 @@ func (h *Handler) deleteNode(id int64, uninstall bool) (nodeDeleteResult, error)
 	if err := h.checkRemoval(rows); err != nil {
 		return result, err
 	}
+	// Without one of its servers a tunnel fails, and is tried again and again.
+	tunnels, err := h.repo.ListTunnelNamesByNode(id)
+	if err != nil {
+		return result, err
+	}
+	if len(tunnels) > 0 {
+		return result, fmt.Errorf("隧道「%s」还在使用这台服务器，请先更换或删除隧道", strings.Join(tunnels, "」「"))
+	}
 	node, err := h.repo.GetNodeByID(id)
 	if err != nil {
 		return result, err
@@ -660,8 +727,23 @@ func (h *Handler) deleteNode(id int64, uninstall bool) (nodeDeleteResult, error)
 	if node == nil {
 		return result, errors.New("服务器不存在")
 	}
-	if uninstall {
+	nft := isNftablesForwardMode(node.ForwardMode)
+	if uninstall && nft {
+		// Only the panel can take its rules off it, and only as long as it knows
+		// how to get there.
+		if err := h.clearNftablesNode(id); err != nil {
+			return result, fmt.Errorf("没能清除这台服务器上的转发规则，所以没有删除它：%w。如果它已经停用，请取消勾选「同时卸载」再删除", err)
+		}
+	}
+	if uninstall && (!nft || node.Version.String != "") {
 		result = h.uninstallNodeAgent(node)
+	}
+	// The relays in front of its nodes run on other servers, and the exits
+	// its nodes used admit its addresses.
+	var exits []int64
+	for _, row := range rows {
+		h.removeInboundRelays(row.ID)
+		exits = append(exits, outboundTargets(row)...)
 	}
 	if err := h.deleteNodeByID(id); err != nil {
 		return result, err
@@ -670,6 +752,9 @@ func (h *Handler) deleteNode(id int64, uninstall bool) (nodeDeleteResult, error)
 	if len(rows) > 0 {
 		h.syncPolicyWhitelists()
 	}
+	for _, exit := range changedTargets(exits, nil) {
+		result.Warnings = append(result.Warnings, h.applyWhitelistedTarget(exit)...)
+	}
 	return result, nil
 }
 
@@ -677,12 +762,6 @@ func (h *Handler) uninstallNodeAgent(node *model.Node) nodeDeleteResult {
 	var result nodeDeleteResult
 	warn := func(format string, args ...interface{}) {
 		result.Warnings = append(result.Warnings, node.Name+"："+fmt.Sprintf(format, args...))
-	}
-	// nftables forwards are applied over SSH by the panel, not by the agent.
-	if _, err := h.repo.GetNodeSSHConfig(node.ID); err == nil {
-		if err := h.clearNftablesNode(node.ID); err != nil {
-			warn("清理 nftables 转发规则失败：%v", err)
-		}
 	}
 	if h.wsServer != nil && h.wsServer.IsNodeOnline(node.ID) {
 		_, err := h.wsServer.SendCommand(node.ID, "UninstallAgent", nil, 15*time.Second)

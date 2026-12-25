@@ -209,6 +209,14 @@ export const validateTunnelForm = (
       if (overlap.length > 0) {
         errors.outNodeId = "隧道转发模式下，入口和出口不能有相同服务器";
       }
+
+      if (
+        nodes.some(
+          (n) => outNodeIds.includes(n.id) && n.forwardMode === "nftables",
+        )
+      ) {
+        errors.outNodeId = "nftables 服务器没有 Agent，不能作为出口";
+      }
     }
   }
 

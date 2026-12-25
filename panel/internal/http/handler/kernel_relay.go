@@ -34,8 +34,13 @@ type relayView struct {
 	RemoteAddr    string              `json:"remoteAddr"`
 	Entries       []repo.ForwardEntry `json:"entries"`
 	CreatedTime   int64               `json:"createdTime"`
+	// State and what is in the way of the line (relay_state.go); only the
+	// relay list fills them in.
+	State       string `json:"state,omitempty"`
+	StateDetail string `json:"stateDetail,omitempty"`
 	// Latency is the line's last measurement (relay_latency.go).
-	Latency *relayLatency `json:"latency,omitempty"`
+	Latency    *relayLatency `json:"latency,omitempty"`
+	tunnelType int
 }
 
 type shareEntry struct {
@@ -84,6 +89,7 @@ func (h *Handler) relayViews(inboundID int64) ([]relayView, error) {
 			ShareHost:     rw.ShareHost,
 			Managed:       rw.Managed == 1,
 			Mode:          relayMode(rw.TunnelType),
+			tunnelType:    rw.TunnelType,
 			ForwardName:   rw.ForwardName,
 			ForwardStatus: rw.ForwardStatus,
 			ForwardExists: rw.ForwardExists,
@@ -118,6 +124,14 @@ func (h *Handler) inboundRelayList(w http.ResponseWriter, r *http.Request) {
 		response.WriteJSON(w, response.Err(-2, err.Error()))
 		return
 	}
+	check := h.newRelayCheck(h.serverForwards())
+	for i := range views {
+		v := &views[i]
+		if v.State, v.StateDetail, err = check.line(v.ID, v.TunnelID, v.tunnelType, v.ForwardExists, v.ForwardStatus); err != nil {
+			response.WriteJSON(w, response.Err(-2, err.Error()))
+			return
+		}
+	}
 	response.WriteJSON(w, response.OK(views))
 }
 
@@ -126,6 +140,13 @@ func (h *Handler) inboundRelayList(w http.ResponseWriter, r *http.Request) {
 // landing node's public address (port forwards, and tunnels exiting on
 // another node such as an IX hop in front of the landing node).
 func (h *Handler) relayTarget(row *model.NodeInbound, tunnel *tunnelRecord) (string, error) {
+	if row.AcceptProxyProtocol == 1 {
+		if nft, _, err := h.tunnelUsesNftables(tunnel.ID); err != nil {
+			return "", err
+		} else if nft {
+			return "", errors.New("节点开启了「获取真实客户端 IP（PROXY protocol）」，入口是 nftables 服务器的隧道不能提供")
+		}
+	}
 	port := strconv.Itoa(row.Port)
 	if tunnel.Type == 2 {
 		exits, err := h.repo.TunnelExitNodeIDs(tunnel.ID)
@@ -234,7 +255,7 @@ func (h *Handler) inboundRelayCreate(w http.ResponseWriter, r *http.Request) {
 	if row.AcceptProxyProtocol == 1 {
 		ppSend = relayProxyProtocolVersion
 	}
-	forwardID, err := h.createRelayForward(userID, name, tunnel, remoteAddr, req.InPort, ppSend)
+	forwardID, warnings, err := h.createRelayForward(userID, name, tunnel, remoteAddr, req.InPort, ppSend)
 	if err != nil {
 		response.WriteJSON(w, response.ErrDefault(err.Error()))
 		return
@@ -255,7 +276,7 @@ func (h *Handler) inboundRelayCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.refreshInboundWhitelist(row.ID)
-	response.WriteJSON(w, response.OK(map[string]interface{}{"id": rel.ID, "forwardId": forwardID}))
+	response.WriteJSON(w, response.OK(map[string]interface{}{"id": rel.ID, "forwardId": forwardID, "warnings": warnings}))
 }
 
 // validateRelayShareHost rejects a relay share host that is the landing
@@ -267,6 +288,9 @@ func (h *Handler) validateRelayShareHost(row *model.NodeInbound, tunnelID int64,
 	host := strings.ToLower(strings.Trim(strings.TrimSpace(shareHost), "[]"))
 	if host == "" || row == nil {
 		return nil
+	}
+	if err := checkPlainHost(shareHost); err != nil {
+		return err
 	}
 	if tunnelID > 0 {
 		if entries, err := h.tunnelEntryNodeIDs(tunnelID); err == nil {
@@ -301,44 +325,33 @@ func firstNonEmpty(values ...string) string {
 
 // createRelayForward mirrors the admin path of forwardCreate: same port
 // validation, persistence and runtime sync, without user-facing quota checks.
-func (h *Handler) createRelayForward(userID int64, name string, tunnel *tunnelRecord, remoteAddr string, inPort int, proxyProtocolSend int) (int64, error) {
+func (h *Handler) createRelayForward(userID int64, name string, tunnel *tunnelRecord, remoteAddr string, inPort int, proxyProtocolSend int) (int64, []string, error) {
 	entryNodes, err := h.tunnelEntryNodeIDs(tunnel.ID)
 	if err != nil {
-		return 0, err
+		return 0, nil, err
 	}
 	if len(entryNodes) == 0 {
-		return 0, errors.New("隧道没有入口服务器")
+		return 0, nil, errors.New("隧道没有入口服务器")
 	}
 	isNftTunnel, _, err := h.tunnelUsesNftables(tunnel.ID)
 	if err != nil {
-		return 0, err
+		return 0, nil, err
 	}
 	if isNftTunnel {
 		if err := h.validateNftablesForwardRequest(tunnel, remoteAddr, entryNodes); err != nil {
-			return 0, err
+			return 0, nil, err
 		}
 	}
 	port := inPort
-	if port <= 0 {
+	autoPort := port <= 0
+	if autoPort {
 		port = h.pickTunnelPort(tunnel.ID)
 	}
 	if port <= 0 || port > 65535 {
-		return 0, errors.New("没有可用的入口端口")
+		return 0, nil, errNoFreePort
 	}
-	for _, nodeID := range entryNodes {
-		node, nodeErr := h.getNodeRecord(nodeID)
-		if nodeErr != nil {
-			continue
-		}
-		if err := validateRemoteNodePort(node, port); err != nil {
-			return 0, err
-		}
-		if err := validateLocalNodePort(node, port); err != nil {
-			return 0, err
-		}
-		if err := h.validateForwardPortAvailability(node, port, 0); err != nil {
-			return 0, err
-		}
+	if err := h.validateForwardPort(entryNodes, port, 0); err != nil {
+		return 0, nil, err
 	}
 
 	now := time.Now().UnixMilli()
@@ -349,47 +362,35 @@ func (h *Handler) createRelayForward(userID int64, name string, tunnel *tunnelRe
 	forwardID, err := h.repo.CreateForwardTx(userID, userName, name, tunnel.ID, remoteAddr, "fifo", now,
 		h.repo.NextIndex("forward"), entryNodes, port, "", 0, 0, proxyProtocolSend)
 	if err != nil {
-		return 0, err
+		return 0, nil, err
 	}
 	created, err := h.getForwardRecord(forwardID)
 	if err != nil {
 		_ = h.deleteForwardByID(forwardID)
-		return 0, err
+		return 0, nil, err
 	}
 	if isNftTunnel {
 		if err := h.reconcileNftablesNodeByRequest(entryNodes[0]); err != nil {
 			_ = h.deleteForwardByID(forwardID)
-			return 0, err
+			return 0, nil, err
 		}
-		return forwardID, nil
+		return forwardID, nil, nil
 	}
-	if err := h.syncForwardServices(created, "UpdateService", true); err != nil {
-		_ = h.deleteForwardByID(forwardID)
-		return 0, err
+	warnings, err := h.sendForward(created, "", autoPort)
+	if err != nil {
+		h.takeBackForward(created)
+		return 0, nil, err
 	}
-	return forwardID, nil
+	return forwardID, warnings, nil
 }
 
 // removeForwardWithServices mirrors forwardDelete for a forward the panel
 // manages on behalf of an inbound.
 func (h *Handler) removeForwardWithServices(forward *forwardRecord) error {
-	var nftNodeID int64
-	if nftMode, entryNodeIDs, err := h.tunnelUsesNftables(forward.TunnelID); err != nil {
-		return err
-	} else if nftMode {
-		if len(entryNodeIDs) > 0 {
-			nftNodeID = entryNodeIDs[0]
-		}
-	} else if err := h.controlForwardServices(forward, "DeleteService", true); err != nil {
+	if err := h.controlForwardServices(forward, "DeleteService", true); err != nil {
 		return err
 	}
-	if err := h.deleteForwardByID(forward.ID); err != nil {
-		return err
-	}
-	if nftNodeID > 0 {
-		return h.reconcileNftablesNodeByRequest(nftNodeID)
-	}
-	return nil
+	return h.deleteForwardByID(forward.ID)
 }
 
 // inboundRelayUpdate renames a relay and changes its share host. Both only
@@ -654,21 +655,25 @@ func (h *Handler) openSubscription(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// A link that stopped working still answers with a profile: one node
-	// named after the reason. An error would leave the client on its old
-	// profile with no hint why.
-	var body, contentType string
+	p := parsePipeline(sub.Options)
+	opts := h.subOptions(p)
+	opts.Singbox114 = kernel.SingboxClient114(r.UserAgent())
+	var nodes []kernel.Endpoint
 	if reason := subInactiveReason(sub, now); reason != "" {
-		body, contentType, err = kernel.Subscription(format, nil, kernel.SubOptions{Notices: []string{reason}})
+		// A link that stopped working still answers with a profile: one node
+		// named after the reason. An error would leave the client on its old
+		// profile with no hint why.
+		opts.Notices = []string{reason}
 	} else {
-		p := parsePipeline(sub.Options)
-		opts := h.subOptions(p)
-		opts.SingboxSnell = kernel.SingboxClientHasSnell(r.UserAgent())
 		if p.InfoNodes {
 			opts.Notices = kernel.InfoNotices(sub.ExpireTime, up+down, total)
 		}
-		body, contentType, err = kernel.Subscription(format, h.subNodes(c, sub), opts)
+		if nodes = h.subNodes(c, sub); len(nodes) == 0 {
+			// Without a word the client would connect directly, or not at all.
+			opts.Notices = append(opts.Notices, "⚠️ 暂时没有可用节点，请稍后更新订阅")
+		}
 	}
+	body, contentType, err := kernel.Subscription(format, nodes, opts)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
@@ -700,12 +705,18 @@ func constantTimeEqual(a, b string) bool {
 var installedKernelVersion = regexp.MustCompile(`^v?[0-9]+\.[0-9]+(\.[0-9]+)?$`)
 
 // kernelSupportsPostQuantumReality: Xray negotiates X25519MLKEM768 in REALITY
-// from 25.5.16 on. Mihomo needs server support for it, so an unknown installed
-// version does not count.
+// from 25.5.16 on. Agents report the full first version line (e.g.
+// "Xray 26.12.22 (Xray, Penetrates Everything.) ..."), so extract the semver
+// token from InstalledVersion. Mihomo needs server support for it, so an
+// unknown installed version does not count.
 func kernelSupportsPostQuantumReality(k *model.NodeKernel) bool {
 	if k == nil || k.KernelType != kernel.TypeXray {
 		return false
 	}
-	version := strings.TrimSpace(k.InstalledVersion)
-	return installedKernelVersion.MatchString(version) && !versionBelow(version, 25, 5, 16)
+	for _, token := range strings.Fields(k.InstalledVersion) {
+		if installedKernelVersion.MatchString(token) {
+			return !versionBelow(token, 25, 5, 16)
+		}
+	}
+	return false
 }

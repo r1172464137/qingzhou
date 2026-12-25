@@ -357,7 +357,9 @@ type SubscriptionCounterSample struct {
 
 // ApplySubscriptionCounterSamples adds what each counter grew by since the
 // last sample of the same epoch (the whole value after a counter reset) to
-// the subscriptions' traffic.
+// the subscriptions' traffic. Of a number without a subscription only the
+// reading is kept: a subscription that gets the number later (after a restore)
+// goes on from there and does not pay for the one before.
 func (r *Repository) ApplySubscriptionCounterSamples(nodeID int64, epoch string, samples []SubscriptionCounterSample, now int64) error {
 	if r == nil || r.db == nil {
 		return errors.New("repository not initialized")
@@ -394,7 +396,7 @@ func (r *Repository) ApplySubscriptionCounterSamples(nodeID int64, epoch string,
 		up := map[int64]int64{}
 		down := map[int64]int64{}
 		for _, s := range samples {
-			if !exists[s.SubscriptionID] || s.Bytes < 0 || (s.Direction != "up" && s.Direction != "down") {
+			if s.Bytes < 0 || (s.Direction != "up" && s.Direction != "down") {
 				continue
 			}
 			delta := s.Bytes
@@ -406,7 +408,7 @@ func (r *Repository) ApplySubscriptionCounterSamples(nodeID int64, epoch string,
 				delta = s.Bytes - old.Bytes
 			}
 			// Old backups have no reading. The first sample establishes a baseline only.
-			if seen && old.UpdatedTime == 0 {
+			if !exists[s.SubscriptionID] || seen && old.UpdatedTime == 0 {
 				delta = 0
 			}
 			if delta > 0 {
@@ -501,14 +503,6 @@ func (r *Repository) ResetSubscriptionTraffic(s *model.Subscription, now int64) 
 		return ErrSubscriptionChanged
 	}
 	return nil
-}
-
-// MarkSubscriptionResetTime records when the traffic was last reset.
-func (r *Repository) MarkSubscriptionResetTime(id int64, at int64) error {
-	if r == nil || r.db == nil {
-		return errors.New("repository not initialized")
-	}
-	return r.db.Model(&model.Subscription{}).Where("id = ?", id).Update("traffic_reset_time", at).Error
 }
 
 // An assignment change rotates the token. A reset begun before that change

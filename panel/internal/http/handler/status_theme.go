@@ -81,7 +81,9 @@ func (h *Handler) serveStatusTheme(w http.ResponseWriter, r *http.Request) {
 	gate, err := h.statusHistoryGate(time.Now())
 	if err != nil || !gate.enabled {
 		w.Header().Set("Cache-Control", "no-store")
-		http.NotFound(w, r)
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = io.WriteString(w, `<!doctype html><html lang="zh-CN"><meta name="viewport" content="width=device-width"><title>状态页未开启</title><p>状态页未开启</p></html>`)
 		return
 	}
 	fsys, _, done := h.statusThemes.Open(h.selectedStatusTheme())

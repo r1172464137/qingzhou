@@ -170,6 +170,34 @@ func (r *Repository) DeleteNftRuleBindingsByForward(forwardID int64) error {
 	return r.db.Where("forward_id = ?", forwardID).Delete(&model.NftRuleBinding{}).Error
 }
 
+// KeepNftRuleBindings forgets the rules that are not on a server any more.
+func (r *Repository) KeepNftRuleBindings(nodeID int64, forwardIDs []int64) error {
+	if r == nil || r.db == nil {
+		return errors.New("repository not initialized")
+	}
+	gone := r.db.Where("node_id = ?", nodeID)
+	if len(forwardIDs) > 0 {
+		gone = gone.Where("forward_id NOT IN ?", forwardIDs)
+	}
+	return gone.Delete(&model.NftRuleBinding{}).Error
+}
+
+// SetNftablesNodeState shows a server in nftables mode as online, or as offline
+// with the reason why the panel cannot manage it. It tells whether that is new.
+func (r *Repository) SetNftablesNodeState(nodeID int64, reason string) (bool, error) {
+	if r == nil || r.db == nil {
+		return false, errors.New("repository not initialized")
+	}
+	status := 1
+	if reason != "" {
+		status = 0
+	}
+	res := r.db.Model(&model.Node{}).
+		Where("id = ? AND LOWER(TRIM(forward_mode)) = ? AND (status <> ? OR nft_error <> ?)", nodeID, "nftables", status, reason).
+		Updates(map[string]interface{}{"status": status, "nft_error": reason, "updated_time": unixMilliNow()})
+	return res.RowsAffected > 0, res.Error
+}
+
 func (r *Repository) GetNodeForwardMode(nodeID int64) (string, error) {
 	if r == nil || r.db == nil {
 		return "", errors.New("repository not initialized")
@@ -189,23 +217,6 @@ func (r *Repository) GetNodeForwardModeTx(tx *gorm.DB, nodeID int64) (string, er
 		return "", normalizeNotFoundErr(err)
 	}
 	return defaultNodeForwardMode(row.ForwardMode.String), nil
-}
-
-func (r *Repository) ListActiveForwardsByNode(nodeID int64) ([]model.ForwardRecord, error) {
-	if r == nil || r.db == nil {
-		return nil, errors.New("repository not initialized")
-	}
-	var forwards []model.Forward
-	err := r.db.Model(&model.Forward{}).
-		Joins("JOIN forward_port ON forward_port.forward_id = forward.id").
-		Where("forward_port.node_id = ? AND forward.status = 1", nodeID).
-		Order("forward.id ASC").
-		Distinct("forward.*").
-		Find(&forwards).Error
-	if err != nil {
-		return nil, err
-	}
-	return forwardRecordsFromModels(forwards), nil
 }
 
 func (r *Repository) ListNftablesForwardsByNode(nodeID int64) ([]model.ForwardRecord, error) {
@@ -243,21 +254,6 @@ func (r *Repository) ListRealmForwardsByNode(nodeID int64) ([]model.ForwardRecor
 		return nil, err
 	}
 	return forwardRecordsFromModels(forwards), nil
-}
-
-// ListRealmForwardPortsByUser includes paused forwards so deleting a user can
-// remove every realm endpoint from its nodes before discarding the bindings.
-func (r *Repository) ListRealmForwardPortsByUser(userID int64) ([]model.ForwardPort, error) {
-	if r == nil || r.db == nil {
-		return nil, errors.New("repository not initialized")
-	}
-	var ports []model.ForwardPort
-	err := r.db.Model(&model.ForwardPort{}).Select("forward_port.*").
-		Joins("JOIN forward ON forward.id = forward_port.forward_id").
-		Joins("JOIN tunnel ON tunnel.id = forward.tunnel_id").
-		Where("forward.user_id = ? AND tunnel.engine = ?", userID, "realm").
-		Order("forward_port.id ASC").Find(&ports).Error
-	return ports, err
 }
 
 func forwardRecordsFromModels(forwards []model.Forward) []model.ForwardRecord {

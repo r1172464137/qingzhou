@@ -1,143 +1,111 @@
 # Backup & Restore API
 
-Export and import system data for backup, migration, or disaster recovery.
-
 ## POST /api/v1/backup/export
-
-Export system data.
 
 **Request:**
 ```json
-{
-  "types": ["users", "nodes", "tunnels", "forwards", "speed_limits", "groups"]
-}
+{"types": ["users", "nodes", "inbounds"]}
 ```
 
-If `types` is empty or omitted, exports all data.
+Without `types` everything is exported.
 
-**Available types:**
-- `users` - User accounts
-- `nodes` - Node configurations
-- `tunnels` - Tunnel configurations
-- `forwards` - Forward rules
-- `speed_limits` - Speed limit rules
-- `groups` - User/tunnel groups and permissions
-- `configs` - System configurations
+| Type | Contains |
+|------|----------|
+| `users` | Administrators and members |
+| `nodes` | Servers, own and imported, with their service monitors and the shares with other panels |
+| `tunnels` | Tunnels |
+| `forwards` | Forwarding rules with their ports |
+| `inbounds` | Kernels, nodes, relay lines, node groups, templates, subscriptions, policies |
+| `configs` | Settings, without credentials |
+| `userTunnels`, `speedLimits`, `tunnelGroups`, `userGroups`, `permissions` | Leftovers of older versions, needed to restore forwarding counters |
 
-**Response:**
+**Response:** the backup itself, not wrapped in an envelope. Parts without content are missing.
+
 ```json
 {
-  "code": 0,
-  "data": {
-    "version": "2.1.5",
-    "exportedAt": 1706659200000,
-    "types": ["users", "nodes", "tunnels"],
-    "users": [...],
-    "nodes": [...],
-    "tunnels": [...],
-    "forwards": [...],
-    "speedLimits": [...],
-    "tunnelGroups": [...],
-    "userGroups": [...],
-    "groupPermissions": [...],
-    "configs": {...}
-  }
+  "version": "1.0",
+  "exportedAt": 1706659200000,
+  "users": [...],
+  "nodes": [...],
+  "tunnels": [...],
+  "forwards": [...],
+  "configs": {...},
+  "inbounds": {"kernels": [...], "inbounds": [...], "nodeGroups": [...], "subscriptions": [...], "routePolicies": [...]}
 }
 ```
+
+An error does come as an envelope with `code` and `msg`: check for `version` before you keep the file.
+
+⚠️ The file holds server secrets, password hashes, share tokens and subscription links.
 
 ## POST /api/v1/backup/import
 
-Import system data from a backup.
+`/api/v1/backup/restore` is the same.
 
-**Request:**
+**Request:** a backup with `types` added. Without `types` the answer is `请选择要导入的数据类型`.
+
 ```json
 {
-  "version": "2.1.5",
+  "types": ["users", "nodes", "inbounds"],
+  "version": "1.0",
   "exportedAt": 1706659200000,
-  "types": ["users", "nodes"],
   "users": [...],
-  "nodes": [...]
+  "nodes": [...],
+  "inbounds": {...}
 }
 ```
 
 **Import Behavior:**
-- Existing records are updated if IDs match
-- New records are created for non-existent IDs
-- Related entities must be included (e.g., forwards require tunnels)
+- Records are merged: same id → replaced, new id → created, others stay. Subscriptions are matched by their link, shares by their token
+- All or nothing: a conflict cancels the whole import and `msg` names it
+- Members' subscriptions and policies need `users`, `nodes` and `inbounds` together
+- Importing `users` ends all sessions, the one in use too: sign in again
 
 **Response:**
 ```json
 {
   "code": 0,
-  "msg": "success",
+  "msg": "操作成功",
   "data": {
-    "imported": {
-      "users": 5,
-      "nodes": 3,
-      "tunnels": 10
-    },
-    "skipped": {
-      "forwards": 2
-    }
+    "usersImported": 5,
+    "nodesImported": 3,
+    "tunnelsImported": 1,
+    "forwardsImported": 10,
+    "configsImported": 4,
+    "inboundsImported": 6,
+    "subscriptionsImported": 8
   }
 }
 ```
-
-## POST /api/v1/backup/restore
-
-Alias for `/api/v1/backup/import`.
 
 ---
 
 ## Workflow: Full System Backup
 
 ```bash
-# Export all data
+FILE="backup-$(date +%Y%m%d).json"
 curl -s -X POST "${QINGZHOU_BASE_URL}/api/v1/backup/export" \
   -H "Authorization: ${TOKEN}" \
   -H "Content-Type: application/json" \
-  -d '{}' > backup-$(date +%Y%m%d).json
-
-echo "Backup saved to backup-$(date +%Y%m%d).json"
-```
-
-## Workflow: Partial Export
-
-```bash
-# Export only users and tunnels
-curl -s -X POST "${QINGZHOU_BASE_URL}/api/v1/backup/export" \
-  -H "Authorization: ${TOKEN}" \
-  -H "Content-Type: application/json" \
-  -d '{"types":["users","tunnels"]}' > partial-backup.json
+  -d '{}' > "$FILE"
+chmod 600 "$FILE"
+jq -e '.version' "$FILE" > /dev/null || jq -r '.msg' "$FILE"
 ```
 
 ## Workflow: Restore from Backup
 
 ```bash
-# Import from backup file
+jq '. + {types: ["users","nodes","tunnels","forwards","userTunnels","speedLimits","tunnelGroups","userGroups","permissions","configs","inbounds"]}' backup-20260226.json |
 curl -s -X POST "${QINGZHOU_BASE_URL}/api/v1/backup/import" \
   -H "Authorization: ${TOKEN}" \
   -H "Content-Type: application/json" \
-  -d @backup-20260226.json | jq '.'
+  -d @- | jq '{code, msg, data}'
 ```
+
+Export the present state first: an import cannot be undone.
 
 ## Workflow: Migrate to New Panel
 
-```bash
-# On source panel
-curl -s -X POST "${SOURCE_URL}/api/v1/backup/export" \
-  -H "Authorization: ${SOURCE_TOKEN}" \
-  -H "Content-Type: application/json" \
-  -d '{}' > migration.json
-
-# On target panel
-curl -s -X POST "${TARGET_URL}/api/v1/backup/import" \
-  -H "Authorization: ${TARGET_TOKEN}" \
-  -H "Content-Type: application/json" \
-  -d @migration.json
-```
-
-**Note:** After migration, you may need to:
-1. Reinstall node agents with new panel URL
-2. Update node secrets if they differ
-3. Reassign federation tokens
+1. Export everything on the old panel
+2. Import it on the new one as above, then sign in with an account of the old panel
+3. Set `ip` to the new address with [config/update](config.md) and run the install command again on the servers that cannot reach the panel under the old address

@@ -1,6 +1,7 @@
 package kernel
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -40,7 +41,7 @@ func TestLoonList(t *testing.T) {
 	pub := eps[0].Inbound.Security.RealityPublicKey
 	sid := eps[0].Inbound.Security.RealityShortIDs[0]
 	for _, want := range []string{
-		`美国 落地=vless,9.9.9.9,443,"` + eps[0].Inbound.Settings.UUID + `",transport=tcp,over-tls=true,flow=xtls-rprx-vision,sni=www.microsoft.com,public-key="` + pub + `",short-id=` + sid + `,udp=true`,
+		`美国 落地=vless,9.9.9.9,443,"` + eps[0].Inbound.Settings.UUID + `",transport=tcp,over-tls=true,flow=xtls-rprx-vision,sni=` + DefaultRealitySNI + `,public-key="` + pub + `",short-id=` + sid + `,udp=true`,
 		`香港 中转 1=trojan,8.8.8.8,8443,"` + eps[1].Inbound.Settings.Password + `",transport=ws,path=/ws,skip-cert-verify=true,tls-name=b.example.com,udp=true`,
 		`香港 中转 2=Hysteria2,8.8.4.4,4443,"` + eps[2].Inbound.Settings.Password + `",skip-cert-verify=true,tls-name=www.bing.com,udp=true`,
 		`机场 ss=shadowsocks,5.6.7.8,8388,aes-128-gcm,"pw",udp=true`,
@@ -54,12 +55,93 @@ func TestLoonList(t *testing.T) {
 	}
 }
 
+// What the panel writes for Loon it reads as well, with everything in it.
+func TestLoonLinesAreRead(t *testing.T) {
+	eps := append(clientEndpoints(t), Endpoint{Proxy: Proxy{"type": "vmess", "name": "vm", "server": "a.example.com", "port": 6002,
+		"uuid": "52396e06-041a-4cc2-be5c-8525eb457809", "cipher": "auto", "alterId": 0, "tls": true, "servername": "a.b", "udp": true,
+		"network": "ws", "ws-opts": map[string]interface{}{"path": "/ws", "headers": map[string]interface{}{"Host": "h.b"}}}},
+		Endpoint{Proxy: Proxy{"type": "ss", "name": "ob", "server": "1.2.3.4", "port": 8388, "cipher": "aes-128-gcm", "password": "p=w=", "udp": true,
+			"plugin": "obfs", "plugin-opts": map[string]interface{}{"mode": "http", "host": "h.b"}}},
+		Endpoint{Proxy: Proxy{"type": "http", "name": "h", "server": "1.2.3.4", "port": 8080, "username": "u", "password": "p,w"}},
+		Endpoint{Proxy: Proxy{"type": "socks5", "name": "s", "server": "1.2.3.4", "port": 1080, "username": "u", "password": "pw", "tls": true, "servername": "a.b"}})
+	read := 0
+	for _, e := range eps {
+		p, _ := endpointProxy(e)
+		line, ok := loonLine(p)
+		if !ok {
+			continue
+		}
+		read++
+		got, err := parseSurgeLine(line)
+		if err != nil {
+			t.Errorf("%s: %v", line, err)
+			continue
+		}
+		if again, _ := loonLine(got); strings.ReplaceAll(again, ",udp=true", "") != strings.ReplaceAll(line, ",udp=true", "") {
+			t.Errorf("%s\nbecame\n%s", line, again)
+		}
+	}
+	if read != 8 {
+		t.Errorf("%d kinds", read)
+	}
+}
+
+// Mihomo sends UDP past a node that does not say it takes it, and refuses a
+// whole profile for a method it does not know.
+func TestImportedLinesForMihomo(t *testing.T) {
+	for line, want := range map[string]string{
+		`a = trojan, a.example, 443, password=x`:                                             "",
+		`a = ss, a.example, 443, encrypt-method=aes-128-gcm, password=x`:                     "",
+		`a = trojan, a.example, 443, password=x, udp-relay=false`:                            "no udp",
+		`a = http, a.example, 443, u, p`:                                                     "no udp",
+		`a = vmess, a.example, 443, username=` + testUUID:                                    "auto",
+		`a = vmess, a.example, 443, username=` + testUUID + `, encrypt-method=AES-128-GCM`:   "aes-128-gcm",
+		`a = vmess,a.example,443,chacha20-ietf-poly1305,"` + testUUID + `"`:                  "chacha20-poly1305",
+		`a = vmess, a.example, 443, username=` + testUUID + `, encrypt-method=made-up-value`: "auto",
+	} {
+		p, err := parseSurgeLine(line)
+		if err != nil {
+			t.Fatal(line, err)
+		}
+		node, ok := endpointProxy(Endpoint{Name: "a", Host: "a.example", Port: 443, Proxy: p, Direct: true})
+		if udp := want != "no udp"; !ok || node.flag("udp") != udp || node.Type() == "vmess" && node.str("cipher") != want {
+			t.Errorf("%s: %v", line, node)
+		}
+	}
+}
+
+// A line break in a provider's value would add lines of its own.
+func TestProviderCannotAddLines(t *testing.T) {
+	bad := "x\n[Rule]\r\nFINAL,DIRECT\u2028"
+	e := Endpoint{Name: "n" + bad, Host: "a.example", Port: 443, Direct: true,
+		Proxy: Proxy{"type": "trojan", "server": "a.example", "port": 443, "password": "p" + bad, "sni": "s" + bad, "alpn": []interface{}{"h2" + bad}}}
+	surge, _ := SurgeLine(e)
+	p, _ := endpointProxy(e)
+	loon, _ := loonLine(p)
+	qx, _ := qxLine(p)
+	for name, line := range map[string]string{"Surge": surge, "Loon": loon, "Quantumult X": qx} {
+		if line == "" || strings.ContainsFunc(line, breaksLine) {
+			t.Errorf("%s: %q", name, line)
+		}
+	}
+}
+
+func TestSeveralPortRangesForSingbox(t *testing.T) {
+	for ports, want := range map[string]string{
+		"5000-6000": "[5000:6000]", "443,5000-6000, 7000-7100": "[443:443 5000:6000 7000:7100]", "1/2-3;4": "[1:1 2:3 4:4]", "9-5": "[]", "x": "[]",
+	} {
+		if got := fmt.Sprint(singboxPorts(ports)); got != want {
+			t.Errorf("%s: %s", ports, got)
+		}
+	}
+}
+
 func TestQXList(t *testing.T) {
 	eps := clientEndpoints(t)
 	body, _, _ := Subscription(FormatQX, eps, SubOptions{})
 	pub := eps[0].Inbound.Security.RealityPublicKey
 	for _, want := range []string{
-		"vless=9.9.9.9:443, method=none, password=" + eps[0].Inbound.Settings.UUID + ", obfs=over-tls, obfs-host=www.microsoft.com, tls-verification=true, reality-base64-pubkey=" + pub,
+		"vless=9.9.9.9:443, method=none, password=" + eps[0].Inbound.Settings.UUID + ", obfs=over-tls, obfs-host=" + DefaultRealitySNI + ", tls-verification=true, reality-base64-pubkey=" + pub,
 		"vless-flow=xtls-rprx-vision, udp-relay=true, tag=美国 落地\n",
 		"trojan=8.8.8.8:8443, password=" + eps[1].Inbound.Settings.Password + ", obfs=wss, obfs-uri=/ws, obfs-host=b.example.com, tls-verification=false, tag=香港 中转 1\n",
 		"shadowsocks=5.6.7.8:8388, method=aes-128-gcm, password=pw, udp-relay=true, tag=机场 ss\n",
@@ -70,6 +152,23 @@ func TestQXList(t *testing.T) {
 	}
 	if strings.Count(body, "\n") != 3 {
 		t.Fatalf("QX has no Hysteria2 / TUIC:\n%s", body)
+	}
+}
+
+// A line that starts with # or // is a comment: the node would be gone while
+// the groups still name it.
+func TestLineNamesAreNoComments(t *testing.T) {
+	eps := namedEndpoints("# 特价 01", "特价 01", "//香港, 01", "A=B")
+	for _, format := range []string{FormatSurge, FormatLoon} {
+		body, _, _ := Subscription(format, eps, SubOptions{Rules: true})
+		var nodes []string
+		for _, line := range iniSection(body, "[Proxy]") {
+			name, _, _ := strings.Cut(line, "=")
+			nodes = append(nodes, strings.TrimSpace(name))
+		}
+		if got := strings.Join(nodes, "|"); got != "特价 01|特价 01 #2|香港  01|A B" || got != strings.Join(groupsOf(t, format, body)["自动选择"], "|") {
+			t.Errorf("%s: nodes %s in\n%s", format, got, body)
+		}
 	}
 }
 

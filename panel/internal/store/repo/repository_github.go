@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"go-backend/internal/store/model"
+
 	"gorm.io/gorm"
 )
 
@@ -73,6 +74,21 @@ func (r *Repository) checkAdminLogin(disablingPassword bool) error {
 		return fmt.Errorf("管理员 %s 还没有绑定 GitHub，请先开启管理员密码登录，再到「账号与登录」绑定 GitHub", strings.Join(unbound, "、"))
 	}
 	return nil
+}
+
+// keepPasswordLogin switches password login on again when a restore has
+// switched it off for an administrator without GitHub. Backups do not carry
+// those links, so on a new panel nobody could sign in.
+func (r *Repository) keepPasswordLogin(now int64) (bool, error) {
+	cfg, err := r.AdminLoginSettings()
+	if err != nil || !cfg.PasswordDisabled {
+		return false, err
+	}
+	unbound, err := r.ListAdminsWithoutGithub()
+	if err != nil || len(unbound) == 0 {
+		return false, err
+	}
+	return true, r.UpsertConfig("admin_password_login_disabled", "false", now)
 }
 
 func (r *Repository) SavePanelSettings(values map[string]string, now int64) error {

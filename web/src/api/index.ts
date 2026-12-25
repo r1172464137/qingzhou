@@ -40,7 +40,6 @@ import type {
   SplitRule,
   InboundShareEntry,
   InboundRelayApiItem,
-  SubInfoApiData,
   RelayLatency,
 } from "./types";
 
@@ -83,7 +82,7 @@ export interface PasskeyItem {
 }
 
 export const getPasskeyStatus = () =>
-  Network.post<{ enabled: boolean }>("/user/passkey/status");
+  Network.read<{ enabled: boolean }>("/user/passkey/status");
 export const beginPasskeyLogin = () =>
   Network.post<PasskeyOptions>("/user/passkey/login/begin", {});
 export const finishPasskeyLogin = (sessionId: string, credential: unknown) =>
@@ -104,7 +103,7 @@ export const finishPasskeyRegistration = (
     name,
   });
 export const listPasskeys = () =>
-  Network.post<PasskeyItem[]>("/user/passkey/list");
+  Network.read<PasskeyItem[]>("/user/passkey/list");
 export const deletePasskey = (id: string, password: string) =>
   Network.post("/user/passkey/delete", { id, password });
 
@@ -119,20 +118,20 @@ export interface LoginMethods {
   password: boolean;
   github: boolean;
   passkey: boolean;
+  /** Whether a password takes a captcha; missing before the panel answers. */
+  captcha?: boolean;
 }
 
 export const getPublicBootstrap = () =>
-  Network.post<{ brand: Record<string, string>; methods: LoginMethods }>(
+  Network.read<{ brand: Record<string, string>; methods: LoginMethods }>(
     "/public/bootstrap",
   );
-export const getGithubStatus = () =>
-  Network.post<{ enabled: boolean }>("/user/github/status");
 export const beginGithubLogin = (redirectUri: string) =>
   Network.post<{ url: string }>("/user/github/login/begin", { redirectUri });
 export const finishGithubLogin = (code: string, state: string) =>
   Network.post<LoginResponse>("/user/github/login/finish", { code, state });
 export const getGithubInfo = () =>
-  Network.post<GithubInfo>("/user/github/info");
+  Network.read<GithubInfo>("/user/github/info");
 export const beginGithubBind = (redirectUri: string, password: string) =>
   Network.post<{ url: string }>("/user/github/bind/begin", {
     redirectUri,
@@ -156,7 +155,12 @@ export type DashboardInbound = Pick<
   | "external"
   | "uploadBytes"
   | "downloadBytes"
-> & { probeDown: boolean };
+> & {
+  probeDown: boolean;
+  /** Why the last check did not get through: "连接超时"… */
+  probeError?: string;
+  chained?: boolean;
+};
 
 export interface DashboardData {
   nodes: Pick<
@@ -175,7 +179,20 @@ export interface DashboardData {
   >[];
   inbounds: DashboardInbound[];
   relays: number;
+  /** Lines that get traffic through. */
   activeRelays: number;
+  /** Switched on, but a server on the way is offline or did not answer. */
+  brokenRelays?: number;
+  /** Nodes and policies with an exit that is down. */
+  brokenExits?: {
+    kind: "inbound" | "policy";
+    id: number;
+    name: string;
+    exit: string;
+    reason: string;
+    /** Everything goes this way, not only what a rule sends there. */
+    default: boolean;
+  }[];
   subscriptions: Pick<
     SubscriptionItem,
     | "id"
@@ -195,18 +212,17 @@ export interface DashboardData {
 export const issueRealtimeTicket = () =>
   Network.post<{ ticket: string }>("/realtime/ticket");
 
-export const getDashboard = () => Network.post<DashboardData>("/dashboard");
+export const getDashboard = () => Network.read<DashboardData>("/dashboard");
 
-export const getNodeList = () => Network.post<NodeApiItem[]>("/node/list");
+export const getNodeList = () => Network.read<NodeApiItem[]>("/node/list");
 /** Each node's traffic since the 1st of this month (viewer's time zone): id → [in, out]. */
 export const getNodeMonthTraffic = () =>
-  Network.post<Record<string, [number, number]>>("/node/traffic/month", {
+  Network.read<Record<string, [number, number]>>("/node/traffic/month", {
     tzOffset: -new Date().getTimezoneOffset(),
   });
-export const getDashboardNodeExpiryList = () =>
-  Network.post<NodeApiItem[]>("/node/list", {});
+/** A new address is passed on to every server that connects to this one. */
 export const updateNode = (data: NodeMutationPayload) =>
-  Network.post("/node/update", data);
+  Network.post("/node/update", data, { timeout: 300_000 });
 /** Outcome of uninstalling the agent while deleting a server. */
 export type NodeUninstallOutcome = "done" | "pending" | "unsupported";
 export interface NodeDeleteResult {
@@ -246,11 +262,6 @@ export const updateNodeOrder = (data: {
 }) => Network.post("/node/update-order", data);
 export const dismissNodeExpiryReminder = (id: number) =>
   Network.post("/node/dismiss-expiry-reminder", { id });
-export const checkNodeStatus = (nodeId?: number) => {
-  const params = nodeId ? { nodeId } : {};
-
-  return Network.post("/node/check-status", params);
-};
 
 export const upgradeNode = (
   id: number,
@@ -267,13 +278,15 @@ export const batchUpgradeNodes = (
   version?: string,
   channel: ReleaseChannel = "stable",
 ) =>
-  Network.post(
+  Network.post<{
+    results: { id: number; success: boolean; message: string }[];
+  }>(
     "/node/batch-upgrade",
     { ids, version: version || "", channel },
     { timeout: 15 * 60 * 1000 },
   );
 export const getNodeReleases = (channel: ReleaseChannel = "stable") =>
-  Network.post<NodeReleaseApiItem[]>("/node/releases", { channel });
+  Network.read<NodeReleaseApiItem[]>("/node/releases", { channel });
 export const rollbackNode = (id: number) =>
   Network.post("/node/rollback", { id });
 
@@ -373,23 +386,17 @@ export const nodeTune = (
 export const testNodeNftables = (nodeId: number) =>
   Network.post("/node/nftables/test", { nodeId });
 export const reconcileNodeNftables = (nodeId: number) =>
-  Network.post("/node/nftables/reconcile", { nodeId });
-export const clearNodeNftables = (nodeId: number) =>
-  Network.post("/node/nftables/clear", { nodeId });
+  Network.post("/node/nftables/reconcile", { nodeId }, { timeout: 60_000 });
 
 // 隧道CRUD操作 - 全部使用POST请求
 export const createTunnel = (data: TunnelMutationPayload) =>
   Network.post("/tunnel/create", data);
 export const getTunnelList = () =>
-  Network.post<TunnelApiItem[]>("/tunnel/list");
-export const getTunnelById = (id: number) =>
-  Network.post<TunnelApiItem>("/tunnel/get", { id });
+  Network.read<TunnelApiItem[]>("/tunnel/list");
 export const updateTunnel = (data: TunnelMutationPayload) =>
   Network.post("/tunnel/update", data, { timeout: 120_000 });
-export const deleteTunnel = (id: number) =>
-  Network.post("/tunnel/delete", { id });
 export const previewTunnelDelete = (id: number) =>
-  Network.post<TunnelDeletePreviewApiData>("/tunnel/delete-preview", { id });
+  Network.read<TunnelDeletePreviewApiData>("/tunnel/delete-preview", { id });
 export const deleteTunnelWithForwards = (data: {
   id: number;
   action: "replace" | "delete_forwards";
@@ -400,7 +407,7 @@ export const deleteTunnelWithForwards = (data: {
     data,
   );
 export const previewBatchTunnelDelete = (ids: number[]) =>
-  Network.post<TunnelBatchDeletePreviewApiData>(
+  Network.read<TunnelBatchDeletePreviewApiData>(
     "/tunnel/batch-delete-preview",
     {
       ids,
@@ -424,19 +431,14 @@ export const diagnoseTunnel = (tunnelId: number) =>
 export const updateTunnelOrder = (data: {
   tunnels: Array<{ id: number; inx: number }>;
 }) => Network.post("/tunnel/update-order", data);
-
-export const batchAssignUserTunnel = (data: {
-  userId: number;
-  tunnels: Array<{ tunnelId: number; speedId?: number | null }>;
-}) => Network.post("/tunnel/user/batch-assign", data);
 export const userTunnel = () =>
-  Network.post<UserTunnelApiItem[]>("/tunnel/user/tunnel");
+  Network.read<UserTunnelApiItem[]>("/tunnel/user/tunnel");
 
 // 转发CRUD操作 - 全部使用POST请求
 export const createForward = (data: ForwardMutationPayload) =>
   Network.post("/forward/create", data);
 export const getForwardList = () =>
-  Network.post<ForwardApiItem[]>("/forward/list");
+  Network.read<ForwardApiItem[]>("/forward/list");
 export const updateForward = (data: ForwardMutationPayload) =>
   Network.post("/forward/update", data);
 export const deleteForward = (id: number) =>
@@ -465,21 +467,20 @@ export const updateForwardOrder = (data: {
   forwards: Array<{ id: number; inx: number }>;
 }) => Network.post("/forward/update-order", data);
 
+// 退出登录，只结束这一次登录，其他设备不受影响
+export const logout = () => Network.post("/user/logout");
+
 // 修改密码接口
 export const updatePassword = (data: UpdatePasswordPayload) =>
   Network.post("/user/updatePassword", data);
 
-// 重置流量接口
-export const resetUserFlow = (data: { id: number; type: number }) =>
-  Network.post("/user/reset", data);
-
 // 网站配置相关接口
 export const getConfigs = () =>
-  Network.post<Record<string, string>>("/config/list");
+  Network.read<Record<string, string>>("/config/list");
 export const getConfigByName = (name: string) =>
-  Network.post<{ name: string; value: string }>("/config/get", { name });
+  Network.read<{ name: string; value: string }>("/config/get", { name });
 export const getPublicConfigByName = (name: string) =>
-  Network.post<{ name: string; value: string }>("/public/config/get", { name });
+  Network.read<{ name: string; value: string }>("/public/config/get", { name });
 export const updateConfigs = (configMap: Record<string, string>) =>
   Network.post("/config/update", configMap);
 export const updateConfig = (name: string, value: string) =>
@@ -489,7 +490,7 @@ export const getStorageSummary = () =>
   Network.get<StorageSummaryApiData>("/system/storage");
 
 export const getSystemUpgradeVersion = () =>
-  Network.post<SystemUpgradeVersionApiData>("/system/version");
+  Network.read<SystemUpgradeVersionApiData>("/system/version");
 
 export const checkSystemUpgrade = (channel: ReleaseChannel = "stable") =>
   Network.post<SystemUpgradeCheckApiData>("/system/check-updates", {
@@ -505,12 +506,6 @@ export const runSystemUpgrade = (
     { version: version || "", channel },
     { timeout: 60 * 1000 },
   );
-
-export const exportBackupData = () => Network.post("/backup/export");
-export const importBackupData = (data: BackupImportPayload) =>
-  Network.post("/backup/import", data);
-export const restoreBackupData = (data: BackupImportPayload) =>
-  Network.post("/backup/restore", data);
 
 /** Backups uploaded to a private GitHub Gist (see gist_backup.go). */
 export interface GistBackupStatus {
@@ -537,11 +532,11 @@ export interface GithubTokenStatus {
   repo: string;
 }
 export const getGithubTokenStatus = () =>
-  Network.post<GithubTokenStatus>("/config/github-token/status");
+  Network.read<GithubTokenStatus>("/config/github-token/status");
 export const saveGithubToken = (data: { token?: string; clear?: boolean }) =>
   Network.post<null>("/config/github-token/save", data);
 export const getGistBackupStatus = () =>
-  Network.post<GistBackupStatus>("/backup/gist/status");
+  Network.read<GistBackupStatus>("/backup/gist/status");
 /** An empty token or password keeps the saved one. */
 export const saveGistBackup = (data: {
   token?: string;
@@ -567,9 +562,6 @@ export const restoreGistBackup = (data: {
 
 // 验证码相关接口
 export const checkCaptcha = () => Network.post("/captcha/check");
-export const generateCaptcha = () => Network.post(`/captcha/generate`);
-export const verifyCaptcha = (data: { captchaId: string; trackData: string }) =>
-  Network.post("/captcha/verify", data);
 
 // 批量操作接口
 export const batchDeleteForwards = (ids: number[]) =>
@@ -578,8 +570,6 @@ export const batchPauseForwards = (ids: number[]) =>
   Network.post<BatchOperationResult>("/forward/batch-pause", { ids });
 export const batchResumeForwards = (ids: number[]) =>
   Network.post<BatchOperationResult>("/forward/batch-resume", { ids });
-export const batchDeleteTunnels = (ids: number[]) =>
-  Network.post<BatchOperationResult>("/tunnel/batch-delete", { ids });
 export const batchDeleteNodes = (ids: number[], uninstall = false) =>
   Network.post<NodeBatchDeleteResult>("/node/batch-delete", { ids, uninstall });
 export const batchRedeployForwards = (ids: number[]) =>
@@ -642,7 +632,7 @@ export interface BackupTypes {
 export type BackupImportResult = Record<
   `${keyof BackupTypes | "subscriptions"}Imported`,
   number
-> & { subscriptionsRebased: number };
+> & { subscriptionsRebased: number; passwordLoginKept?: boolean };
 
 export const exportBackup = async (types: string[] = []) => {
   const response = await axios.post<Blob>(
@@ -671,7 +661,12 @@ export const exportBackup = async (types: string[] = []) => {
   const link = document.createElement("a");
 
   link.href = url;
-  const timestamp = new Date().toISOString().slice(0, 19).replace(/[:-]/g, "");
+  const now = new Date();
+  // The local time, which people look for, in the form of toISOString.
+  const timestamp = new Date(now.getTime() - now.getTimezoneOffset() * 60_000)
+    .toISOString()
+    .slice(0, 19)
+    .replace(/[:-]/g, "");
 
   link.setAttribute("download", `backup_${timestamp}.json`);
   document.body.appendChild(link);
@@ -682,12 +677,6 @@ export const exportBackup = async (types: string[] = []) => {
 
 export const importBackup = (data: BackupImportPayload) =>
   Network.post<BackupImportResult>("/backup/import", data);
-
-export interface AnnouncementData {
-  content: string;
-  enabled: number;
-  update_time?: number;
-}
 
 export const getNodeMetrics = (
   nodeId: number,
@@ -705,9 +694,6 @@ export const getNodeMetrics = (
     { timeout: 60_000 },
   );
 };
-
-export const getNodeMetricsLatest = (nodeId: number) =>
-  Network.get<NodeMetricApiItem>(`/monitor/nodes/${nodeId}/metrics/latest`);
 
 export const getTunnelMetrics = (
   tunnelId: number,
@@ -794,9 +780,9 @@ export const getMonitorNodes = () =>
 
 // 代理内核 / 入站（节点服务）
 export const getKernelCapabilities = () =>
-  Network.post<KernelCapabilitiesApiData>("/kernel/capabilities");
+  Network.read<KernelCapabilitiesApiData>("/kernel/capabilities");
 export const getKernelList = (nodeId?: number) =>
-  Network.post<KernelApiItem[]>("/kernel/list", nodeId ? { nodeId } : {});
+  Network.read<KernelApiItem[]>("/kernel/list", nodeId ? { nodeId } : {});
 export const getKernelVersions = (kernelType: string) =>
   Network.post<
     { version: string; prerelease: boolean; publishedAt?: string }[]
@@ -806,16 +792,16 @@ export const installKernel = (data: {
   nodeId: number;
   kernelType: string;
   version: string;
-}) => Network.post("/kernel/install", data);
+}) => Network.post("/kernel/install", data, { timeout: 300_000 });
 export const controlKernel = (
   id: number,
   action: "start" | "stop" | "restart" | "remove",
   force = false,
 ) => Network.post("/kernel/control", { id, action, force });
 export const getKernelLogs = (id: number) =>
-  Network.post<KernelStateApiData>("/kernel/logs", { id });
+  Network.read<KernelStateApiData>("/kernel/logs", { id });
 export const getInboundList = () =>
-  Network.post<InboundApiItem[]>("/inbound/list");
+  Network.read<InboundApiItem[]>("/inbound/list");
 export const createInbound = (data: InboundMutationPayload) =>
   Network.post<{ id: number }>("/inbound/create", data, { timeout: 300_000 });
 export const updateInbound = (data: InboundMutationPayload) =>
@@ -910,7 +896,7 @@ export interface SubTemplateCategory {
   presets: string[];
 }
 export const getSubTemplateCatalog = () =>
-  Network.post<SubTemplateCategory[]>("/subscription/template/catalog");
+  Network.read<SubTemplateCategory[]>("/subscription/template/catalog");
 
 /** An icon subscription (Quantumult X / Loon / BoxJs format) to pick group icons from. */
 export interface SubIconLibrary {
@@ -929,7 +915,7 @@ export const getSubIconLibraries = () =>
     defaults: Record<string, string>;
   }>("/subscription/icon-library/list");
 export const getSubIconLibraryIcons = (url: string) =>
-  Network.post<{ name: string; icons: SubIconLibraryIcon[] }>(
+  Network.read<{ name: string; icons: SubIconLibraryIcon[] }>(
     "/subscription/icon-library/icons",
     { url },
   );
@@ -983,7 +969,7 @@ export interface SubTemplateDraft {
   sourceUrl: string;
 }
 export const getSubTemplates = () =>
-  Network.post<SubTemplate[]>("/subscription/template/list");
+  Network.read<SubTemplate[]>("/subscription/template/list");
 export const checkSubTemplate = (
   data: Omit<SubTemplateDraft, "id" | "name"> & { subscriptionId?: number },
 ) =>
@@ -1063,7 +1049,7 @@ export interface SubPreviewItem {
   own?: boolean;
 }
 export const getSubscriptions = () =>
-  Network.post<{
+  Network.read<{
     items: SubscriptionItem[];
     regions: string[];
     ruleGroups: SubRuleGroup[];
@@ -1097,7 +1083,7 @@ export const changeSubscription = (
     { timeout: 300_000 },
   );
 export const deleteSubscription = (id: number, expectedTime?: number) =>
-  Network.post("/subscription/delete", { id, expectedTime });
+  Network.post<null>("/subscription/delete", { id, expectedTime });
 export const resetSubscription = (id: number, expectedTime?: number) =>
   Network.post<SubscriptionItem>("/subscription/reset", { id, expectedTime });
 /** A subscription as the user it is assigned to sees it. */
@@ -1129,7 +1115,7 @@ export interface UserSubscription {
   sharedCredentials: boolean;
 }
 export const getMySubscriptions = () =>
-  Network.post<UserSubscription[]>("/user/subscription/list");
+  Network.read<UserSubscription[]>("/user/subscription/list");
 export const resetMySubscription = (id: number) =>
   Network.post<UserSubscription>("/user/subscription/reset", { id });
 
@@ -1171,15 +1157,15 @@ export interface TrafficSummary {
   down: number;
 }
 export const getTrafficSummary = (range: SubTrafficRange) =>
-  Network.post<TrafficSummary>("/subscription/traffic/summary", {
+  Network.read<TrafficSummary>("/subscription/traffic/summary", {
     range,
     tzOffset: -new Date().getTimezoneOffset(),
   });
 
 export const getSubscriptionTraffic = (id: number, range: SubTrafficRange) =>
-  Network.post<SubTraffic>("/subscription/traffic", trafficQuery(id, range));
+  Network.read<SubTraffic>("/subscription/traffic", trafficQuery(id, range));
 export const getMySubscriptionTraffic = (id: number, range: SubTrafficRange) =>
-  Network.post<SubTraffic>(
+  Network.read<SubTraffic>(
     "/user/subscription/traffic",
     trafficQuery(id, range),
   );
@@ -1212,7 +1198,7 @@ export interface RemoteSyncResult {
   errors: string[];
 }
 export const getRemoteSources = () =>
-  Network.post<RemoteSourceItem[]>("/subscription/source/list");
+  Network.read<RemoteSourceItem[]>("/subscription/source/list");
 export const saveRemoteSource = (data: {
   id?: number;
   name: string;
@@ -1263,7 +1249,7 @@ export interface SubPreview {
   >;
 }
 export const previewSubscription = (data: SubscriptionDraft) =>
-  Network.post<SubPreview>("/subscription/preview", data);
+  Network.read<SubPreview>("/subscription/preview", data);
 
 /** A node group's processing (the node half of SubPipeline). */
 export type NodeGroupOptions = Pick<
@@ -1309,7 +1295,7 @@ export interface NodeGroupPreview {
   scriptError: string;
 }
 export const getNodeGroups = () =>
-  Network.post<{ items: NodeGroupItem[]; regions: string[] }>(
+  Network.read<{ items: NodeGroupItem[]; regions: string[] }>(
     "/subscription/group/list",
   );
 export const saveNodeGroup = (data: NodeGroupDraft) =>
@@ -1321,7 +1307,7 @@ export const deleteNodeGroup = (id: number) =>
 export const orderNodeGroups = (ids: number[]) =>
   Network.post("/subscription/group/order", { ids });
 export const previewNodeGroup = (data: NodeGroupDraft) =>
-  Network.post<NodeGroupPreview>("/subscription/group/preview", data);
+  Network.read<NodeGroupPreview>("/subscription/group/preview", data);
 
 export const testNotify = (data: {
   telegramToken: string;
@@ -1351,10 +1337,10 @@ export const setNodeLatencyTargets = (data: {
 }) => Network.post("/node/latency/targets", data, { timeout: 60000 });
 /** A node's latency to each reference point over the last hours. */
 export const getNodeLatencyHistory = (id: number, hours: number) =>
-  Network.post<LatencyTrend>("/node/latency/history", { id, hours });
+  Network.read<LatencyTrend>("/node/latency/history", { id, hours });
 /** A node's last return-route traces to the reference points. */
 export const getNodeRoute = (id: number) =>
-  Network.post<NodeRoute | null>("/node/route", { id });
+  Network.read<NodeRoute | null>("/node/route", { id });
 /** Traces a node's return routes now (one reference point at a time). */
 export const probeNodeRoute = (id: number) =>
   Network.post<NodeRoute | null>(
@@ -1405,11 +1391,9 @@ export const updateExternalInbound = (data: {
   relayOnly: boolean;
 }) => Network.post("/inbound/external/update", data);
 export const getInboundShare = (id: number) =>
-  Network.post<InboundShareEntry[]>("/inbound/share", { id });
-export const getSubInfo = (reset = false) =>
-  Network.post<SubInfoApiData>("/inbound/sub/info", { reset });
+  Network.read<InboundShareEntry[]>("/inbound/share", { id });
 export const getInboundRelays = (inboundId: number) =>
-  Network.post<InboundRelayApiItem[]>("/inbound/relay/list", { inboundId });
+  Network.read<InboundRelayApiItem[]>("/inbound/relay/list", { inboundId });
 /** Measures relay lines (all when ids is empty) and their entry nodes now. */
 export const probeInboundRelays = (ids: number[] = []) =>
   Network.post<Record<string, RelayLatency>>(
@@ -1543,9 +1527,6 @@ export interface PublicStatus {
   };
 }
 
-export const getPublicStatus = () =>
-  Network.get<PublicStatus>("/public/status");
-
 // ---------------------------------------------------------------- status page themes
 
 /** A status page theme as the panel lists it (theme.json plus state). */
@@ -1573,7 +1554,7 @@ export interface StatusThemeList {
 const THEME_FETCH_TIMEOUT = 150_000;
 
 export const listStatusThemes = () =>
-  Network.post<StatusThemeList>("/status-theme/list");
+  Network.read<StatusThemeList>("/status-theme/list");
 export const selectStatusTheme = (short: string) =>
   Network.post<null>("/status-theme/select", { short });
 export const deleteStatusTheme = (short: string) =>
@@ -1592,7 +1573,7 @@ export const updateStatusTheme = (short: string) =>
   );
 
 export const getStatusThemeConfig = (short: string) =>
-  Network.post<{ theme: string; values: unknown }>("/status-theme/config/get", {
+  Network.read<{ theme: string; values: unknown }>("/status-theme/config/get", {
     short,
   });
 export const saveStatusThemeConfig = (

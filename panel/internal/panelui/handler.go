@@ -4,6 +4,8 @@ package panelui
 import (
 	"bytes"
 	"compress/gzip"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"io/fs"
 	"mime"
@@ -52,7 +54,7 @@ func New(api http.Handler) (http.Handler, error) {
 		name := strings.TrimPrefix(r.URL.Path, "/")
 		prefix, _, nested := strings.Cut(name, "/")
 		switch prefix {
-		case "api", "s", "flow", "system-info", "status", "error":
+		case "gw", "api", "s", "flow", "system-info", "status", "error":
 			api.ServeHTTP(w, r)
 			return
 		}
@@ -64,7 +66,7 @@ func New(api http.Handler) (http.Handler, error) {
 
 		w.Header().Set("Cache-Control", "no-cache")
 		if prefix != "assets" && prefix != "images" && (name == "index.html" || path.Ext(name) == "") {
-			http.ServeContent(w, r, "index.html", time.Time{}, bytes.NewReader(index))
+			serveCurrent(w, r, "index.html", index)
 			return
 		}
 
@@ -95,12 +97,29 @@ func New(api http.Handler) (http.Handler, error) {
 					return
 				}
 			}
+			static.ServeHTTP(w, r)
+			return
+		}
+		data, err := fs.ReadFile(web, name)
+		if err != nil {
+			http.NotFound(w, r)
+			return
 		}
 		if name == "manifest.webmanifest" {
 			w.Header().Set("Content-Type", "application/manifest+json")
 		}
-		static.ServeHTTP(w, r)
+		serveCurrent(w, r, name, data)
 	}), nil
+}
+
+// serveCurrent sends a file whose name stays the same, unless the browser has
+// this content already. A date would not do: when an older version is put back,
+// or the new files were built before the old ones were copied, the browser
+// would hear that nothing has changed.
+func serveCurrent(w http.ResponseWriter, r *http.Request, name string, data []byte) {
+	sum := sha256.Sum256(data)
+	w.Header().Set("ETag", `"`+hex.EncodeToString(sum[:12])+`"`)
+	http.ServeContent(w, r, name, time.Time{}, bytes.NewReader(data))
 }
 
 func acceptsGzip(header string) bool {

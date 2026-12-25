@@ -25,12 +25,11 @@ var (
 
 const reachProbeParallel = 16
 
-// reachProbe is the last TCP reachability check of an inbound (one the panel
+// reachProbe is the last reachability check of an inbound (one the panel
 // built or an imported node), made from the panel server. Inbounds the panel
 // cannot meaningfully dial are skipped: UDP-only protocols (Hysteria2,
-// TUIC), loopback listeners, relay-whitelisted ports, and built inbounds
-// whose node is offline or whose kernel is not running (those already show,
-// and alert, as such).
+// TUIC, WireGuard), loopback listeners, relay-whitelisted ports, and built inbounds
+// whose node is offline or which have not started (those already show as such).
 type reachProbe struct {
 	OK        bool   `json:"ok"`
 	Skipped   bool   `json:"skipped,omitempty"`
@@ -162,9 +161,9 @@ func (s *reachProbeStore) replaceRound(results map[int64]reachProbe, all bool, s
 // share host, else their node's server IP (as chainEndpoint does); the panel
 // is not on a relay whitelist, so whitelisted ports would always look down.
 // builtNode reports a built inbound's node server IP and whether its node is
-// online with the kernel running.
+// online and has started it.
 func reachProbeHost(row *model.NodeInbound, builtNode func(row *model.NodeInbound) (ip string, live bool)) string {
-	if row.Protocol == kernel.ProtocolHysteria2 || row.Protocol == kernel.ProtocolTUIC {
+	if (kernel.Inbound{Protocol: row.Protocol}).Network() == "udp" {
 		return ""
 	}
 	if isExternalInbound(row) {
@@ -198,7 +197,7 @@ func panelNoRoute(err error) bool {
 		errors.Is(err, syscall.EAFNOSUPPORT)
 }
 
-func probeInboundAt(ctx context.Context, host string, port int) (reachProbe, error) {
+func probeInboundAt(ctx context.Context, host string, port int, site string) (reachProbe, error) {
 	now := time.Now()
 	if host == "" {
 		return reachProbe{Skipped: true, CheckedAt: now.UnixMilli()}, nil
@@ -210,10 +209,13 @@ func probeInboundAt(ctx context.Context, host string, port int) (reachProbe, err
 		}
 		return reachProbe{Error: probeErrorText(err), CheckedAt: time.Now().UnixMilli()}, nil
 	}
-	_ = conn.Close()
+	defer conn.Close()
 	latency := time.Since(now).Milliseconds()
 	if latency < 1 {
 		latency = 1
+	}
+	if site != "" && !siteAnswers(ctx, conn, site) {
+		return reachProbe{Error: siteUnusable, CheckedAt: time.Now().UnixMilli()}, nil
 	}
 	return reachProbe{OK: true, LatencyMs: latency, CheckedAt: time.Now().UnixMilli()}, nil
 }
@@ -269,21 +271,18 @@ func (h *Handler) probeInboundReach(ctx context.Context, ids []int64) (map[int64
 		}
 		targets = append(targets, row)
 	}
+	states, err := h.shownNodeStates(rows)
+	if err != nil {
+		return nil, err
+	}
 	nodes := make(map[int64]*model.Node)
-	kernelRunning := make(map[int64]bool)
 	builtNode := func(row *model.NodeInbound) (string, bool) {
 		node, ok := nodes[row.NodeID]
 		if !ok {
 			node, _ = h.repo.GetNodeByID(row.NodeID)
 			nodes[row.NodeID] = node
 		}
-		running, ok := kernelRunning[row.KernelID]
-		if !ok {
-			k, _ := h.repo.GetNodeKernel(row.KernelID)
-			running = k != nil && k.Status == kernelStatusRunning
-			kernelRunning[row.KernelID] = running
-		}
-		if node == nil || node.Status != 1 || !running {
+		if node == nil || states[row.ID].status != kernelStatusRunning {
 			return "", false
 		}
 		return inboundShareAddress(row, node), true
@@ -306,7 +305,7 @@ func (h *Handler) probeInboundReach(ctx context.Context, ids []int64) (map[int64
 		go func(row model.NodeInbound) {
 			defer wg.Done()
 			defer func() { <-sem }()
-			p, err := probeInboundAt(ctx, hosts[row.ID], row.Port)
+			p, err := probeInboundAt(ctx, hosts[row.ID], row.Port, borrowedSite(&row))
 			if errors.Is(err, errPanelNoRoute) && !isExternalInbound(&row) {
 				p = h.probeInboundFromNode(row.NodeID, hosts[row.ID], row.Port)
 			}
@@ -358,6 +357,9 @@ func (h *Handler) runReachProbeLoop(ctx context.Context) {
 		}
 		if _, err := h.probeRelayLatency(ctx, nil); err != nil && ctx.Err() == nil {
 			log.Printf("relay latency probe failed: %v", err)
+		}
+		if err := h.probeExits(ctx); err != nil && ctx.Err() == nil {
+			log.Printf("exit probe failed: %v", err)
 		}
 		if _, err := h.traceNodeRoutes(ctx, nil, false); err != nil && ctx.Err() == nil {
 			log.Printf("node route trace failed: %v", err)

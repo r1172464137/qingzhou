@@ -3,6 +3,7 @@ package repo
 import (
 	"math"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -206,7 +207,7 @@ func TestNftCounterStateUpsertSkipsCountersAboveInt64(t *testing.T) {
 	}
 }
 
-func TestListNftablesNodesForCollectionReturnsActiveNftablesWithSSHOrdered(t *testing.T) {
+func TestListNftablesNodeIDsReturnsOfflineServersToo(t *testing.T) {
 	r, err := Open(filepath.Join(t.TempDir(), "nft-collection.db"))
 	if err != nil {
 		t.Fatalf("open repo: %v", err)
@@ -218,43 +219,13 @@ func TestListNftablesNodesForCollectionReturnsActiveNftablesWithSSHOrdered(t *te
 	seedCollectionNode(t, r, 2, " nftables ", 1, now)
 	seedCollectionNode(t, r, 3, "NFTABLES", 0, now)
 	seedCollectionNode(t, r, 4, "nftables", 1, now)
-	seedCollectionNode(t, r, 5, "nftables", 1, now)
 
-	if err := r.UpsertNodeSSHConfig(4, NftSSHConfigInput{
-		Host:     "203.0.113.4",
-		Port:     2222,
-		Username: "root",
-		AuthType: "password",
-		Password: "secret-4",
-		SudoMode: "none",
-	}, now); err != nil {
-		t.Fatalf("upsert ssh config 4: %v", err)
-	}
-	if err := r.UpsertNodeSSHConfig(2, NftSSHConfigInput{
-		Host:     "203.0.113.2",
-		Port:     22,
-		Username: "admin",
-		AuthType: "private_key",
-		SudoMode: "sudo",
-	}, now); err != nil {
-		t.Fatalf("upsert ssh config 2: %v", err)
-	}
-
-	nodes, err := r.ListNftablesNodesForCollection()
+	ids, err := r.ListNftablesNodeIDs()
 	if err != nil {
-		t.Fatalf("ListNftablesNodesForCollection: %v", err)
+		t.Fatalf("ListNftablesNodeIDs: %v", err)
 	}
-	if len(nodes) != 2 {
-		t.Fatalf("expected 2 collection nodes, got %d: %+v", len(nodes), nodes)
-	}
-	if nodes[0].NodeID != 2 || nodes[1].NodeID != 4 {
-		t.Fatalf("expected nodes ordered by id [2 4], got [%d %d]", nodes[0].NodeID, nodes[1].NodeID)
-	}
-	if nodes[0].Config.NodeID != 2 || nodes[0].Config.Host != "203.0.113.2" || nodes[0].Config.Username != "admin" {
-		t.Fatalf("unexpected first config: %+v", nodes[0].Config)
-	}
-	if nodes[1].Config.NodeID != 4 || nodes[1].Config.Port != 2222 || nodes[1].Config.Password.String != "secret-4" {
-		t.Fatalf("unexpected second config: %+v", nodes[1].Config)
+	if !slices.Equal(ids, []int64{2, 3, 4}) {
+		t.Fatalf("expected nodes ordered by id [2 3 4], got %v", ids)
 	}
 }
 

@@ -343,8 +343,8 @@ func containsMethod(method string) bool {
 	return false
 }
 
-// retargetRelays updates the remote address of every managed relay forward
-// of an inbound after its address changed.
+// retargetRelays makes every managed relay forward of an inbound fit it: the
+// address it dials, and whether it sends PROXY protocol.
 func (h *Handler) retargetRelays(row *model.NodeInbound) []string {
 	relays, err := h.repo.ListInboundRelays(row.ID)
 	if err != nil {
@@ -368,11 +368,13 @@ func (h *Handler) retargetRelays(row *model.NodeInbound) []string {
 			problems = append(problems, rel.Name+": "+err.Error())
 			continue
 		}
-		if target == fwd.RemoteAddr {
+		receive, send := normalizeForwardProxyProtocol(fwd.ProxyProtocol, fwd.ProxyProtocolReceive, fwd.ProxyProtocolSend)
+		proxy := relayProxyProtocol(row, send)
+		if target == fwd.RemoteAddr && proxy == send {
 			continue
 		}
 		if err := h.repo.UpdateForward(fwd.ID, fwd.Name, fwd.TunnelID, target, fwd.Strategy, time.Now().UnixMilli(),
-			0, fwd.ProxyProtocolReceive, fwd.ProxyProtocolSend); err != nil {
+			0, receive, proxy); err != nil {
 			problems = append(problems, rel.Name+": "+err.Error())
 			continue
 		}

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -24,6 +25,8 @@ type batchOperationResult struct {
 	SuccessCount int                  `json:"successCount"`
 	FailCount    int                  `json:"failCount"`
 	Failures     []batchFailureDetail `json:"failures,omitempty"`
+	// Warnings are about items that count as done.
+	Warnings []string `json:"warnings,omitempty"`
 }
 
 func appendBatchFailure(failures []batchFailureDetail, id int64, name string, err error) []batchFailureDetail {
@@ -65,7 +68,27 @@ func normalizeBatchFailureReason(reason string) string {
 	if strings.EqualFold(trimmed, errForwardNotFound.Error()) {
 		return "转发不存在"
 	}
-	return trimmed
+	return strings.ReplaceAll(trimmed, "\n", "；") // several errors in one
+}
+
+// writeSaved answers that something is saved, and what could not be delivered.
+func writeSaved(w http.ResponseWriter, warnings []string) {
+	if len(warnings) > 0 {
+		response.WriteJSON(w, response.OK(map[string]interface{}{"warnings": once(warnings)}))
+		return
+	}
+	response.WriteJSON(w, response.OKEmpty())
+}
+
+// once drops repetitions: all rules of a tunnel miss the same server.
+func once(warnings []string) []string {
+	var out []string
+	for _, w := range warnings {
+		if !slices.Contains(out, w) {
+			out = append(out, w)
+		}
+	}
+	return out
 }
 
 func asAnySlice(v interface{}) []interface{} {
@@ -229,20 +252,6 @@ func randomToken(n int) string {
 		return strconv.FormatInt(time.Now().UnixNano(), 16)
 	}
 	return hex.EncodeToString(buf)
-}
-
-func asInt64Slice(v interface{}) []int64 {
-	arr := asAnySlice(v)
-	if len(arr) == 0 {
-		return nil
-	}
-	ids := make([]int64, 0, len(arr))
-	for _, x := range arr {
-		if id := asInt64(x, 0); id > 0 {
-			ids = append(ids, id)
-		}
-	}
-	return ids
 }
 
 func parsePortRangeMinMax(input string) (int, int) {

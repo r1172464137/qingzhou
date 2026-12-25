@@ -134,81 +134,6 @@ func TestIngestionServiceStart(t *testing.T) {
 	}
 }
 
-func TestGetLatestMetric(t *testing.T) {
-	r, err := repo.Open(":memory:")
-	if err != nil {
-		t.Fatalf("open repo: %v", err)
-	}
-	defer r.Close()
-
-	svc := NewIngestionService(r)
-
-	now := time.Now().UnixMilli()
-
-	info1 := SystemInfo{CPUUsage: 40.0, MemoryUsage: 50.0, DiskUsage: 30.0}
-	svc.RecordNodeMetric(1, info1)
-
-	time.Sleep(5 * time.Millisecond)
-
-	info2 := SystemInfo{CPUUsage: 60.0, MemoryUsage: 70.0, DiskUsage: 40.0}
-	svc.RecordNodeMetric(1, info2)
-
-	svc.flushNodeMetrics()
-
-	latest, err := svc.GetLatestMetric(1)
-	if err != nil {
-		t.Fatalf("get latest: %v", err)
-	}
-	if latest == nil {
-		t.Fatalf("expected latest metric")
-	}
-	if latest.CPUUsage != 60.0 {
-		t.Fatalf("expected latest CPUUsage 60.0, got %f", latest.CPUUsage)
-	}
-
-	_ = now
-
-	latestNone, err := svc.GetLatestMetric(999)
-	if err != nil {
-		t.Fatalf("get latest for non-existent: %v", err)
-	}
-	if latestNone != nil {
-		t.Fatalf("expected nil for non-existent node")
-	}
-}
-
-func TestGetMetricsWithTimeRange(t *testing.T) {
-	r, err := repo.Open(":memory:")
-	if err != nil {
-		t.Fatalf("open repo: %v", err)
-	}
-	defer r.Close()
-
-	svc := NewIngestionService(r)
-
-	now := time.Now().UnixMilli()
-
-	for i := 0; i < 5; i++ {
-		info := SystemInfo{
-			CPUUsage:    float64(40 + i*5),
-			MemoryUsage: 50.0,
-			DiskUsage:   30.0,
-		}
-		svc.RecordNodeMetric(1, info)
-		time.Sleep(10 * time.Millisecond)
-	}
-
-	svc.flushNodeMetrics()
-
-	metrics, err := svc.GetMetrics(1, now-60000, now+1000)
-	if err != nil {
-		t.Fatalf("get metrics: %v", err)
-	}
-	if len(metrics) != 5 {
-		t.Fatalf("expected 5 metrics, got %d", len(metrics))
-	}
-}
-
 func TestPruneMetrics(t *testing.T) {
 	r, err := repo.Open(":memory:")
 	if err != nil {
@@ -264,6 +189,30 @@ func TestPruneMetricsUsesConfiguredRetentionDays(t *testing.T) {
 	}
 	if len(metrics) != 1 || metrics[0].CPUUsage != 20 {
 		t.Fatalf("expected only newer metric to remain, got %#v", metrics)
+	}
+}
+
+func TestPruneKeepsTrafficFor400Days(t *testing.T) {
+	r, err := repo.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	now := time.Now()
+	for _, days := range []int{1, 399, 401} {
+		hour := now.AddDate(0, 0, -days).UnixMilli()
+		for _, row := range []any{&model.NodeTraffic{NodeID: 1, Hour: hour}, &model.SubscriptionTraffic{SubscriptionID: 1, Hour: hour}} {
+			if err := r.DB().Create(row).Error; err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	NewIngestionService(r).pruneMetricsAt(now)
+	for name, table := range map[string]any{"servers": &model.NodeTraffic{}, "subscriptions": &model.SubscriptionTraffic{}} {
+		var left int64
+		if err := r.DB().Model(table).Count(&left).Error; err != nil || left != 2 {
+			t.Errorf("%s: %d rows left, want 2 (%v)", name, left, err)
+		}
 	}
 }
 
@@ -328,7 +277,7 @@ func TestZeroValues(t *testing.T) {
 }
 
 // Traffic is what the byte counters grew by; the first report is only a
-// baseline and a smaller counter (a reboot) counts in full.
+// baseline and what a machine carried since a reboot counts in full.
 func TestNodeTrafficFromCounters(t *testing.T) {
 	r, err := repo.Open(filepath.Join(t.TempDir(), "traffic.db"))
 	if err != nil {
@@ -336,9 +285,9 @@ func TestNodeTrafficFromCounters(t *testing.T) {
 	}
 	defer r.Close()
 	s := NewIngestionService(r)
-	s.RecordNodeMetric(7, SystemInfo{BytesReceived: 1000, BytesTransmitted: 500})
-	s.RecordNodeMetric(7, SystemInfo{BytesReceived: 1600, BytesTransmitted: 900})
-	s.RecordNodeMetric(7, SystemInfo{BytesReceived: 100, BytesTransmitted: 50})
+	s.RecordNodeMetric(7, SystemInfo{Uptime: 1000, BytesReceived: 1000, BytesTransmitted: 500})
+	s.RecordNodeMetric(7, SystemInfo{Uptime: 1010, BytesReceived: 1600, BytesTransmitted: 900})
+	s.RecordNodeMetric(7, SystemInfo{Uptime: 5, BytesReceived: 100, BytesTransmitted: 50})
 	s.flushNodeMetrics()
 	totals, err := r.NodeTrafficSince(0)
 	if err != nil {

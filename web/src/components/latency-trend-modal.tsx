@@ -155,7 +155,12 @@ export function LatencyTrendModal({
             <div className="h-52 sm:h-64">
               <ResponsiveContainer height="100%" width="100%">
                 <LineChart data={rows}>
-                  <CartesianGrid strokeDasharray="3 3" />
+                  <CartesianGrid
+                    stroke="currentColor"
+                    strokeDasharray="3 3"
+                    strokeOpacity={0.15}
+                    vertical={false}
+                  />
                   <XAxis
                     dataKey="t"
                     fontSize={11}

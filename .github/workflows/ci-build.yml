@@ -125,7 +125,11 @@ jobs:
 
       - name: Check the panel serves the built-in status theme
         run: |
-          docker run -d --name qingzhou-ci-panel -p 6365:6365 -e JWT_SECRET=ci-secret qingzhou-ci-panel
+          # Without it everybody behind a proxy counts as one address.
+          for image in panel backend; do
+            test "$(docker run --rm --entrypoint printenv "qingzhou-ci-$image" QINGZHOU_CONTAINER)" = 1
+          done
+          docker run -d --name qingzhou-ci-panel -p 6365:6365 -e JWT_SECRET=ci-secret -e QINGZHOU_PLAIN_API=1 qingzhou-ci-panel
           for i in $(seq 1 30); do
             curl -fsS http://127.0.0.1:6365/flow/test >/dev/null 2>&1 && break
             sleep 1
@@ -145,7 +149,10 @@ jobs:
           docker run -d --name frontend --network qingzhou-ci -p 6366:80 qingzhou-ci-frontend
           curl -fsS --retry-all-errors --retry 8 --retry-delay 1 http://127.0.0.1:6366/flow/test | grep -Fx test
           curl -fsS http://127.0.0.1:6366/dashboard | cmp - panel.html
-          curl -fsS http://127.0.0.1:6366/api/v1/member/list | grep -q '"code":401'
+          # Without QINGZHOU_PLAIN_API=1 the pages' API answers through the
+          # encrypted /gw only, which the frontend has to pass on.
+          test "$(curl -sS -o /dev/null -w '%{http_code}' http://127.0.0.1:6366/api/v1/member/list)" = 404
+          test "$(head -c 32 /dev/urandom | curl -fsS --data-binary @- http://127.0.0.1:6366/gw | wc -c)" -eq 32
 
       - name: Panel log
         if: always()

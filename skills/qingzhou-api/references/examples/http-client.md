@@ -33,8 +33,8 @@ echo "Logged in successfully"
 # API call helper
 api_call() {
   local endpoint="$1"
-  local data="${2:-{}}"
-  
+  local data="$2"
+
   curl -s -X POST "${BASE_URL}${endpoint}" \
     -H "Authorization: ${TOKEN}" \
     -H "Content-Type: application/json" \
@@ -42,11 +42,14 @@ api_call() {
 }
 
 # Examples
-echo "=== Node List ==="
-api_call "/api/v1/node/list" '{}' | jq '.data.list[] | {name, status: (.status == 1)}'
+echo "=== Servers ==="
+api_call "/api/v1/node/list" '{}' | jq '.data[] | {name, online: (.status == 1)}'
 
-echo -e "\n=== Forward List ==="
-api_call "/api/v1/forward/list" '{}' | jq '.data.list[] | {name, tunnel: .tunnel_name, port: .in_port, target: .remote_addr}'
+echo "=== Forwards ==="
+api_call "/api/v1/forward/list" '{}' | jq '.data[] | {name, tunnel: .tunnelName, entry: .inIp, target: .remoteAddr}'
+
+echo "=== Members ==="
+api_call "/api/v1/member/list" '{}' | jq '.data.items[] | {id, username, enabled, subscriptionIds}'
 ```
 
 ### Create Forward Script
@@ -136,7 +139,7 @@ class QingzhouClient:
             headers["Authorization"] = self.token  # NO "Bearer " prefix!
         return headers
     
-    def request(self, endpoint: str, data: Any = None) -> Any:
+    def request(self, endpoint: str, data: Any = None, retry: bool = True) -> Any:
         """Make authenticated API request"""
         if not self.token:
             self._login()
@@ -146,29 +149,61 @@ class QingzhouClient:
             headers=self._headers(),
             json=data or {}
         )
+        if resp.status_code == 404:
+            raise QingzhouError(404, "Unknown address, or QINGZHOU_PLAIN_API is off")
         result = resp.json()
         
         if result["code"] == 0:
+            if result["msg"] != "操作成功":
+                print(f"Warning: {result['msg']}")
             return result.get("data")
         
-        if result["code"] == 401:
+        if result["code"] == 401 and retry:
             # Token expired, retry once
             self.token = None
-            return self.request(endpoint, data)
+            return self.request(endpoint, data, retry=False)
         
         raise QingzhouError(result["code"], result["msg"])
     
     # Convenience methods
     
-    def list_nodes(self) -> List[Dict]:
-        """List all nodes"""
-        data = self.request("/api/v1/node/list", {})
-        return data.get("list", [])
+    def list_servers(self) -> List[Dict]:
+        """List all servers"""
+        return self.request("/api/v1/node/list")
     
-    def list_forwards(self, keyword: str = "") -> List[Dict]:
+    def list_forwards(self) -> List[Dict]:
         """List forwards"""
-        data = self.request("/api/v1/forward/list", {"keyword": keyword})
-        return data.get("list", [])
+        return self.request("/api/v1/forward/list")
+
+    def list_members(self) -> List[Dict]:
+        """List accounts"""
+        return self.request("/api/v1/member/list")["items"]
+
+    def list_subscriptions(self) -> List[Dict]:
+        """List subscriptions"""
+        return self.request("/api/v1/subscription/list")["items"]
+
+    def extend_subscription(self, subscription_id: int, expire_time: int) -> Dict:
+        """Give a subscription another expiry (ms, 0 = never)"""
+        sub = next(s for s in self.list_subscriptions() if s["id"] == subscription_id)
+        return self.request("/api/v1/subscription/assign", {
+            "id": sub["id"],
+            "userId": sub["userId"],
+            "expectedTime": sub["updatedTime"],
+            "terms": {
+                "trafficLimit": sub["trafficLimit"],
+                "expireTime": expire_time,
+                "resetDay": sub["resetDay"],
+            },
+        })
+
+    def assign_policy(self, user_id: int, policy_id: int, confirm: bool = False) -> None:
+        """Give an account another policy (0 = none)"""
+        self.request("/api/v1/route-policy/assign", {
+            "userId": user_id,
+            "policyId": policy_id,
+            "confirmRemoval": confirm,
+        })
     
     def create_forward(
         self, 
@@ -176,9 +211,9 @@ class QingzhouClient:
         tunnel_id: int, 
         remote_addr: str,
         strategy: str = "fifo",
-    ) -> Dict:
-        """Create a forward"""
-        return self.request("/api/v1/forward/create", {
+    ) -> None:
+        """Create a forward. Its id and port are in list_forwards()"""
+        self.request("/api/v1/forward/create", {
             "name": name,
             "tunnelId": tunnel_id,
             "remoteAddr": remote_addr,
@@ -205,8 +240,14 @@ if __name__ == "__main__":
     # List forwards with traffic
     print("Forwards:")
     for fwd in client.list_forwards():
-        print(f"  {fwd['name']}: {fwd['in_port']} → {fwd['remote_addr']}")
-        print(f"    Traffic: {fwd['in_flow'] / 1e9:.2f}GB ↑ / {fwd['out_flow'] / 1e9:.2f}GB ↓")
+        print(f"  {fwd['name']}: {fwd['inIp']} → {fwd['remoteAddr']}")
+        print(f"    Traffic: {fwd['inFlow'] / 1e9:.2f}GB ↑ / {fwd['outFlow'] / 1e9:.2f}GB ↓")
+
+    # List subscriptions with their use
+    print("Subscriptions:")
+    for sub in client.list_subscriptions():
+        used = (sub["uploadBytes"] + sub["downloadBytes"]) / 1e9
+        print(f"  {sub['name']} ({sub.get('userName', '-')}): {used:.2f}GB")
 ```
 
 ---
@@ -231,23 +272,33 @@ class QingzhouError extends Error {
   }
 }
 
+// The other types are in ../types.md
 interface Node {
   id: number;
   name: string;
   status: number;
-  server_ip: string;
+  serverIp: string;
 }
 
 interface Forward {
   id: number;
   name: string;
-  tunnel_id: number;
-  tunnel_name: string;
-  in_port: number;
-  remote_addr: string;
+  tunnelId: number;
+  tunnelName: string;
+  inIp: string;
+  inPort: number;
+  remoteAddr: string;
   status: number;
-  in_flow: number;
-  out_flow: number;
+  inFlow: number;
+  outFlow: number;
+}
+
+interface Member {
+  id: number;
+  username: string;
+  roleId: number;
+  enabled: boolean;
+  subscriptionIds: number[];
 }
 
 class QingzhouClient {
@@ -288,7 +339,7 @@ class QingzhouClient {
     this.token = result.data!.token;
   }
 
-  private async request<T>(endpoint: string, data?: object): Promise<T> {
+  private async request<T>(endpoint: string, data?: object, retry = true): Promise<T> {
     if (!this.token) {
       await this.login();
     }
@@ -302,16 +353,20 @@ class QingzhouClient {
       body: JSON.stringify(data ?? {}),
     });
 
+    if (res.status === 404) {
+      throw new QingzhouError(404, "Unknown address, or QINGZHOU_PLAIN_API is off");
+    }
     const result: APIResponse<T> = await res.json();
 
     if (result.code === 0) {
+      if (result.msg !== "操作成功") console.warn(result.msg);
       return result.data!;
     }
 
-    if (result.code === 401) {
+    if (result.code === 401 && retry) {
       // Token expired, retry once
       this.token = undefined;
-      return this.request<T>(endpoint, data);
+      return this.request<T>(endpoint, data, false);
     }
 
     throw new QingzhouError(result.code, result.msg);
@@ -320,24 +375,34 @@ class QingzhouClient {
   // Convenience methods
 
   async listNodes(): Promise<Node[]> {
-    const data = await this.request<{ list: Node[] }>("/api/v1/node/list", {});
-    return data.list ?? [];
+    return this.request("/api/v1/node/list");
   }
 
-  async listForwards(keyword = ""): Promise<Forward[]> {
-    const data = await this.request<{ list: Forward[] }>("/api/v1/forward/list", {
-      keyword,
+  async listForwards(): Promise<Forward[]> {
+    return this.request("/api/v1/forward/list");
+  }
+
+  async listMembers(): Promise<Member[]> {
+    return (await this.request<{ items: Member[] }>("/api/v1/member/list")).items;
+  }
+
+  async renameMember(member: Member, username: string): Promise<void> {
+    await this.request("/api/v1/member/update", {
+      id: member.id,
+      username,
+      enabled: member.enabled,
+      subscriptionIds: member.subscriptionIds,
     });
-    return data.list ?? [];
   }
 
+  // Its id and port are in listForwards() afterwards
   async createForward(options: {
     name: string;
     tunnelId: number;
     remoteAddr: string;
-    strategy?: "fifo" | "round";
-  }): Promise<Forward> {
-    return this.request("/api/v1/forward/create", {
+    strategy?: "fifo" | "round" | "rand" | "hash";
+  }): Promise<void> {
+    await this.request("/api/v1/forward/create", {
       name: options.name,
       tunnelId: options.tunnelId,
       remoteAddr: options.remoteAddr,
@@ -364,8 +429,8 @@ export { QingzhouClient, QingzhouError };
 async function main() {
   const client = new QingzhouClient();
 
-  // List nodes
-  console.log("Nodes:");
+  // List servers
+  console.log("Servers:");
   const nodes = await client.listNodes();
   for (const node of nodes) {
     console.log(`  ${node.name}: ${node.status ? "Online" : "Offline"}`);
@@ -375,7 +440,7 @@ async function main() {
   console.log("\nForwards:");
   const forwards = await client.listForwards();
   for (const fwd of forwards) {
-    console.log(`  ${fwd.name}: ${fwd.in_port} → ${fwd.remote_addr}`);
+    console.log(`  ${fwd.name}: ${fwd.inIp} → ${fwd.remoteAddr}`);
   }
 }
 
@@ -502,38 +567,12 @@ func (c *Client) request(endpoint string, data interface{}, result interface{}) 
 
 func (c *Client) ListNodes() ([]map[string]interface{}, error) {
 	var result struct {
-		Code int `json:"code"`
-		Data struct {
-			List []map[string]interface{} `json:"list"`
-		} `json:"data"`
+		Code int                      `json:"code"`
+		Msg  string                   `json:"msg"`
+		Data []map[string]interface{} `json:"data"`
 	}
 	
 	if err := c.Request("/api/v1/node/list", map[string]interface{}{}, &result); err != nil {
-		return nil, err
-	}
-	
-	if result.Code != 0 {
-		return nil, &QingzhouError{Code: result.Code, Message: "failed to list nodes"}
-	}
-	
-	return result.Data.List, nil
-}
-
-func (c *Client) CreateForward(name string, tunnelID int, remoteAddr string) (map[string]interface{}, error) {
-	payload := map[string]interface{}{
-		"name":       name,
-		"tunnelId":   tunnelID,
-		"remoteAddr": remoteAddr,
-		"strategy":   "fifo",
-	}
-	
-	var result struct {
-		Code int                    `json:"code"`
-		Msg  string                 `json:"msg"`
-		Data map[string]interface{} `json:"data"`
-	}
-	
-	if err := c.Request("/api/v1/forward/create", payload, &result); err != nil {
 		return nil, err
 	}
 	
@@ -542,6 +581,27 @@ func (c *Client) CreateForward(name string, tunnelID int, remoteAddr string) (ma
 	}
 	
 	return result.Data, nil
+}
+
+// CreateForward returns nothing: the new id and port are in forward/list.
+func (c *Client) CreateForward(name string, tunnelID int, remoteAddr string) error {
+	payload := map[string]interface{}{
+		"name":       name,
+		"tunnelId":   tunnelID,
+		"remoteAddr": remoteAddr,
+		"strategy":   "fifo",
+	}
+	
+	var result Response
+	if err := c.Request("/api/v1/forward/create", payload, &result); err != nil {
+		return err
+	}
+	
+	if result.Code != 0 {
+		return &QingzhouError{Code: result.Code, Message: result.Msg}
+	}
+	
+	return nil
 }
 
 // Usage example
@@ -555,15 +615,11 @@ func Example() {
 	}
 	
 	for _, node := range nodes {
-		fmt.Printf("Node: %v (status: %v)\n", node["name"], node["status"])
+		fmt.Printf("Server: %v (status: %v)\n", node["name"], node["status"])
 	}
 	
-	fwd, err := client.CreateForward("my-forward", 1, "192.168.1.100:80")
-	if err != nil {
+	if err := client.CreateForward("my-forward", 1, "192.168.1.100:80"); err != nil {
 		fmt.Println("Error:", err)
-		return
 	}
-	
-	fmt.Printf("Created forward: %v\n", fwd)
 }
 ```

@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -27,8 +28,11 @@ type passkeyCeremony struct {
 	userID  int64
 	kind    string
 	origin  string
+	address string
 	session webauthn.SessionData
 }
+
+func (c passkeyCeremony) startedBy() (string, time.Time) { return c.address, c.session.Expires }
 
 type passkeyUser struct {
 	id          int64
@@ -52,7 +56,8 @@ func passkeyConfig() (*webauthn.WebAuthn, string) {
 		return nil, ""
 	}
 	host := u.Hostname()
-	if host == "" || strings.ContainsAny(host, " /\\") || (u.Scheme != "https" && !(u.Scheme == "http" && (host == "localhost" || host == "127.0.0.1"))) {
+	// Browsers know no passkeys for an IP address.
+	if host == "" || net.ParseIP(host) != nil || strings.ContainsAny(host, " /\\") || (u.Scheme != "https" && !(u.Scheme == "http" && host == "localhost")) {
 		return nil, ""
 	}
 	origin := u.Scheme + "://" + u.Host
@@ -89,14 +94,7 @@ func (h *Handler) putPasskeyCeremony(c passkeyCeremony) (string, bool) {
 	id := base64.RawURLEncoding.EncodeToString(buf)
 	h.passkeyMu.Lock()
 	defer h.passkeyMu.Unlock()
-	for k, v := range h.passkeyPending {
-		if time.Now().After(v.session.Expires) {
-			delete(h.passkeyPending, k)
-		}
-	}
-	if len(h.passkeyPending) >= 1000 {
-		return "", false
-	}
+	makeRoom(h.passkeyPending, c.address)
 	h.passkeyPending[id] = c
 	return id, true
 }
@@ -189,12 +187,16 @@ func (h *Handler) passkeyRegisterBegin(w http.ResponseWriter, r *http.Request) {
 		response.WriteJSON(w, response.ErrDefault("无法读取通行证密钥"))
 		return
 	}
-	options, session, err := wa.BeginRegistration(u, webauthn.WithResidentKeyRequirement(protocol.ResidentKeyRequirementRequired))
+	options, session, err := wa.BeginRegistration(u,
+		webauthn.WithResidentKeyRequirement(protocol.ResidentKeyRequirementRequired),
+		// A device keeps one key per account: a second one would replace the
+		// first there and leave it here, where it opens nothing any more.
+		webauthn.WithExclusions(webauthn.Credentials(u.WebAuthnCredentials()).CredentialDescriptors()))
 	if err != nil {
 		response.WriteJSON(w, response.ErrDefault("无法创建通行证密钥挑战"))
 		return
 	}
-	id, ok := h.putPasskeyCeremony(passkeyCeremony{userID: userID, kind: "register", origin: origin, session: *session})
+	id, ok := h.putPasskeyCeremony(passkeyCeremony{userID: userID, kind: "register", origin: origin, address: signInAddress(r), session: *session})
 	if !ok {
 		response.WriteJSON(w, response.ErrDefault("无法创建通行证密钥挑战"))
 		return
@@ -298,7 +300,7 @@ func (h *Handler) passkeyLoginBegin(w http.ResponseWriter, r *http.Request) {
 		response.WriteJSON(w, response.ErrDefault("无法创建通行证密钥挑战"))
 		return
 	}
-	id, ok := h.putPasskeyCeremony(passkeyCeremony{kind: "login-discoverable", origin: origin, session: *session})
+	id, ok := h.putPasskeyCeremony(passkeyCeremony{kind: "login-discoverable", origin: origin, address: signInAddress(r), session: *session})
 	if !ok {
 		response.WriteJSON(w, response.ErrDefault("无法创建通行证密钥挑战"))
 		return
@@ -350,7 +352,7 @@ func (h *Handler) passkeyLoginFinish(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if err != nil || credential == nil || credential.Authenticator.CloneWarning {
-		response.WriteJSON(w, response.ErrDefault("通行证密钥验证失败"))
+		refuseSignIn(w, r, u.name, -1, "通行证密钥验证失败")
 		return
 	}
 	credentialID := base64.RawURLEncoding.EncodeToString(credential.ID)
@@ -379,7 +381,7 @@ func (h *Handler) passkeyLoginFinish(w http.ResponseWriter, r *http.Request) {
 		response.WriteJSON(w, response.ErrDefault("登录失败"))
 		return
 	}
-	response.WriteJSON(w, response.OK(map[string]interface{}{"token": token, "name": user.User, "role_id": user.RoleID, "requirePasswordChange": user.User == "admin_user"}))
+	response.WriteJSON(w, response.OK(map[string]interface{}{"token": token, "name": user.User, "role_id": user.RoleID, "requirePasswordChange": hasInitialPassword(user)}))
 }
 
 func (h *Handler) passkeyList(w http.ResponseWriter, r *http.Request) {

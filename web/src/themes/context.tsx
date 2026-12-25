@@ -35,7 +35,6 @@ import {
   type ThemeMode,
 } from "./registry";
 
-
 // ─── context value ───────────────────────────────────────────────────────────
 
 interface ThemeContextValue {
@@ -164,46 +163,4 @@ export function useThemeContext(): ThemeContextValue {
     throw new Error("useThemeContext must be used within <ThemeProvider>");
 
   return ctx;
-}
-
-/**
- * Convenience: resolve a single themed component.
- *
- * ```tsx
- * import { useThemedComponent } from "@/themes/context";
- * import { Button as DefaultButton } from "@/shadcn-bridge/heroui/button";
- *
- * function MyPage() {
- *   const Button = useThemedComponent("Button", DefaultButton);
- *   return <Button color="primary">Click</Button>;
- * }
- * ```
- */
-export function useThemedComponent<P = any>(
-  key: ComponentKey,
-  fallback: React.ComponentType<P>,
-): React.ComponentType<P> {
-  const ctx = useThemeContext();
-
-  return ctx.component(key, fallback);
-}
-
-/** Convenience: resolve a themed layout. */
-export function useThemedLayout(
-  key: LayoutKey,
-  fallback: React.ComponentType<{ children: React.ReactNode }>,
-): React.ComponentType<{ children: React.ReactNode }> {
-  const ctx = useThemeContext();
-
-  return ctx.layout(key, fallback);
-}
-
-/** Convenience: resolve a themed page. */
-export function useThemedPage<P = any>(
-  key: PageKey,
-  fallback: React.ComponentType<P>,
-): React.ComponentType<P> {
-  const ctx = useThemeContext();
-
-  return ctx.page(key, fallback);
 }

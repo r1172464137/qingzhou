@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import axios from "axios";
 
 import { issueRealtimeTicket } from "@/api";
+import { RealtimeSocket } from "@/api/gateway";
 import { IS_DEMO, startDemoRealtime } from "@/demo";
 import {
   getAdminFlag,
@@ -40,18 +41,9 @@ const QUIET_CONNECT_MS = 2000;
 const FLUSH_INTERVAL_MS = 1000;
 /** The first batch after a quiet spell goes out this soon. */
 const FIRST_FLUSH_MS = 50;
-
-const getRealtimeWsUrl = (): string => {
-  const baseUrl =
-    axios.defaults.baseURL ||
-    (import.meta.env.VITE_API_BASE
-      ? `${import.meta.env.VITE_API_BASE}/api/v1/`
-      : "/api/v1/");
-
-  return (
-    baseUrl.replace(/^http/, "ws").replace(/\/api\/v1\/$/, "") + "/system-info"
-  );
-};
+/** The panel sends a ping every 15 s. After this long without any the line is
+ * dead, which a browser may take many minutes to notice by itself. */
+const SILENCE_MS = 45_000;
 
 // One connection is shared by every page that shows live node data, so
 // switching between them does not reconnect.
@@ -73,7 +65,7 @@ let state: RealtimeState = {
 const stateListeners = new Set<() => void>();
 const handlers = new Set<(messages: NodeRealtimeMessage[]) => void>();
 
-let socket: WebSocket | null = null;
+let socket: RealtimeSocket | null = null;
 let generation = 0;
 let attempts = 0;
 let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
@@ -82,6 +74,8 @@ let quietTimer: ReturnType<typeof setTimeout> | null = null;
 let queue: NodeRealtimeMessage[] = [];
 let flushTimer: ReturnType<typeof setTimeout> | null = null;
 let lastFlush = 0;
+let lastHeard = 0;
+let watchdog: ReturnType<typeof setInterval> | null = null;
 
 function flush() {
   flushTimer = null;
@@ -115,6 +109,17 @@ function clearTimer(t: ReturnType<typeof setTimeout> | null) {
   return null;
 }
 
+function dropSocket() {
+  if (watchdog) clearInterval(watchdog);
+  watchdog = null;
+  if (!socket) return;
+  socket.onopen = null;
+  socket.onmessage = null;
+  socket.onclose = null;
+  socket.close();
+  socket = null;
+}
+
 function closeSocket() {
   generation += 1;
   reconnectTimer = clearTimer(reconnectTimer);
@@ -122,19 +127,7 @@ function closeSocket() {
   flushTimer = clearTimer(flushTimer);
   queue = [];
   attempts = 0;
-  if (socket) {
-    socket.onopen = null;
-    socket.onmessage = null;
-    socket.onerror = null;
-    socket.onclose = null;
-    if (
-      socket.readyState === WebSocket.OPEN ||
-      socket.readyState === WebSocket.CONNECTING
-    ) {
-      socket.close();
-    }
-    socket = null;
-  }
+  dropSocket();
   setState({
     connected: false,
     connecting: false,
@@ -144,7 +137,7 @@ function closeSocket() {
 }
 
 function scheduleReconnect() {
-  socket = null;
+  dropSocket();
   quietTimer = clearTimer(quietTimer);
   attempts += 1;
   const exhausted = attempts >= MAX_STANDARD_RECONNECT_ATTEMPTS;
@@ -172,7 +165,6 @@ function scheduleReconnect() {
 async function openSocket() {
   if (socket || state.connecting || !getToken() || !getAdminFlag()) return;
   const pendingGeneration = generation;
-  const url = getRealtimeWsUrl();
   const first = attempts === 0;
 
   setState({ connecting: true, starting: first });
@@ -193,19 +185,20 @@ async function openSocket() {
     return;
   }
 
-  let ws: WebSocket;
+  const ws = new RealtimeSocket(
+    axios.defaults.baseURL || "/api/v1/",
+    result.data.ticket,
+  );
 
-  try {
-    ws = new WebSocket(url, ["realtime", result.data.ticket]);
-  } catch {
-    scheduleReconnect();
-
-    return;
-  }
   socket = ws;
+  lastHeard = Date.now();
+  watchdog = setInterval(() => {
+    if (Date.now() - lastHeard > SILENCE_MS) scheduleReconnect();
+  }, 5000);
 
   ws.onopen = () => {
     attempts = 0;
+    lastHeard = Date.now();
     quietTimer = clearTimer(quietTimer);
     setState({
       connected: true,
@@ -214,16 +207,16 @@ async function openSocket() {
       usingPollingFallback: false,
     });
   };
-  ws.onmessage = (event) => {
+  ws.onmessage = (data) => {
+    lastHeard = Date.now();
     try {
-      const parsed = JSON.parse(event.data);
+      const parsed = JSON.parse(data);
 
-      if (parsed && typeof parsed === "object") {
+      if (parsed && typeof parsed === "object" && parsed.type !== "ping") {
         enqueue(parsed as NodeRealtimeMessage);
       }
     } catch {}
   };
-  ws.onerror = () => {};
   ws.onclose = scheduleReconnect;
 }
 

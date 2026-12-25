@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"go-backend/internal/http/response"
+	"go-backend/internal/kernel"
 	"go-backend/internal/store/repo"
 )
 
@@ -28,6 +29,9 @@ type relayHop struct {
 	LatencyMs int64   `json:"latencyMs,omitempty"`
 	LossPct   float64 `json:"lossPct,omitempty"`
 	Error     string  `json:"error,omitempty"`
+	// unreachable: the check ran and did not get through, which says more
+	// than a leg that could not be measured.
+	unreachable bool
 }
 
 // relayLatency is a relay line's estimated latency to each reference point
@@ -89,6 +93,10 @@ type relayLeg struct {
 	toName   string
 	host     string
 	port     int
+	// protocol is the tunnel's, for a leg inside of one.
+	protocol string
+	// udp: the target listens on UDP only, a TCP check cannot reach it.
+	udp bool
 	// err is set when the leg cannot be measured (shared node, no address).
 	err string
 }
@@ -102,7 +110,7 @@ type relayPlan struct {
 // planRelayPath lists the legs of a relay line: the tunnel's entry node to
 // each hop (first node of each group) and its exit, then on to the
 // forward's target unless the tunnel exits on the landing itself.
-func (h *Handler) planRelayPath(rw repo.InboundRelayView, landing string, cache map[int64]*nodeRecord) relayPlan {
+func (h *Handler) planRelayPath(rw repo.InboundRelayView, landing string, udpLanding bool, cache map[int64]*nodeRecord) relayPlan {
 	if !rw.ForwardExists || rw.TunnelID <= 0 {
 		return relayPlan{err: "中转转发不存在"}
 	}
@@ -121,7 +129,7 @@ func (h *Handler) planRelayPath(rw repo.InboundRelayView, landing string, cache 
 	plan := relayPlan{entry: inNodes[0]}
 	prev := inNodes[0]
 	leg := func(to chainNodeRecord) relayLeg {
-		l := relayLeg{fromID: prev.NodeID, fromName: prev.NodeName, toName: to.NodeName}
+		l := relayLeg{fromID: prev.NodeID, fromName: prev.NodeName, toName: to.NodeName, protocol: to.Protocol}
 		fromNode, _ := h.cachedNode(cache, prev.NodeID)
 		toNode, err := h.cachedNode(cache, to.NodeID)
 		if err != nil {
@@ -163,7 +171,7 @@ func (h *Handler) planRelayPath(rw repo.InboundRelayView, landing string, cache 
 	if ip := net.ParseIP(host); tunnel.Type == 2 && ip != nil && ip.IsLoopback() {
 		return plan
 	}
-	plan.legs = append(plan.legs, relayLeg{fromID: prev.NodeID, fromName: prev.NodeName, toName: landing, host: host, port: port})
+	plan.legs = append(plan.legs, relayLeg{fromID: prev.NodeID, fromName: prev.NodeName, toName: landing, host: host, port: port, udp: udpLanding})
 	return plan
 }
 
@@ -240,8 +248,10 @@ func (h *Handler) probeRelayLatency(ctx context.Context, ids []int64) (map[int64
 		return nil, err
 	}
 	landing := make(map[int64]string, len(inbounds))
+	udpOnly := make(map[int64]bool)
 	for _, in := range inbounds {
 		landing[in.ID] = in.Name
+		udpOnly[in.ID] = kernel.Inbound{Protocol: in.Protocol}.Network() == "udp"
 	}
 	want := make(map[int64]bool, len(ids))
 	for _, id := range ids {
@@ -254,7 +264,7 @@ func (h *Handler) probeRelayLatency(ctx context.Context, ids []int64) (map[int64
 		if len(ids) > 0 && !want[rw.ID] {
 			continue
 		}
-		plan := h.planRelayPath(rw, firstNonEmpty(landing[rw.InboundID], "节点"), cache)
+		plan := h.planRelayPath(rw, firstNonEmpty(landing[rw.InboundID], "节点"), udpOnly[rw.InboundID], cache)
 		for i := range plan.legs {
 			l := &plan.legs[i]
 			if l.err != "" {
@@ -301,10 +311,17 @@ func (h *Handler) probeRelayLatency(ctx context.Context, ids []int64) (map[int64
 		go func(j job) {
 			defer wg.Done()
 			defer func() { <-sem }()
-			data, err := nodeLatencyPing(h, j.l.fromID, j.l.host, j.l.port)
+			var data map[string]interface{}
+			var err error
+			if isUDPBasedProtocol(j.l.protocol) {
+				data, err = h.udpPingViaNode(j.l.fromID, j.l.host, j.l.port, latencyPingOptions)
+			} else {
+				data, err = nodeLatencyPing(h, j.l.fromID, j.l.host, j.l.port)
+			}
 			p := latencyPointFrom(latencyTarget{}, data, err)
 			hop := j.hop
 			hop.OK, hop.LatencyMs, hop.LossPct, hop.Error = p.OK, p.LatencyMs, p.LossPct, p.Error
+			hop.unreachable = err == nil && !p.OK && !j.l.udp
 			// Each goroutine writes its own slot.
 			hops[j.id][j.i] = hop
 		}(j)

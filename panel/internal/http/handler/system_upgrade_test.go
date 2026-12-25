@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -480,4 +481,37 @@ func mustArgs(t *testing.T, e *systemUpgradeExecutor) []string {
 		t.Fatal(err)
 	}
 	return args
+}
+
+// The helper runs after the panel has put the new version into the
+// configuration. When it cannot be used, the old one has to come back.
+func TestUpgradeHelperGoesBack(t *testing.T) {
+	for name, c := range map[string]struct{ docker, version, calls string }{
+		"it works":            {"exit 0", "new", "compose pull backend frontend;compose up -d --force-recreate --remove-orphans backend frontend;"},
+		"no image":            {`[ "$2" != pull ]`, "old", "compose pull backend frontend;"},
+		"it does not come up": {`[ "$2" != up ] || grep -q old .env`, "old", "compose pull backend frontend;compose up -d --force-recreate --remove-orphans backend frontend;compose up -d --force-recreate --remove-orphans backend frontend;"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			for file, body := range map[string]string{
+				".env": "new", ".env.upgrade.bak": "old", "docker-compose.yml": "new", "docker-compose.yml.upgrade.bak": "old",
+				"docker": "#!/bin/sh\nprintf '%s;' \"$*\" >> calls\n" + c.docker + "\n", "sleep": "#!/bin/sh\n",
+			} {
+				if err := os.WriteFile(filepath.Join(dir, file), []byte(body), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			cmd := exec.Command("/bin/sh", "-c", (&systemUpgradeExecutor{}).helperScript())
+			cmd.Env = append(os.Environ(), "PATH="+dir+":"+os.Getenv("PATH"), "PANEL_DEPLOY_DIR="+dir)
+			out, err := cmd.CombinedOutput()
+			if (err == nil) != (c.version == "new") {
+				t.Fatalf("%v\n%s", err, out)
+			}
+			for file, want := range map[string]string{".env": c.version, "docker-compose.yml": c.version, "calls": c.calls} {
+				if got, _ := os.ReadFile(filepath.Join(dir, file)); string(got) != want {
+					t.Errorf("%s: %q\n%s", file, got, out)
+				}
+			}
+		})
+	}
 }

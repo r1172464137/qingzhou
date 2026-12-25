@@ -10,6 +10,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"go-backend/internal/store/repo"
 )
 
 // fakeGitHubMirrorUpstream stands in for github.com, api.github.com and
@@ -76,13 +78,44 @@ func fakeGitHubMirrorUpstream(t *testing.T, down *atomic.Bool) map[string]*atomi
 
 func mirrorGet(t *testing.T, target string, header ...string) *httptest.ResponseRecorder {
 	t.Helper()
+	return mirrorGetWith(t, map[string]string{"github_proxy_enabled": "true", "github_proxy_url": "http://192.0.2.1:6365" + ghMirrorPath}, target, header...)
+}
+
+func mirrorGetWith(t *testing.T, settings map[string]string, target string, header ...string) *httptest.ResponseRecorder {
+	t.Helper()
+	r, err := repo.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	if err := r.UpsertConfigs(settings, 1); err != nil {
+		t.Fatal(err)
+	}
 	req := httptest.NewRequest(http.MethodGet, ghMirrorPath+target, nil)
 	for i := 0; i+1 < len(header); i += 2 {
 		req.Header.Set(header[i], header[i+1])
 	}
 	rec := httptest.NewRecorder()
-	(&Handler{}).githubMirror(rec, req)
+	(&Handler{repo: r}).githubMirror(rec, req)
 	return rec
+}
+
+// Anybody can call the mirror, so it only works while the owner uses it.
+func TestGithubMirrorIsOffUnlessChosen(t *testing.T) {
+	var down atomic.Bool
+	hits := fakeGitHubMirrorUpstream(t, &down)
+	for _, settings := range []map[string]string{
+		{"github_proxy_enabled": "false", "github_proxy_url": "http://192.0.2.1:6365" + ghMirrorPath},
+		{"github_proxy_enabled": "true", "github_proxy_url": "https://proxy.example"},
+		{"github_proxy_enabled": "true", "github_proxy_url": ""},
+	} {
+		if rec := mirrorGetWith(t, settings, "https://github.com/v2fly/geoip/releases/download/202610/geoip.dat"); rec.Code != http.StatusNotFound {
+			t.Errorf("%v: %d", settings, rec.Code)
+		}
+	}
+	if n := hits["/v2fly/geoip/releases/download/202610/geoip.dat"].Load(); n != 0 {
+		t.Errorf("downloaded %d times", n)
+	}
 }
 
 func TestGithubMirrorCachesReleaseFiles(t *testing.T) {

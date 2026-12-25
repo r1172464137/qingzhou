@@ -25,6 +25,7 @@ import {
   ModalFooter,
   ModalHeader,
 } from "@/shadcn-bridge/heroui/modal";
+import { logoutIn } from "@/utils/logout";
 
 const INTERVALS: Array<[number, string]> = [
   [0, "关闭"],
@@ -61,7 +62,9 @@ export function BeforeRestore() {
 
   return (
     <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-default-500">
-      <span>恢复会更新已有记录。备份含密钥，请妥善保管。</span>
+      <span>
+        恢复会更新已有记录。恢复账号后，用户名和密码以备份为准。备份含密钥，请妥善保管。
+      </span>
       <Button isLoading={busy} size="sm" variant="flat" onPress={download}>
         下载当前完整备份
       </Button>
@@ -71,14 +74,25 @@ export function BeforeRestore() {
 
 export function RestoreSummary({ result }: { result: BackupImportResult }) {
   const count = Object.entries(result)
-    .filter(
-      ([key, value]) => key.endsWith("Imported") && typeof value === "number",
-    )
-    .reduce((total, [, value]) => total + value, 0);
+    .filter(([key]) => key.endsWith("Imported"))
+    .reduce((total, [, value]) => total + Number(value), 0);
 
   return (
     <span>
-      {count ? `已恢复 ${count} 条记录` : "恢复完成"}
+      {count
+        ? `已恢复 ${count} 条记录`
+        : "备份里没有所选的内容，什么都没有改动"}
+      {result.usersImported > 0 && (
+        <span className="block text-sm">
+          账号以备份为准，请用备份里的用户名和密码重新登录。
+        </span>
+      )}
+      {result.passwordLoginKept && (
+        <span className="block text-sm">
+          备份里禁止了密码登录，但还有管理员没有绑定
+          GitHub，所以保留了密码登录。
+        </span>
+      )}
       {result.subscriptionsRebased > 0 && (
         <span className="block text-sm">
           {result.subscriptionsRebased} 条订阅缺少历史读数，首次上报仅校准用量。
@@ -88,35 +102,51 @@ export function RestoreSummary({ result }: { result: BackupImportResult }) {
   );
 }
 
-/** 备份与恢复 → 上传到 GitHub Gist. */
-export function GistBackup() {
+/** Typed but not saved; a field that matches the saved one is left out. */
+export interface GistDraft {
+  token?: string;
+  password?: string;
+  intervalHours?: number;
+}
+
+/**
+ * 备份与恢复 → 上传到 GitHub Gist. The draft is kept by the page, which asks
+ * before it is lost.
+ */
+export function GistBackup({
+  draft,
+  onChange,
+}: {
+  draft: GistDraft;
+  onChange: (draft: GistDraft) => void;
+}) {
   const [status, setStatus] = useState<GistBackupStatus | null>(null);
-  const [token, setToken] = useState("");
-  const [password, setPassword] = useState("");
-  const [intervalHours, setIntervalHours] = useState(0);
   const [saving, setSaving] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [restoreOpen, setRestoreOpen] = useState(false);
 
-  const apply = (s: GistBackupStatus) => {
-    setStatus(s);
-    setIntervalHours(s.intervalHours);
-    setToken("");
-    setPassword("");
-  };
-
   useEffect(() => {
     void getGistBackupStatus().then((res) => {
-      if (res.code === 0 && res.data) apply(res.data);
+      if (res.code === 0 && res.data) setStatus(res.data);
     });
   }, []);
 
   if (!status) return null;
 
-  const dirty =
-    token.trim() !== "" ||
-    password !== "" ||
-    intervalHours !== status.intervalHours;
+  const {
+    token = "",
+    password = "",
+    intervalHours = status.intervalHours,
+  } = draft;
+  const dirty = Object.keys(draft).length > 0;
+  const edit = (patch: GistDraft) => {
+    const next = { ...draft, ...patch };
+
+    if (!next.token?.trim()) delete next.token;
+    if (!next.password) delete next.password;
+    if (next.intervalHours === status.intervalHours) delete next.intervalHours;
+    onChange(next);
+  };
 
   const save = async (patch: {
     clearToken?: boolean;
@@ -136,7 +166,8 @@ export function GistBackup() {
 
         return false;
       }
-      apply(res.data);
+      setStatus(res.data);
+      onChange({});
 
       return true;
     } finally {
@@ -221,7 +252,7 @@ export function GistBackup() {
           placeholder={status.configured ? status.tokenHint : "ghp_..."}
           value={token}
           variant="bordered"
-          onChange={(e) => setToken(e.target.value)}
+          onChange={(e) => edit({ token: e.target.value })}
         />
       </Field>
 
@@ -256,7 +287,7 @@ export function GistBackup() {
           type="password"
           value={password}
           variant="bordered"
-          onChange={(e) => setPassword(e.target.value)}
+          onChange={(e) => edit({ password: e.target.value })}
         />
       </Field>
 
@@ -265,7 +296,7 @@ export function GistBackup() {
           aria-label="自动上传"
           className={SELECT_CLASS}
           value={intervalHours}
-          onChange={(e) => setIntervalHours(Number(e.target.value))}
+          onChange={(e) => edit({ intervalHours: Number(e.target.value) })}
         >
           {INTERVALS.map(([h, label]) => (
             <option key={h} value={h}>
@@ -350,11 +381,11 @@ function GistRestoreModal({
         return;
       }
       toast.success(<RestoreSummary result={res.data} />, { duration: 6000 });
-      // Restoring users may sign this session out; reload either way.
-      window.setTimeout(
-        () => window.location.reload(),
-        res.data.subscriptionsRebased ? 6000 : 2000,
-      );
+      // Restored accounts end every session, this one too.
+      const wait = res.data.subscriptionsRebased ? 6000 : 3000;
+
+      if (res.data.usersImported > 0) logoutIn(wait);
+      else window.setTimeout(() => window.location.reload(), wait);
       onClose();
     } finally {
       setRestoring(false);

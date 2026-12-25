@@ -1,149 +1,122 @@
-# Node Management API
+# Server Management API
 
-All node endpoints require admin privileges (role_id: 0).
+`node` is what the panel calls 服务器: a machine with the agent. The proxies running on it (节点) are in [subscriptions](subscriptions.md#nodes). All endpoints need an administrator.
 
 ## POST /api/v1/node/list
 
-List all nodes with status information.
+**Request:** `{}`
 
-**Request:**
-```json
-{
-  "page": 1,
-  "pageSize": 20,
-  "keyword": ""
-}
-```
+**Response:** `data` is the array of all servers (shortened):
 
-**Response:**
 ```json
 {
   "code": 0,
-  "data": {
-    "list": [
-      {
-        "id": 1,
-        "name": "HK-Node-1",
-        "secret": "abc123...",
-        "server_ip": "1.2.3.4",
-        "server_ip_v4": "1.2.3.4",
-        "server_ip_v6": "2001:db8::1",
-        "port": "1000-65535",
-        "interface_name": "eth0",
-        "http": 1,
-        "tls": 1,
-        "socks": 1,
-        "tcp_listen_addr": "[::]",
-        "udp_listen_addr": "[::]",
-        "status": 1,
-        "is_remote": 0,
-        "version": "2.1.5",
-        "created_at": 1706659200000,
-        "updated_at": 1706659200000
-      }
-    ],
-    "total": 1
-  }
+  "data": [
+    {
+      "id": 1,
+      "name": "HK-1",
+      "status": 1,
+      "version": "0.3.0",
+      "serverIp": "203.0.113.10",
+      "serverIpV4": "203.0.113.10",
+      "serverIpV6": null,
+      "extraIPs": null,
+      "port": "1000-65535",
+      "remark": null,
+      "expiryTime": null,
+      "renewalCycle": null,
+      "isRemote": 0,
+      "forwardMode": "agent",
+      "nftError": "",
+      "inx": 0
+    }
+  ]
 }
 ```
 
-**Status Values:**
-- `0` = Offline
-- `1` = Online
+| Field | Values |
+|-------|--------|
+| status | `1` = agent online, `0` = offline |
+| isRemote | `1` = shared by another panel, see [federation](federation.md) |
+| port | Ports that tunnels and forwards may use |
+| nftError | Why traffic cannot be counted there, empty = fine |
+| live | CPU, memory and network readings, only while online |
 
-**is_remote Values:**
-- `0` = Local node (managed by this panel)
-- `1` = Remote node (federation from another panel)
+`POST /api/v1/node/check-status` with `{}` returns the same array without the readings.
 
 ## POST /api/v1/node/create
-
-Create a new node.
 
 **Request:**
 ```json
 {
-  "name": "US-Node-1",
-  "serverIp": "5.6.7.8",
-  "serverIpV4": "5.6.7.8",
+  "name": "US-1",
+  "serverIp": "203.0.113.20",
+  "serverIpV4": "203.0.113.20",
   "serverIpV6": "2001:db8::2",
   "port": "1000-65535",
-  "interfaceName": "eth0",
-  "http": 1,
-  "tls": 1,
-  "socks": 1,
-  "tcpListenAddr": "[::]",
-  "udpListenAddr": "[::]",
-  "isRemote": 0,
-  "remoteUrl": "",
-  "remoteToken": ""
+  "remark": "",
+  "expiryTime": 1767225600000,
+  "renewalCycle": "month"
 }
 ```
 
-**Fields:**
-
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
-| name | string | Yes | Node name |
-| serverIp | string | Yes | Primary server IP (display) |
-| serverIpV4 | string | No | IPv4 address |
-| serverIpV6 | string | No | IPv6 address |
-| port | string | No | Allowed port range (default: "1000-65535") |
-| interfaceName | string | No | Network interface for traffic |
-| http | number | No | Enable HTTP protocol (1/0) |
-| tls | number | No | Enable TLS protocol (1/0) |
-| socks | number | No | Enable SOCKS protocol (1/0) |
-| tcpListenAddr | string | No | TCP listen address (default: "[::]") |
-| udpListenAddr | string | No | UDP listen address (default: "[::]") |
-| isRemote | number | No | Federation node (1/0) |
-| remoteUrl | string | If isRemote=1 | Remote panel URL |
-| remoteToken | string | If isRemote=1 | Federation token |
+| name | string | Yes | Server name |
+| serverIp | string | Yes | IP or domain that clients and other servers reach it by |
+| serverIpV4, serverIpV6 | string | No | Addresses, when it has both |
+| port | string | No | Allowed ports (default: "1000-65535") |
+| remark | string | No | Note |
+| expiryTime | number | No | Paid until, in ms. The panel reminds 3 days before |
+| renewalCycle | string | No | `month`, `quarter` or `year`. `expiryTime` may then be the last payment: the panel moves it on to the next one |
 
-**Response:**
-```json
-{"code": 0, "msg": "success", "data": {"id": 2, "secret": "xyz789..."}}
-```
+**Response:** no `data`. Read the id from `node/list`.
 
 ## POST /api/v1/node/install
 
-Generate installation command for a node.
+Installation command for a server. The setting `ip` must hold the panel's address, and the panel asks GitHub for the latest release.
 
 **Request:**
 ```json
 {"id": 2}
 ```
 
-**Response:**
+**Response:** `data` is the command itself:
 ```json
-{
-  "code": 0,
-  "data": {
-    "command": "curl -fsSL https://panel.example.com/install.sh | bash -s -- --secret xyz789... --server https://panel.example.com"
-  }
-}
+{"code": 0, "data": "curl -fL 'https://github.com/.../install.sh' -o ./install.sh && chmod +x ./install.sh && ... ./install.sh -a 'panel.example.com' -s '<secret>'"}
 ```
+
+`"mode": "docker"` or `"docker-compose"` gives those commands instead. The command contains the server's secret: show it only to the user.
 
 ## POST /api/v1/node/update
 
-Update node configuration.
-
-**Request:** Same fields as create, with `id` field required.
+⚠️ Replaces the whole record: `name`, `serverIp`, `serverIpV4`, `serverIpV6`, `extraIPs`, `port`, `interfaceName`, `tcpListenAddr`, `udpListenAddr`, `remark`, `expiryTime`, `renewalCycle` and `forwardMode` are emptied or reset when left out. Take them from `node/list`, change what you need and send all of them.
 
 ```json
 {
   "id": 2,
-  "name": "US-Node-1-Updated",
-  "serverIp": "5.6.7.8",
-  "http": 1,
-  "tls": 1,
-  "socks": 0
+  "name": "US-1 new",
+  "serverIp": "203.0.113.20",
+  "serverIpV4": "203.0.113.20",
+  "serverIpV6": "2001:db8::2",
+  "extraIPs": "",
+  "port": "1000-65535",
+  "interfaceName": "",
+  "tcpListenAddr": "[::]",
+  "udpListenAddr": "[::]",
+  "remark": "",
+  "expiryTime": 1767225600000,
+  "renewalCycle": "month",
+  "forwardMode": "agent"
 }
 ```
 
 ## POST /api/v1/node/delete
 
-Delete a node. With `"uninstall": true` the agent on the server is also
+Delete a server with its nodes. With `"uninstall": true` the agent on the server is also
 uninstalled (kernels, nftables rules and tuning are cleaned up); without it only
-the panel record is removed.
+the panel record is removed. Refused while a tunnel runs over the server or while one of
+its nodes is an exit: `msg` names what is in the way.
 
 **Request:**
 ```json
@@ -152,16 +125,15 @@ the panel record is removed.
 
 **Response `data`:**
 ```json
-{"uninstall": "done", "warnings": []}
+{"uninstall": "done"}
 ```
 
 `uninstall` is `done` (the online agent confirmed), `pending` (the server was
 offline; its agent uninstalls when it next connects) or `unsupported` (the agent
 is too old; uninstall it on the server). It is absent when not requested.
+`warnings` lists what else went wrong, if anything did.
 
 ## POST /api/v1/node/batch-delete
-
-Delete multiple nodes, optionally uninstalling their agents.
 
 **Request:**
 ```json
@@ -170,113 +142,92 @@ Delete multiple nodes, optionally uninstalling their agents.
 
 **Response `data`:**
 ```json
-{"deleted": 3, "failed": 0, "uninstalled": 2, "pending": 1, "unsupported": 0, "warnings": []}
-```
-
-## POST /api/v1/node/check-status
-
-Refresh and check status of all nodes.
-
-**Request:** `{}`
-
-**Response:**
-```json
-{
-  "code": 0,
-  "data": {
-    "updated": 5,
-    "online": 4,
-    "offline": 1
-  }
-}
+{"deleted": 2, "failed": 1, "failures": [{"id": 4, "name": "SG", "reason": "..."}], "uninstalled": 1, "pending": 1, "unsupported": 0}
 ```
 
 ## POST /api/v1/node/update-order
 
-Reorder nodes (for display purposes).
-
 **Request:**
 ```json
-{
-  "orders": [
-    {"id": 1, "order": 0},
-    {"id": 2, "order": 1}
-  ]
-}
+{"nodes": [{"id": 1, "inx": 0}, {"id": 2, "inx": 1}]}
 ```
 
 ## POST /api/v1/node/releases
 
-List available Qingzhou agent releases.
+Agent releases on GitHub.
 
-**Request:** `{}`
+**Request:** `{}` for stable ones, `{"channel": "dev"}` for test versions.
 
 **Response:**
 ```json
 {
   "code": 0,
   "data": [
-    {"version": "2.1.5", "published_at": 1706659200000},
-    {"version": "2.1.4", "published_at": 1706572800000}
+    {"version": "0.3.0", "name": "0.3.0", "publishedAt": "2026-12-24T06:00:00Z", "prerelease": false, "channel": "stable"}
   ]
 }
 ```
 
 ## POST /api/v1/node/upgrade
 
-Upgrade a single node agent.
+Without `version` the latest stable one. The server must be online. Forwards on it are interrupted for a moment.
 
 **Request:**
 ```json
-{
-  "id": 2,
-  "version": "2.1.5"
-}
+{"id": 2, "version": "0.3.0"}
 ```
+
+**Response `data`:** `{"version": "0.3.0", "message": "..."}`
 
 ## POST /api/v1/node/batch-upgrade
 
-Upgrade multiple node agents.
-
 **Request:**
 ```json
-{
-  "ids": [1, 2, 3],
-  "version": "2.1.5"
-}
+{"ids": [1, 2, 3], "version": "0.3.0"}
+```
+
+**Response `data`:**
+```json
+{"version": "0.3.0", "results": [{"id": 1, "success": true, "message": "..."}, {"id": 2, "success": false, "message": "服务器不在线"}]}
 ```
 
 ## POST /api/v1/node/rollback
 
-Rollback node agent to previous version.
+Go back to the agent version before the last upgrade.
 
 **Request:**
 ```json
 {"id": 2}
 ```
 
-## Example: Full Node Setup Workflow
+## POST /api/v1/node/traffic/month
+
+Traffic of each server since the first of the month, in bytes: received, sent.
+
+**Request:** `{"tzOffset": 480}` (minutes from UTC, 480 = UTC+8)
+
+**Response:**
+```json
+{"code": 0, "data": {"1": [73400320, 524288000], "2": [0, 0]}}
+```
+
+## Example: Full Server Setup Workflow
 
 ```bash
-# 1. Create node
-RESPONSE=$(curl -s -X POST "${QINGZHOU_BASE_URL}/api/v1/node/create" \
-  -H "Authorization: ${TOKEN}" \
-  -H "Content-Type: application/json" \
-  -d '{"name":"SG-Node-1","serverIp":"203.0.113.10"}')
+api() {
+  curl -s -X POST "${QINGZHOU_BASE_URL}/api/v1/$1" \
+    -H "Authorization: ${TOKEN}" -H "Content-Type: application/json" -d "$2"
+}
 
-NODE_ID=$(echo "$RESPONSE" | jq -r '.data.id')
+# 1. Create the server, find its id
+api node/create '{"name":"SG-1","serverIp":"203.0.113.30"}' | jq -r '.msg'
+ID=$(api node/list '{}' | jq '.data[] | select(.name == "SG-1") | .id')
 
 # 2. Get install command
-curl -s -X POST "${QINGZHOU_BASE_URL}/api/v1/node/install" \
-  -H "Authorization: ${TOKEN}" \
-  -H "Content-Type: application/json" \
-  -d "{\"id\":${NODE_ID}}"
+api node/install "{\"id\":${ID}}" | jq -r '.data // .msg'
 
-# 3. Run install command on target server (manual step)
+# 3. Run it on the target server (manual step)
 
-# 4. Verify node is online
-curl -s -X POST "${QINGZHOU_BASE_URL}/api/v1/node/list" \
-  -H "Authorization: ${TOKEN}" \
-  -H "Content-Type: application/json" \
-  -d '{}' | jq ".data.list[] | select(.id == $NODE_ID) | {name, status}"
+# 4. Verify the server is online
+api node/list '{}' | jq ".data[] | select(.id == ${ID}) | {name, status, version}"
 ```

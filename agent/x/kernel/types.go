@@ -128,13 +128,29 @@ type Status struct {
 
 type adapter struct {
 	versionArgs []string
-	// fixFile adjusts a rendered file to this host before it is written.
-	fixFile func(name, content string) string
+	// fixFile adjusts a rendered file to this host before it is written to dir.
+	fixFile func(dir, name, content string) string
+	// socket names what a killed process leaves behind in dir and the next one
+	// cannot replace.
+	socket string
+	// ready returns the socket that answers in dir once the kernel has
+	// started, "" when it has none.
+	ready func(dir string) string
+	// testArgs make the binary check its configuration without running it.
+	testArgs []string
+	// update changes a running kernel to a new configuration without a
+	// restart. It calls ready before it touches anything, and says what it did
+	// or why only a restart will do.
+	update func(bin, dir string, before, after []byte, marked []int64, ready func() error) (string, error)
+	// rereads tells whether a running kernel of this version gets by with new
+	// data files on its own: it reads them again, or does not use any.
+	rereads func(version, config string) bool
 }
 
 var adapters = map[string]adapter{
-	"xray":    {versionArgs: []string{"version"}},
-	"singbox": {versionArgs: []string{"version"}},
+	"xray": {versionArgs: []string{"version"}, fixFile: xrayFixFile, socket: xrayAPISocket, ready: xrayReady,
+		testArgs: []string{"run", "-test", "-c", "{RUN_DIR}/config.json"}, update: updateXray, rereads: xrayRereads},
+	"singbox": {versionArgs: []string{"version"}, testArgs: []string{"check", "-c", "{RUN_DIR}/config.json"}},
 	"snell":   {versionArgs: []string{"-v"}},
 	// realm runs the forwards of realm-engine tunnels.
 	"realm": {versionArgs: []string{"-v"}, fixFile: realmFixFile},
@@ -142,7 +158,7 @@ var adapters = map[string]adapter{
 
 // realmFixFile listens on IPv4 only on hosts without IPv6 sockets: realm,
 // unlike Go, cannot bind [::] there.
-func realmFixFile(name, content string) string {
+func realmFixFile(_, name, content string) string {
 	if name != "config.toml" || ipv6Sockets() {
 		return content
 	}

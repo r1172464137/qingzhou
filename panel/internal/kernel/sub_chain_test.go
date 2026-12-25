@@ -2,6 +2,7 @@ package kernel
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -142,6 +143,18 @@ func TestSubscriptionChainBySource(t *testing.T) {
 			t.Fatalf("sing-box lists the hidden relay: %v", o)
 		}
 	}
+
+	// Shadowrocket's landing nodes name their relay, which has to be there but
+	// not in a group. With several, each copy belongs to the landing's region.
+	eps[2].SourceID, opts.RegionGroups = 7, true
+	opts.ChainNoneNames = nil
+	marked = ApplySubOptions(eps, opts)
+	proxies, nodes := shadowrocketProxies(marked, opts)
+	listing := fmt.Sprint(clientGroups(nodes, opts))
+	if len(proxies) != 6 || strings.Contains(strings.ReplaceAll(listing, "（经 机场", ""), "机场 香港") || strings.Contains(listing, "🇭🇰 香港") || !strings.Contains(listing, "🇺🇸 美国 true [自建 美国（经 机场 香港）") {
+		t.Fatalf("%d proxies, groups %s", len(proxies), listing)
+	}
+	eps[2].SourceID, opts.RegionGroups, opts.ChainNoneNames = 7, false, []string{"机场 日本"}
 
 	// Templates whose groups take every node get the relays left out too.
 	for kind, tpl := range map[string]string{

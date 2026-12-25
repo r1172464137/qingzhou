@@ -2,10 +2,12 @@ package registry
 
 import (
 	"context"
+	"errors"
 	"net"
 	"testing"
 
 	"github.com/go-gost/core/chain"
+	xchain "github.com/go-gost/x/chain"
 )
 
 type testChainer struct {
@@ -73,5 +75,17 @@ func TestReplaceChainRetiresPreviousRegistration(t *testing.T) {
 	}
 	if !old.retired {
 		t.Fatal("previous chain was not retired")
+	}
+}
+
+// A tunnel that is being set up again, or was deleted, is not a reason to go
+// out directly.
+func TestMissingChainLeadsNowhere(t *testing.T) {
+	route := ChainRegistry().Get("chains_that_do_not_exist").Route(context.Background(), "tcp", "127.0.0.1:1")
+	if route == nil {
+		t.Fatal("no route means a direct connection")
+	}
+	if conn, err := route.Dial(context.Background(), "tcp", "127.0.0.1:1"); !errors.Is(err, xchain.ErrEmptyRoute) {
+		t.Fatal(conn, err)
 	}
 }

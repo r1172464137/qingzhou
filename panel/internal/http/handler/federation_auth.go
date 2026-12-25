@@ -7,6 +7,8 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -71,11 +73,11 @@ func (h *Handler) authPeer(next http.HandlerFunc) http.HandlerFunc {
 			}
 		}
 
-		if share.IsActive != 1 || (share.ExpiryTime > 0 && share.ExpiryTime <= time.Now().UnixMilli()) || isPeerShareFlowExceeded(share) {
-			if !isFederationCleanupRequest(r) {
-				response.WriteJSON(w, response.Err(403, "Share is inactive, expired, or over quota"))
-				return
-			}
+		if problem := peerShareProblem(share, time.Now()); problem != "" && !isFederationCleanupRequest(r) {
+			refusal := response.Err(403, "Share is inactive, expired, or over quota")
+			refusal.Data = map[string]string{"reason": problem}
+			response.WriteJSON(w, refusal)
+			return
 		}
 
 		next(w, r)
@@ -144,6 +146,8 @@ func (h *Handler) federationConnect(w http.ResponseWriter, r *http.Request) {
 		"expiryTime":     share.ExpiryTime,
 		"portRangeStart": share.PortRangeStart,
 		"portRangeEnd":   share.PortRangeEnd,
+		"stoppedTime":    share.StoppedTime,
+		"services":       h.shareTotals(share.ID),
 	}))
 }
 
@@ -182,16 +186,17 @@ func normalizePeerShareAllowedIPs(raw string) (string, error) {
 			continue
 		}
 
+		invalid := fmt.Errorf("「%s」不是 IP 或网段。多个用英文逗号分隔，例如 203.0.113.10, 198.51.100.0/24", item)
 		if strings.Contains(item, "/") {
 			_, network, err := net.ParseCIDR(item)
 			if err != nil {
-				return "", fmt.Errorf("Invalid allowed IP or CIDR: %s", item)
+				return "", invalid
 			}
 			item = network.String()
 		} else {
 			ip := parseIPLiteral(item)
 			if ip == nil {
-				return "", fmt.Errorf("Invalid allowed IP or CIDR: %s", item)
+				return "", invalid
 			}
 			item = ip.String()
 		}
@@ -206,31 +211,70 @@ func normalizePeerShareAllowedIPs(raw string) (string, error) {
 	return strings.Join(normalized, ","), nil
 }
 
+// resolvePeerClientIP returns the address a request comes from, as far as the
+// proxies in front of the panel can vouch for it.
 func resolvePeerClientIP(r *http.Request) net.IP {
 	if r == nil {
 		return nil
 	}
 
-	remoteIP := parseIPLiteral(r.RemoteAddr)
-	if isTrustedProxyIP(remoteIP) {
-		if ip := parseForwardedFor(r.Header.Get("X-Forwarded-For")); ip != nil {
-			return ip
-		}
-		if ip := parseIPLiteral(r.Header.Get("X-Real-IP")); ip != nil {
-			return ip
+	trusted := trustedProxies()
+	ip := parseIPLiteral(r.RemoteAddr)
+	if trusted(ip) {
+		if forwarded := parseForwardedFor(r.Header.Values("X-Forwarded-For"), trusted); forwarded != nil {
+			ip = forwarded
+		} else if real := parseIPLiteral(r.Header.Get("X-Real-IP")); real != nil {
+			ip = real
 		}
 	}
-
-	return remoteIP
+	if isCloudflareIP(ip) {
+		// Cloudflare replaces this header when a client sends it.
+		if client := parseIPLiteral(r.Header.Get("CF-Connecting-IP")); client != nil {
+			return client
+		}
+	}
+	return ip
 }
 
-func parseForwardedFor(raw string) net.IP {
-	for _, part := range strings.Split(raw, ",") {
-		if ip := parseIPLiteral(part); ip != nil {
-			return ip
+// parseForwardedFor returns who sent the request to the outermost proxy. Each
+// proxy adds the address it was called from at the end, so only the proxies'
+// own addresses may be skipped there: what comes before the first other one
+// is what the client made up.
+func parseForwardedFor(headers []string, trusted func(net.IP) bool) net.IP {
+	var ip net.IP
+	parts := strings.Split(strings.Join(headers, ","), ",")
+	for _, part := range slices.Backward(parts) {
+		if next := parseIPLiteral(part); next != nil {
+			ip = next
+			if !trusted(ip) {
+				break
+			}
 		}
 	}
-	return nil
+	return ip
+}
+
+// cloudflareNetworks are the addresses Cloudflare calls a server from
+// (https://www.cloudflare.com/ips/).
+var cloudflareNetworks = func() (networks []*net.IPNet) {
+	for _, cidr := range []string{
+		"173.245.48.0/20", "103.21.244.0/22", "103.22.200.0/22", "103.31.4.0/22", "141.101.64.0/18",
+		"108.162.192.0/18", "190.93.240.0/20", "188.114.96.0/20", "197.234.240.0/22", "198.41.128.0/17",
+		"162.158.0.0/15", "104.16.0.0/13", "104.24.0.0/14", "172.64.0.0/13", "131.0.72.0/22",
+		"2400:cb00::/32", "2606:4700::/32", "2803:f800::/32", "2405:b500::/32", "2405:8100::/32",
+		"2a06:98c0::/29", "2c0f:f248::/32",
+	} {
+		_, network, err := net.ParseCIDR(cidr)
+		if err != nil {
+			panic(err)
+		}
+		networks = append(networks, network)
+	}
+	return networks
+}()
+
+func isCloudflareIP(ip net.IP) bool {
+	return ip != nil && slices.ContainsFunc(cloudflareNetworks, func(n *net.IPNet) bool { return n.Contains(ip) })
 }
 
 func parseIPLiteral(raw string) net.IP {
@@ -265,11 +309,25 @@ func normalizeIPAddress(ip net.IP) net.IP {
 	return ip.To16()
 }
 
-func isTrustedProxyIP(ip net.IP) bool {
-	if ip == nil {
-		return false
+// ownAddresses are those of this machine; tests replace them.
+var ownAddresses = net.InterfaceAddrs
+
+// trustedProxies tells whose X-Forwarded-For counts: a proxy on this machine
+// and those QINGZHOU_TRUSTED_PROXIES names. That an address is private says
+// nothing, everybody in an office has one. Our images set QINGZHOU_CONTAINER:
+// there the container's own networks count too, since the container of the
+// pages and a proxy on the host call from them.
+func trustedProxies() func(net.IP) bool {
+	own, _ := ownAddresses()
+	named := os.Getenv("QINGZHOU_TRUSTED_PROXIES")
+	container := os.Getenv("QINGZHOU_CONTAINER") == "1"
+	return func(ip net.IP) bool {
+		return ip != nil && (ip.IsLoopback() || isPeerIPAllowed(ip, named) ||
+			slices.ContainsFunc(own, func(addr net.Addr) bool {
+				network, ok := addr.(*net.IPNet)
+				return ok && (network.IP.Equal(ip) || container && network.Contains(ip))
+			}))
 	}
-	return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast()
 }
 
 func isPeerIPAllowed(clientIP net.IP, whitelist string) bool {

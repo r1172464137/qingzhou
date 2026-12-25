@@ -2,13 +2,6 @@ package repo
 
 import "strings"
 
-type ConfigAccessPolicy string
-
-const (
-	ConfigAccessPublic    ConfigAccessPolicy = "public"
-	ConfigAccessSensitive ConfigAccessPolicy = "sensitive"
-)
-
 var publicConfigKeys = map[string]struct{}{
 	"app_name":            {},
 	"app_logo":            {},
@@ -61,16 +54,13 @@ var systemManagedConfigKeys = map[string]struct{}{
 	"gist_last_hash":      {},
 	// Set through its own endpoint, never sent back nor backed up.
 	"github_token": {},
-}
-
-func PolicyForConfig(name string) ConfigAccessPolicy {
-	if IsPublicConfigKey(name) {
-		return ConfigAccessPublic
-	}
-	if IsSensitiveConfigKey(name) {
-		return ConfigAccessSensitive
-	}
-	return ConfigAccessSensitive
+	// Reminders this panel has sent (notify_reports.go).
+	"notify_sent_nodes":         {},
+	"notify_sent_subscriptions": {},
+	// Return routes last recognised (node_latency_history.go).
+	"node_routes_known": {},
+	// Targets left out of realm at the moment (realm_targets.go).
+	"realm_targets_down": {},
 }
 
 func IsPublicConfigKey(name string) bool {
